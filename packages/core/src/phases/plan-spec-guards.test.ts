@@ -8,27 +8,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { planPhase } from './plan.js';
 import { blockedNoChangeSpecReason, noBuildReason, specWriteDenied } from './plan-spec-guards.js';
 import { invalidPlanReason } from './plan-spec-validity.js';
 import { specWithDesign, StubModelExecutor } from './plan-test-helpers.js';
 
 const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
+  ...stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] }),
   failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
 };
 
 const routes: RoutesConfig = { version: 1, routes: { plan: { tier: 'boss', description: 'stub' } } };
@@ -104,30 +92,20 @@ describe('specWriteDenied', () => {
   const specPath = '/repo/.factory/state/plans/issue-9.md';
 
   it.each([
-    'sandbox denied',
-    'Operation not permitted',
-    'EACCES',
-    'EPERM',
-    'outside the writable roots',
-    'Read-only file system',
-  ])('is true for "%s" together with the spec path', (phrase) => {
-    expect(specWriteDenied(`${phrase} writing ${specPath}`, specPath)).toBe(true);
-  });
-
-  it('is true when only plans/<basename> is named', () => {
-    expect(specWriteDenied('EPERM: cannot write plans/issue-9.md', specPath)).toBe(true);
-  });
-
-  it('is false with a denial phrase but an unrelated path', () => {
-    expect(specWriteDenied('sandbox denied writing /other/file.ts', specPath)).toBe(false);
-  });
-
-  it('is false with the path but no denial phrase', () => {
-    expect(specWriteDenied(`wrote ${specPath}`, specPath)).toBe(false);
-  });
-
-  it('is false for a chat-only spec body mentioning the path', () => {
-    expect(specWriteDenied(`---\nroute: claude\n---\n# Spec\nSpec lives at ${specPath}`, specPath)).toBe(false);
+    ...[
+      'sandbox denied',
+      'Operation not permitted',
+      'EACCES',
+      'EPERM',
+      'outside the writable roots',
+      'Read-only file system',
+    ].map((phrase) => [`${phrase} writing ${specPath}`, true] as const),
+    ['EPERM: cannot write plans/issue-9.md', true],
+    ['sandbox denied writing /other/file.ts', false],
+    [`wrote ${specPath}`, false],
+    [`---\nroute: claude\n---\n# Spec\nSpec lives at ${specPath}`, false],
+  ] as const)('%s -> %s', (text, expected) => {
+    expect(specWriteDenied(text, specPath)).toBe(expected);
   });
 });
 

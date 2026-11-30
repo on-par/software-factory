@@ -17,8 +17,8 @@ const countCommands = (cmd: Command): number => cmd.commands.reduce((n, c) => n 
 const recorder = (calls: unknown[][] = []) => ({ calls, fn: async (...args: unknown[]) => void calls.push(args) });
 
 describe('buildProgram', () => {
-  it('buildProgram registers 67 commands', () => {
-    expect(countCommands(buildProgram(PROGRAM_HANDLERS, {}))).toBe(67);
+  it('buildProgram registers 63 commands', () => {
+    expect(countCommands(buildProgram(PROGRAM_HANDLERS, {}))).toBe(63);
   });
 
   it('each help-group registrar registers exactly its HELP_GROUPS commands', () => {

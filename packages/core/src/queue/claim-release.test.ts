@@ -1,5 +1,3 @@
-// packages/core/src/queue/claim-release.test.ts — release removes only its own claim; releaseStale re-reads before reaping (#3240).
-
 import { describe, expect, it } from 'vitest';
 
 import {

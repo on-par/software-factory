@@ -23,7 +23,6 @@ import {
   resolveCodexDisabled,
   resolveEffectiveModelPins,
   resolveEfficiencyPolicy,
-  resolveUsageCap,
 } from '@on-par/factory-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -67,7 +66,6 @@ function writeV1Fixture(repoRoot: string): void {
     JSON.stringify({
       version: 1,
       models: { plan: 'claude-opus-5', build: 'gpt-5.6-sol' },
-      usage: { capUsd: 50 },
       efficiency: { fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
     }),
   );
@@ -78,7 +76,6 @@ function effective(repoRoot: string) {
   const models = loadModelsConfig();
   return {
     pins: resolveEffectiveModelPins(new ModelRegistry(models), repo, {}),
-    usage: resolveUsageCap(repo, {}),
     efficiency: resolveEfficiencyPolicy(repo),
     codexDisabled: resolveCodexDisabled(repo, {}),
     applied: applyRepoConfig(models, repo),
@@ -109,7 +106,7 @@ describe('runMigrate', () => {
       version: 2,
       models: { pins: { plan: 'claude-opus-5', build: 'gpt-5.6-sol' } },
       policy: { mode: 'pinned' },
-      budget: { capUsd: 50, fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
+      budget: { fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
     });
     expect(config).not.toHaveProperty('$schema');
     expect(existsSync(join(root, 'state', 'events.ndjson'))).toBe(true);

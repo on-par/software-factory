@@ -1,5 +1,3 @@
-// packages/core/src/queue/prerequisite-stack.test.ts — cross-issue stack chooser and body marker (#3916).
-
 import { describe, expect, it } from 'vitest';
 
 import {

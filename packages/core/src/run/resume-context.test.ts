@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createTempDirs } from '@on-par/factory-core/testing';
@@ -38,6 +37,20 @@ const DESIGN = {
   openQuestions: [],
 };
 
+const temp = createTempDirs();
+afterEach(() => temp.cleanup());
+
+const constitutionAt = (file: string, checkers: string[]): Constitution => ({
+  source: 'repo',
+  product: 'p',
+  version: 1,
+  checkers,
+  body: '',
+  path: file,
+  repoInstance: { absPath: file, relPath: '.factory/constitution.md' },
+  requireTests: true,
+});
+
 const record = (bodyHash: string): PlanReuseRecord => ({
   bodyHash,
   baseSha: 'abc',
@@ -62,10 +75,9 @@ describe('createPlanReuseStore', () => {
   let dir: string;
   let specPath: string;
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'resume-context-'));
+    dir = await temp.make('resume-context-');
     specPath = join(dir, 'issue-7.md');
   });
-  afterEach(() => rm(dir, { recursive: true, force: true }));
 
   it('record then load rebuilds the PlanResult from the frozen spec', async () => {
     await writeSpec(specPath, { body: '# spec', data: { route: 'claude', design: DESIGN } });
@@ -80,22 +92,12 @@ describe('createPlanReuseStore', () => {
     });
   });
 
-  it('yields a null designArtifact when the spec has no design block', async () => {
+  it('yields a null designArtifact without a design block and null without a record or for another hash', async () => {
     await writeSpec(specPath, { body: '# spec', data: { route: 'claude' } });
     const store = createPlanReuseStore(specPath);
+    expect(await store.load('h1')).toBeNull();
     await store.record(record('h1'));
     expect(await store.load('h1')).toMatchObject({ designArtifact: null });
-  });
-
-  it('returns null when there is no record', async () => {
-    await writeSpec(specPath, { body: '# spec', data: { route: 'claude' } });
-    expect(await createPlanReuseStore(specPath).load('h1')).toBeNull();
-  });
-
-  it('returns null when the hash differs', async () => {
-    await writeSpec(specPath, { body: '# spec', data: { route: 'claude' } });
-    const store = createPlanReuseStore(specPath);
-    await store.record(record('h1'));
     expect(await store.load('h2')).toBeNull();
   });
 
@@ -105,16 +107,11 @@ describe('createPlanReuseStore', () => {
     expect(await createPlanReuseStore(specPath).load('h1')).toBeNull();
   });
 
-  it('returns null when the spec is missing', async () => {
+  it('returns null when the spec is missing or its route is invalid', async () => {
     const store = createPlanReuseStore(specPath);
     await store.record(record('h1'));
     expect(await store.load('h1')).toBeNull();
-  });
-
-  it('returns null when the spec route is invalid', async () => {
     await writeSpec(specPath, { body: '# spec', data: { route: 'bogus' } });
-    const store = createPlanReuseStore(specPath);
-    await store.record(record('h1'));
     expect(await store.load('h1')).toBeNull();
   });
 
@@ -164,10 +161,7 @@ describe('createPlanReuseStore', () => {
 describe('check resume store (#2564)', () => {
   let dir: string;
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'check-resume-'));
-  });
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
+    dir = await temp.make('check-resume-');
   });
 
   const entry: CheckResumeRecord = {
@@ -182,10 +176,13 @@ describe('check resume store (#2564)', () => {
     preservedAt: '2026-01-01T00:00:00.000Z',
   };
 
-  it('round-trips record then load, creating parent dirs', async () => {
+  it('round-trips record then load, creating parent dirs; clear is idempotent', async () => {
     const store = createCheckResumeStore(join(dir, 'plans', 'issue-7.md'));
     await store.record(entry);
     expect(await store.load()).toEqual(entry);
+    await store.clear();
+    expect(await store.load()).toBeNull();
+    await expect(store.clear()).resolves.toBeUndefined();
   });
 
   it('load returns null for a missing file, malformed JSON and a wrong shape', async () => {
@@ -206,14 +203,6 @@ describe('check resume store (#2564)', () => {
     expect(await createCheckResumeStore(spec).load()).toEqual({ ...entry, issue: '7' });
   });
 
-  it('clear is idempotent', async () => {
-    const store = createCheckResumeStore(join(dir, 'issue-7.md'));
-    await store.record(entry);
-    await store.clear();
-    expect(await store.load()).toBeNull();
-    await expect(store.clear()).resolves.toBeUndefined();
-  });
-
   it('maps issue-7.md to issue-7.check-resume.json', () => {
     expect(checkResumePath('/x/issue-7.md')).toBe('/x/issue-7.check-resume.json');
     expect(checkResumePath('/x/issue-7')).toBe('/x/issue-7.check-resume.json');
@@ -227,27 +216,7 @@ describe('check resume store (#2564)', () => {
     );
   });
 
-  it('formatPreservedBuildMessage points at factory run-issue when the fix lands on main', () => {
-    const msg = formatPreservedBuildMessage({
-      issue: workKeyFromIssue(5),
-      branch: 'b',
-      buildMinutes: 3,
-      fixTarget: 'f',
-    });
-    expect(msg).toContain('factory run-issue 5');
-  });
-
   describe('preservedFixTarget', () => {
-    const constitutionAt = (file: string, checkers: string[]): Constitution => ({
-      source: 'repo',
-      product: 'p',
-      version: 1,
-      checkers,
-      body: '',
-      path: file,
-      repoInstance: { absPath: file, relPath: '.factory/constitution.md' },
-      requireTests: true,
-    });
     const configFailure = { cause: 'config' as const, failingChecks: ['unknown-checker'], logPaths: [] as string[] };
 
     it('points a config cause at the offending checker line', async () => {
@@ -271,30 +240,13 @@ describe('check resume store (#2564)', () => {
       await writeFile(log, 'x');
       const env = { cause: 'environment' as const, failingChecks: ['tests', 'lint'], logPaths: [log] };
       expect(preservedFixTarget(env, null)).toBe(log);
-      expect(preservedFixTarget({ ...env, logPaths: [] }, null)).toBe('the base (failing: tests, lint)');
-    });
-
-    it('preservedFixTarget skips log paths that do not exist', async () => {
-      const log = join(dir, 'real.log');
-      await writeFile(log, 'x');
       const missing = join(dir, 'missing.log');
-      const env = { cause: 'environment' as const, failingChecks: ['tests'], logPaths: [missing, log] };
-      expect(preservedFixTarget(env, null)).toBe(log);
-      expect(preservedFixTarget({ ...env, logPaths: [missing] }, null)).toBe('the base (failing: tests)');
+      expect(preservedFixTarget({ ...env, logPaths: [missing, log] }, null)).toBe(log);
+      expect(preservedFixTarget({ ...env, logPaths: [missing] }, null)).toBe('the base (failing: tests, lint)');
     });
   });
 
   describe('configParkMessage (#2583)', () => {
-    const constitutionAt = (file: string, checkers: string[]): Constitution => ({
-      source: 'repo',
-      product: 'p',
-      version: 1,
-      checkers,
-      body: '',
-      path: file,
-      repoInstance: { absPath: file, relPath: '.factory/constitution.md' },
-      requireTests: true,
-    });
     const failure = { cause: 'config' as const, failingChecks: ['bogus'], logPaths: [] as string[] };
     const emptySummary = { failures: 0, passes: 0, skips: 0, total: 0, results: [] };
 
@@ -336,9 +288,6 @@ describe('check resume store (#2564)', () => {
 });
 
 describe('checkResumeBaseDrift (#3852)', () => {
-  const temps = createTempDirs();
-  afterEach(() => temps.cleanup());
-
   const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf-8' }).trim();
   const commit = (cwd: string, file: string): string => {
     execFileSync('sh', ['-c', `echo ${file} > ${file}`], { cwd });
@@ -352,7 +301,7 @@ describe('checkResumeBaseDrift (#3852)', () => {
   };
 
   async function setup() {
-    const root = await temps.make('drift-');
+    const root = await temp.make('drift-');
     const origin = join(root, 'origin.git');
     git(root, 'init', '-q', '--bare', '-b', 'main', origin);
     const repo = join(root, 'repo');

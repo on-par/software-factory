@@ -1,40 +1,19 @@
-import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 
-import { createTempDirs } from '@on-par/factory-core/testing';
-import type { Octokit } from '@octokit/rest';
-import { afterAll, describe, expect, it, vi } from 'vitest';
-
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import type { buildPhase as realBuildPhase } from '../phases/build.js';
-import type { checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { shipPhase as realShipPhase } from '../phases/ship.js';
+import type { ModelsConfig } from '../config/index.js';
 import type { AgentEvent } from '../harness/agent-events.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter, type ModelExecutorContext } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import type { CheckSummary } from '../types/index.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-
-const ROUTES: RoutesConfig = {
-  version: 1,
-  routes: {
-    build_claude: { tier: 'worker', description: 'stub', requires: 'claude' },
-    build_codex: { tier: 'worker', description: 'stub', requires: 'codex' },
-    build_command: { tier: 'worker', description: 'stub', requires: 'command' },
-  },
-};
+import {
+  COMMAND_ROUTES as ROUTES,
+  PLAN_OK,
+  phaseMocks,
+  runPolicy,
+  runRequest,
+  stubPorts,
+} from './run-issue-test-helpers.js';
+import { runIssue } from './run-issue.js';
 
 const model = (provider: 'anthropic' | 'openai', harness: string) => ({
   provider,
@@ -59,44 +38,11 @@ const MODELS: ModelsConfig = {
   efforts: { 'claude-opus-5-5': 'high', 'gpt-6-luna-high': 'xhigh' },
 };
 
-const dirs = createTempDirs();
-const breakerDir = dirs.makeSync('run-issue-attribution-');
-afterAll(() => dirs.cleanup());
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
-
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const request = runRequest();
+const policy = runPolicy({ models: MODELS, routes: ROUTES });
 
 type Attribution = { plan: { model: string }; build: { model: string }; endedIn: string };
 const SUMMARY: CheckSummary = { failures: 1, passes: 0, skips: 0, total: 1, results: [] };
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
 
 type LogEvent = [string, string, { attribution: Attribution }];
 type ModelByRouterTask = Record<string, string>;
@@ -111,22 +57,9 @@ function setup(resolve: ModelByRouterTask) {
   }));
   const events: LogEvent[] = [];
   const log = (...args: unknown[]) => events.push(args as LogEvent);
-  const planPhase = vi.fn<typeof realPlanPhase>();
-  const buildPhase = vi.fn<typeof realBuildPhase>();
-  const checkPhase = vi.fn<typeof realCheckPhase>();
-  const ports: RunPorts = {
-    router,
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
-    events: () => log,
-    breaker: new ProviderBreaker(join(breakerDir, 'breaker.json')),
-    resolveConstitution: () => null,
-    planPhase,
-    buildPhase,
-    checkPhase,
-    shipPhase: vi.fn<typeof realShipPhase>(),
-  };
-  return { ports, events, planPhase, buildPhase, checkPhase };
+  const { phases } = phaseMocks();
+  const ports = stubPorts({ ...phases, router, events: () => log });
+  return { ports, events, ...phases };
 }
 
 const callsOf = (events: LogEvent[], type: string) => events.filter((c) => c[0] === type);
@@ -181,11 +114,10 @@ describe('runIssue — plan/build attribution on terminal events (#3321)', () =>
   });
 
   it('the rework model wins attribution.build when rework runs on another model', async () => {
-    const { ports, events, planPhase, buildPhase, checkPhase } = setup({
+    const { ports, events, buildPhase, checkPhase } = setup({
       build_claude: 'claude-opus-5-5',
       build_codex: 'gpt-6-luna-high',
     });
-    planPhase.mockResolvedValue(PLAN_OK);
     buildPhase.mockImplementation(async (opts) => {
       await opts.router.run('build_claude', 'b', {});
       return { ok: true, model: 'claude-opus-5-5', route: 'claude' };
@@ -203,8 +135,7 @@ describe('runIssue — plan/build attribution on terminal events (#3321)', () =>
   });
 
   it('a model missing from the registry is attributed to provider unknown', async () => {
-    const { ports, events, planPhase, buildPhase, checkPhase } = setup({ build_codex: 'mystery-model' });
-    planPhase.mockResolvedValue(PLAN_OK);
+    const { ports, events, buildPhase, checkPhase } = setup({ build_codex: 'mystery-model' });
     buildPhase.mockImplementation(async (opts) => {
       await opts.router.run('build_codex', 'b', {});
       return { ok: true, model: 'mystery-model', route: 'codex' };
@@ -220,9 +151,7 @@ describe('runIssue — plan/build attribution on terminal events (#3321)', () =>
   });
 
   it('a non-terminal event reaches the underlying log with exactly two arguments', async () => {
-    const { ports, events, planPhase, buildPhase, checkPhase } = setup({});
-    planPhase.mockResolvedValue(PLAN_OK);
-    buildPhase.mockResolvedValue({ ok: true, model: 'm', route: 'codex' });
+    const { ports, events, checkPhase } = setup({});
     checkPhase.mockImplementation(async (opts) => {
       opts.log('check', 'running checkers');
       return { passed: false, summary: SUMMARY, reworkRounds: 0 };

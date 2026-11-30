@@ -1,5 +1,3 @@
-// packages/core/src/queue/deferred-only.test.ts — Unqueue a queue that is only waiting on open prerequisites (#3660).
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { unqueueDeferredOnly } from './deferred-only.js';

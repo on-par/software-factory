@@ -1,95 +1,25 @@
-import { join } from 'node:path';
-
-import { createTempDirs } from '@on-par/factory-core/testing';
 import type { Octokit } from '@octokit/rest';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { buildPhase as realBuildPhase } from '../phases/build.js';
 import type { checkPhase as realCheckPhase } from '../phases/check.js';
 import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
 import type { shipPhase as realShipPhase } from '../phases/ship.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
 import { issueBodyHash, type PlanReuseStore } from './resume-context.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import {
+  COMMAND_MODELS as MODELS,
+  COMMAND_ROUTES as ROUTES,
+  runPolicy,
+  runRequest,
+  stubPorts,
+  WORK,
+} from './run-issue-test-helpers.js';
+import { runIssue } from './run-issue.js';
 
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+const request = runRequest();
 
-const ROUTES: RoutesConfig = {
-  version: 1,
-  routes: {
-    build_claude: { tier: 'worker', description: 'stub', requires: 'claude' },
-    build_codex: { tier: 'worker', description: 'stub', requires: 'codex' },
-    build_command: { tier: 'worker', description: 'stub', requires: 'command' },
-  },
-};
-
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {
-    'my-model': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'my-agent',
-    },
-  },
-  tiers: { worker: ['my-model'] },
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-  harnesses: {
-    'my-agent': { command: 'my-agent {model}', prompt: 'stdin', output: 'stdout', agentic: true, usage: 'none' },
-  },
-};
-
-const dirs = createTempDirs();
-const breakerDir = dirs.makeSync('run-issue-design-checkpoint-');
-afterAll(() => dirs.cleanup());
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
-
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const policy = runPolicy({ models: MODELS, routes: ROUTES });
 
 const PLAN_OK: PlanResult = {
   ok: true,
@@ -136,20 +66,17 @@ function setup(labels: unknown[] | Error, planReuse?: PlanReuseStore) {
   const buildPhase = vi.fn<typeof realBuildPhase>().mockResolvedValue({ ok: false } as never);
   const events: Array<[string, string]> = [];
   const o = octokitWith(labels);
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router: new ModelRouter(MODELS, ROUTES),
     octokit: o.octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
     events: () => (t: string, m: string) => events.push([t, m]),
-    breaker: new ProviderBreaker(join(breakerDir, 'breaker.json')),
-    resolveConstitution: () => null,
     planPhase,
     buildPhase,
     checkPhase: vi.fn<typeof realCheckPhase>(),
     shipPhase: vi.fn<typeof realShipPhase>(),
     planReuse,
     readWorktreeHead: async () => 'abc123',
-  };
+  });
   return { ports, planPhase, buildPhase, events, ...o };
 }
 

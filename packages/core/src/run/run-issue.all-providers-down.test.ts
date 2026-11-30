@@ -1,30 +1,19 @@
-import { join } from 'node:path';
-
-import type { Octokit } from '@octokit/rest';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { ProviderOrder } from '../config/provider-order.js';
 import { createTempDirs } from '../harness/temp-dir.js';
 import type { buildPhase as realBuildPhase } from '../phases/build.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
+import type { checkPhase as realCheckPhase } from '../phases/check.js';
 import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
 import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
 import { makeRepo } from '../test-support/git-repo.js';
 import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+import { breakerPath, CHECK_OK, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue } from './run-issue.js';
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -68,27 +57,12 @@ const ORDER: ProviderOrder = {
 };
 
 const tempDirs = createTempDirs();
-const dir = tempDirs.makeSync('run-issue-all-providers-down-');
 afterAll(() => tempDirs.cleanup());
-let counter = 0;
 
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
+const request = runRequest({
   failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
   providerOrder: ORDER,
-};
+});
 
 const policy: RunPolicy = {
   models: { version: 1, models: {}, tiers: {}, failover: request.failover as never, routingRules: {} } as never,
@@ -98,24 +72,16 @@ const policy: RunPolicy = {
     runtime: 'auto',
     network: { allow: [] },
     resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
   },
   budget: {},
   effective: {} as RunPolicy['effective'],
-};
-
-const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
 };
 
 const HOUR = 60 * 60_000;
 const NARROW_TIER: ModelsConfig = { ...MODELS, tiers: { ...MODELS.tiers, planners: ['claude-boss', 'codex-boss'] } };
 
 async function run(open: (breaker: ProviderBreaker) => Promise<void>, models: ModelsConfig = MODELS) {
-  counter += 1;
-  const breaker = new ProviderBreaker(join(dir, `breaker-${counter}.json`), undefined, { fingerprint: () => 'fp' });
+  const breaker = new ProviderBreaker(breakerPath(), undefined, { fingerprint: () => 'fp' });
   await open(breaker);
   const events: Array<[string, string]> = [];
   const planModels: Array<string | undefined> = [];
@@ -131,20 +97,18 @@ async function run(open: (breaker: ProviderBreaker) => Promise<void>, models: Mo
       } satisfies PlanResult
     ),
   );
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router: new ModelRouter(models, ROUTES),
-    octokit: {} as Octokit,
     workspace: { path: makeRepo(tempDirs, 'run-issue-repo-', { 'a.txt': 'a' }), dispose: async () => {} } as Workspace,
     events: () => (type: string, msg: string) => {
       events.push([type, msg]);
     },
     breaker,
-    resolveConstitution: () => null,
     planPhase,
     buildPhase: vi.fn<typeof realBuildPhase>(async (opts) => ({ ok: true, model: 'm', route: opts.route })),
     checkPhase: vi.fn<typeof realCheckPhase>(async () => CHECK_OK),
     shipPhase: vi.fn<typeof realShipPhase>().mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult),
-  };
+  });
   const outcome = await runIssue({ ...request, failover: { ...request.failover, enabled: false } }, policy, ports);
   return { outcome, events, planModels };
 }

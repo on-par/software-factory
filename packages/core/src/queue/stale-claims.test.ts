@@ -1,8 +1,6 @@
-// packages/core/src/queue/stale-claims.test.ts — Expired-lease claim detection and release (#1500).
-
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { claimedByLabel, claimExpiresLabel, IN_PROGRESS_LABEL, type QueueIssue } from './github-queue.js';
+import { claimedByLabel, claimExpiresLabel, IN_PROGRESS_LABEL } from './github-queue.js';
 import { createFakeStore } from '../test-support/fake-queue-store.js';
 import { defaultClockSkewCache } from './clock-skew.js';
 import type { OrphanClaimLabelSweep } from './claim-label-sweep.js';
@@ -13,61 +11,22 @@ const NOW_SECONDS = Math.floor(NOW_MS / 1000);
 const now = () => NOW_MS;
 
 describe('findStaleClaims', () => {
-  it('returns an issue whose lease has expired', () => {
-    const label = claimExpiresLabel(NOW_SECONDS - 60);
-    const issues: QueueIssue[] = [{ number: 1, labels: [IN_PROGRESS_LABEL, label] }];
-    const stale = findStaleClaims(issues, { now });
-    expect(stale).toEqual([{ issue: 1, label, expiresAt: NOW_SECONDS - 60 }]);
-  });
-
-  it('skips an issue whose lease has not yet expired', () => {
-    const label = claimExpiresLabel(NOW_SECONDS + 60);
-    const issues: QueueIssue[] = [{ number: 1, labels: [IN_PROGRESS_LABEL, label] }];
-    const stale = findStaleClaims(issues, { now });
-    expect(stale).toEqual([]);
-  });
-
-  it('treats an issue at the exact expiry second as stale (the deadline has passed)', () => {
-    const label = claimExpiresLabel(NOW_SECONDS);
-    const issues: QueueIssue[] = [{ number: 1, labels: [IN_PROGRESS_LABEL, label] }];
-    const stale = findStaleClaims(issues, { now });
-    expect(stale).toEqual([{ issue: 1, label, expiresAt: NOW_SECONDS }]);
-  });
-
-  it('skips an issue carrying factory:in-progress but no lease label', () => {
-    const issues: QueueIssue[] = [{ number: 1, labels: [IN_PROGRESS_LABEL] }];
-    const stale = findStaleClaims(issues, { now });
-    expect(stale).toEqual([]);
-  });
-
-  it('skips an issue carrying one expired and one still-live lease label', () => {
-    const expired = claimExpiresLabel(NOW_SECONDS - 60);
-    const live = claimExpiresLabel(NOW_SECONDS + 60);
-    const issues: QueueIssue[] = [{ number: 1, labels: [IN_PROGRESS_LABEL, expired, live] }];
-    const stale = findStaleClaims(issues, { now });
-    expect(stale).toEqual([]);
+  const e = (offset: number) => claimExpiresLabel(NOW_SECONDS + offset);
+  it.each([
+    ['an expired lease is stale', [e(-60)], [{ issue: 1, label: e(-60), expiresAt: NOW_SECONDS - 60 }]],
+    ['a live lease is not', [e(60)], []],
+    ['a lease at the exact expiry second is stale', [e(0)], [{ issue: 1, label: e(0), expiresAt: NOW_SECONDS }]],
+    ['in-progress without a lease is not', [], []],
+    ['one expired plus one live lease is not', [e(-60), e(60)], []],
+  ])('%s', (_name, leases, expected) => {
+    expect(findStaleClaims([{ number: 1, labels: [IN_PROGRESS_LABEL, ...leases] }], { now })).toEqual(expected);
   });
 });
 
 describe('releaseStaleClaims', () => {
-  it('removes factory:in-progress and the lease label, re-adds factory:queued, leaves lane/order labels', async () => {
-    const label = claimExpiresLabel(NOW_SECONDS - 60);
-    const { state, client } = createFakeStore(
-      [{ number: 1, labels: [IN_PROGRESS_LABEL, label, 'factory:lane:default', 'factory:order:3'] }],
-      [],
-    );
-
-    const results = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now });
-
-    expect(results).toEqual([{ issue: 1, label, expiresAt: NOW_SECONDS - 60, released: true, outcome: 'released' }]);
-    expect([...state.get(1)!].sort()).toEqual(['factory:lane:default', 'factory:order:3', 'factory:queued'].sort());
-  });
-
   it('returns [] and performs no writes when nothing is stale', async () => {
     const { client, writes } = createFakeStore([{ number: 1, labels: [] }], []);
-
     const results = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now });
-
     expect(results).toEqual([]);
     expect(writes).toEqual([]);
   });
@@ -87,9 +46,7 @@ describe('releaseStaleClaims', () => {
       if (input.issue_number === 1) throw new Error('boom');
       return originalRemoveLabel(input);
     };
-
     const results = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now });
-
     expect(results).toEqual([
       { issue: 1, label: label1, expiresAt: NOW_SECONDS - 60, released: false, outcome: 'failed', detail: 'boom' },
       { issue: 2, label: label2, expiresAt: NOW_SECONDS - 30, released: true, outcome: 'released' },
@@ -112,14 +69,12 @@ describe('releaseStaleClaims', () => {
       ],
       [],
     );
-
     const results = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now });
-
     expect(results[0]?.released).toBe(true);
     expect([...(state.get(1) ?? [])].sort()).toEqual(['factory:lane:self-repair', 'factory:parked']);
   });
 
-  it('removes the stale claimant labels, in-progress and the expired lease and reports released', async () => {
+  it('removes the claimant, in-progress and expired lease labels, re-adds factory:queued, and keeps lane/order', async () => {
     const label = claimExpiresLabel(NOW_SECONDS - 60);
     const { state, client } = createFakeStore(
       [
@@ -130,9 +85,7 @@ describe('releaseStaleClaims', () => {
       ],
       [],
     );
-
     const results = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now });
-
     expect(results).toEqual([{ issue: 42, label, expiresAt: NOW_SECONDS - 60, released: true, outcome: 'released' }]);
     expect([...state.get(42)!].sort()).toEqual(['factory:lane:default', 'factory:order:1', 'factory:queued']);
   });
@@ -147,9 +100,7 @@ describe('releaseStaleClaims', () => {
     client.listOpenIssuesWithLabels = async () => [
       { number: 42, labels: [IN_PROGRESS_LABEL, claimedByLabel('host-a-1'), stale] },
     ];
-
     const results = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now });
-
     expect(results).toEqual([
       { issue: 42, label: stale, expiresAt: NOW_SECONDS - 60, released: false, outcome: 'renewed' },
     ]);
@@ -251,22 +202,12 @@ describe('releaseStaleClaims clock skew guard (#3149)', () => {
     expect(probes).toBe(1);
   });
 
-  it('honours maxClockSkewMs and treats a skew equal to it as acceptable', async () => {
+  it.each<[string, { maxClockSkewMs?: number; clockSkewMs: () => Promise<number | null> }]>([
+    ['a skew equal to maxClockSkewMs', { maxClockSkewMs: 5000, clockSkewMs: async () => 5000 }],
+    ['an unmeasurable skew', { clockSkewMs: async () => null }],
+  ])('reaps with %s', async (_name, extra) => {
     const { client } = claimed();
-    const [r] = await releaseStaleClaims({
-      client,
-      owner: 'o',
-      repo: 'r',
-      now,
-      maxClockSkewMs: 5000,
-      clockSkewMs: async () => 5000,
-    });
-    expect(r!.outcome).toBe('released');
-  });
-
-  it('reaps when the skew cannot be measured', async () => {
-    const { client } = claimed();
-    const [r] = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now, clockSkewMs: async () => null });
+    const [r] = await releaseStaleClaims({ client, owner: 'o', repo: 'r', now, ...extra });
     expect(r!.outcome).toBe('released');
   });
 

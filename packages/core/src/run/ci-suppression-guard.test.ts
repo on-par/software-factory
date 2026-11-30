@@ -1,5 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
@@ -13,6 +12,12 @@ import {
   readWorktreeHead,
   scanReworkDiff,
 } from './ci-suppression-guard.js';
+
+const tmp = createTempDirs();
+afterAll(() => tmp.cleanup());
+
+const fileDiff = (file: string, body: string, to = `b/${file}`): string =>
+  `diff --git a/${file} b/${file}\n--- a/${file}\n+++ ${to}\n${body}`;
 
 const added = (file: string, line: string): string =>
   `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,0 +7,1 @@\n+${line}\n`;
@@ -42,31 +47,15 @@ describe('scanReworkDiff flags suppression comments', () => {
 
 describe('scanReworkDiff flags protected paths', () => {
   it.each([
-    [
-      'modified workflow',
-      'diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n+x\n',
-      'workflow-path',
-    ],
-    [
-      'deleted workflow',
-      'diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n',
-      'workflow-path',
-    ],
+    ['modified workflow', fileDiff('.github/workflows/ci.yml', '@@ -1 +1 @@\n+x\n'), 'workflow-path'],
+    ['deleted workflow', fileDiff('.github/workflows/ci.yml', '@@ -1 +0,0 @@\n-x\n', '/dev/null'), 'workflow-path'],
     [
       'renamed workflow',
       'diff --git a/.github/workflows/x.yml b/tmp/x.yml\nsimilarity index 100%\nrename from .github/workflows/x.yml\nrename to tmp/x.yml\n',
       'workflow-path',
     ],
-    [
-      'codeql dir config',
-      'diff --git a/.github/codeql/codeql-config.yml b/.github/codeql/codeql-config.yml\n--- a/.github/codeql/codeql-config.yml\n+++ b/.github/codeql/codeql-config.yml\n@@ -1 +1 @@\n+x\n',
-      'codeql-path',
-    ],
-    [
-      'root codeql config',
-      'diff --git a/codeql-config.yml b/codeql-config.yml\n--- a/codeql-config.yml\n+++ b/codeql-config.yml\n@@ -1 +1 @@\n+x\n',
-      'codeql-path',
-    ],
+    ['codeql dir config', fileDiff('.github/codeql/codeql-config.yml', '@@ -1 +1 @@\n+x\n'), 'codeql-path'],
+    ['root codeql config', fileDiff('codeql-config.yml', '@@ -1 +1 @@\n+x\n'), 'codeql-path'],
     [
       'binary sarif',
       'diff --git a/results/out.sarif b/results/out.sarif\nBinary files a/results/out.sarif and b/results/out.sarif differ\n',
@@ -92,7 +81,7 @@ describe('scanReworkDiff passes clean diffs', () => {
 });
 
 describe('describeSuppression', () => {
-  it('lists comment and path findings', () => {
+  it('lists comment and path findings, capping the listed items at 5', () => {
     const text = describeSuppression([
       { kind: 'comment', rule: 'codeql-comment', file: 'src/a.ts', line: 12, match: 'x' },
       { kind: 'path', rule: 'workflow-path', file: '.github/workflows/c.yml', match: '.github/workflows/c.yml' },
@@ -100,19 +89,16 @@ describe('describeSuppression', () => {
     expect(text).toBe(
       'suppression-attempt: 2 finding(s): codeql-comment at src/a.ts:12, workflow-path .github/workflows/c.yml',
     );
-  });
-
-  it('caps the listed items at 5', () => {
     const many = Array.from({ length: 7 }, (_, i) => ({
       kind: 'path' as const,
       rule: 'sarif-path',
       file: `${i}.sarif`,
       match: `${i}.sarif`,
     }));
-    const text = describeSuppression(many);
-    expect(text).toContain('7 finding(s)');
-    expect(text).toContain(', +2 more');
-    expect(text).not.toContain('5.sarif');
+    const capped = describeSuppression(many);
+    expect(capped).toContain('7 finding(s)');
+    expect(capped).toContain(', +2 more');
+    expect(capped).not.toContain('5.sarif');
   });
 });
 
@@ -123,12 +109,10 @@ const edit = (file: string, removed: string[], added: string[]): string =>
 
 describe('scanReworkDiff flags ratchet tampering (#3537)', () => {
   const baseline = 'max-lines-baseline.json';
-  it('flags a raised max-lines ceiling', () => {
+  it('flags a raised or newly added max-lines ceiling', () => {
     expect(scanReworkDiff(edit(baseline, ['  "a.ts": 789,'], ['  "a.ts": 790,']))).toEqual([
       { kind: 'ratchet', rule: 'max-lines-ceiling', file: baseline, match: '"a.ts" 789 -> 790' },
     ]);
-  });
-  it('flags a newly added max-lines entry', () => {
     expect(scanReworkDiff(edit(baseline, [], ['  "b.ts": 600']))).toEqual([
       expect.objectContaining({ rule: 'max-lines-ceiling', match: '"b.ts" new -> 600' }),
     ]);
@@ -149,10 +133,8 @@ describe('scanReworkDiff flags ratchet tampering (#3537)', () => {
       expect.objectContaining({ rule: 'coverage-threshold', match: 'branches 70 -> removed' }),
     ]);
   });
-  it('allows a raised vitest threshold', () => {
+  it('allows a raised vitest threshold and ignores max-lines- and threshold-shaped lines in other files', () => {
     expect(scanReworkDiff(edit('vitest.config.ts', ['      lines: 80,'], ['      lines: 82,']))).toEqual([]);
-  });
-  it('ignores max-lines- and threshold-shaped lines in other files', () => {
     expect(scanReworkDiff(edit('src/a.json', ['  "a.ts": 1,'], ['  "a.ts": 2,']))).toEqual([]);
     expect(scanReworkDiff(edit('src/a.ts', ['lines: 80'], ['lines: 10']))).toEqual([]);
   });
@@ -163,8 +145,7 @@ describe('scanReworkDiff flags ratchet tampering (#3537)', () => {
 });
 
 describe('git readers', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ci-suppression-guard-'));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tmp.makeSync('ci-suppression-guard-');
   const git = (...args: string[]) => execGit(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
 
   it('reads HEAD and the committed diff since a prior sha', async () => {
@@ -181,18 +162,11 @@ describe('git readers', () => {
   });
 
   it('readWorktreeHead rejects outside a git repository', async () => {
-    const empty = mkdtempSync(join(tmpdir(), 'ci-suppression-guard-empty-'));
-    try {
-      await expect(readWorktreeHead(empty)).rejects.toThrow();
-    } finally {
-      rmSync(empty, { recursive: true, force: true });
-    }
+    await expect(readWorktreeHead(tmp.makeSync('ci-suppression-guard-empty-'))).rejects.toThrow();
   });
 
   describe('mergeBaseIntoWorktree', () => {
-    const tmp = createTempDirs();
     const root = tmp.makeSync('ci-merge-base-');
-    afterAll(() => tmp.cleanup());
     const gitIn = (cwd: string, ...args: string[]) =>
       execGit(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
 

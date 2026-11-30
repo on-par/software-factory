@@ -1,5 +1,3 @@
-// packages/core/src/queue/claim-settle.test.ts — claim settle delay and injectable sleep (#3239).
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { loadFactoryConfig, type FactoryConfig } from '../config/index.js';

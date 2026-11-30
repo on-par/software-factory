@@ -2,7 +2,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
@@ -10,11 +9,11 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import { createTempDirs } from '../harness/temp-dir.js';
 import { claimExpiresLabel } from '../queue/github-queue.js';
 import { fakeOctokit } from '../test-support/index.js';
 import { findCredentialFiles, scrubFile, zeroFill } from '../worktree/worktree-gc-scrub.js';
@@ -22,68 +21,35 @@ import { formatGcReport, IssueWarnDedup, parseWorktreeList, sweepWorktrees } fro
 import type { SweepDeps } from './worktree-gc.js';
 import { countUnpushedCommits, isWorktreeClean } from './worktree-gc.js';
 
+const tmp = createTempDirs();
+afterEach(() => tmp.cleanup());
+
 describe('parseWorktreeList', () => {
-  it('parses main, branch, and detached worktree entries', () => {
-    const porcelain = `worktree /repo/main
-HEAD abc123
-branch refs/heads/main
-
-worktree /repo/main-factory-ship-it-5
-HEAD def456
-branch refs/heads/factory/5-feature
-
-worktree /repo/main-factory-ship-it-6
-HEAD ghi789
-detached
-
-`;
-    const entries = parseWorktreeList(porcelain);
-    expect(entries).toEqual([
+  it('parses main, branch, and detached worktree entries, tolerating trailing blank lines', () => {
+    const porcelain = `worktree /repo/main\nHEAD abc123\nbranch refs/heads/main\n\nworktree /repo/main-factory-ship-it-5\nHEAD def456\nbranch refs/heads/factory/5-feature\n\nworktree /repo/main-factory-ship-it-6\nHEAD ghi789\ndetached\n\n\n\n`;
+    expect(parseWorktreeList(porcelain)).toEqual([
       { path: '/repo/main', head: 'abc123', branch: 'main' },
       { path: '/repo/main-factory-ship-it-5', head: 'def456', branch: 'factory/5-feature' },
       { path: '/repo/main-factory-ship-it-6', head: 'ghi789', branch: null },
     ]);
   });
-
-  it('tolerates trailing blank lines', () => {
-    const porcelain = `worktree /repo/main
-HEAD abc123
-branch refs/heads/main
-
-
-`;
-    const entries = parseWorktreeList(porcelain);
-    expect(entries).toHaveLength(1);
-  });
 });
 
 describe('findCredentialFiles / zeroFill / scrubFile', () => {
-  let dir: string;
-
-  afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  });
+  const outsideKey = () => {
+    const target = join(tmp.makeSync('gc-outside-'), 'id_ed25519');
+    writeFileSync(target, 'PRIVATE KEY');
+    return target;
+  };
 
   it('finds exactly the credential files, zero-fills, and scrubs them', () => {
-    dir = mkdtempSync(join(tmpdir(), 'gc-'));
-    writeFileSync(join(dir, '.env'), 'SECRET=1');
-    writeFileSync(join(dir, '.env.local'), 'SECRET=2');
-    writeFileSync(join(dir, '.npmrc'), '//registry/:_authToken=abc');
-    writeFileSync(join(dir, '.git-credentials'), 'https://user:pass@github.com');
+    const dir = tmp.makeSync('gc-');
+    const creds = ['.env', '.env.local', '.npmrc', '.git-credentials', join('.claude', 'creds', 'token.json')];
     mkdirSync(join(dir, '.claude', 'creds'), { recursive: true });
-    writeFileSync(join(dir, '.claude', 'creds', 'token.json'), '{"token":"abc"}');
     mkdirSync(join(dir, 'src'), { recursive: true });
+    for (const f of creds) writeFileSync(join(dir, f), 'SECRET=1');
     writeFileSync(join(dir, 'src', 'app.ts'), 'export const x = 1;');
-
-    const found = findCredentialFiles(dir).sort();
-    const expected = [
-      join(dir, '.env'),
-      join(dir, '.env.local'),
-      join(dir, '.npmrc'),
-      join(dir, '.git-credentials'),
-      join(dir, '.claude', 'creds', 'token.json'),
-    ].sort();
-    expect(found).toEqual(expected);
+    expect(findCredentialFiles(dir).sort()).toEqual(creds.map((f) => join(dir, f)).sort());
 
     const envPath = join(dir, '.env');
     const originalSize = statSync(envPath).size;
@@ -91,68 +57,89 @@ describe('findCredentialFiles / zeroFill / scrubFile', () => {
     const zeroed = readFileSync(envPath);
     expect(zeroed.length).toBe(originalSize);
     expect(zeroed.every((b) => b === 0)).toBe(true);
-
     scrubFile(envPath);
     expect(existsSync(envPath)).toBe(false);
   });
 
   it('zeroFill refuses to follow a symlink and leaves the target untouched', () => {
-    dir = mkdtempSync(join(tmpdir(), 'gc-'));
-    const outside = mkdtempSync(join(tmpdir(), 'gc-outside-'));
-    try {
-      const target = join(outside, 'id_ed25519');
-      writeFileSync(target, 'PRIVATE KEY');
-      const link = join(dir, '.env');
-      symlinkSync(target, link);
-
-      expect(() => zeroFill(link)).toThrow();
-      expect(readFileSync(target, 'utf8')).toBe('PRIVATE KEY');
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
+    const target = outsideKey();
+    const link = join(tmp.makeSync('gc-'), '.env');
+    symlinkSync(target, link);
+    expect(() => zeroFill(link)).toThrow();
+    expect(readFileSync(target, 'utf8')).toBe('PRIVATE KEY');
   });
 
   it('scrubFile removes a symlink swapped in after the walk without touching its target', () => {
-    dir = mkdtempSync(join(tmpdir(), 'gc-'));
-    const outside = mkdtempSync(join(tmpdir(), 'gc-outside-'));
-    try {
-      const target = join(outside, 'id_ed25519');
-      writeFileSync(target, 'PRIVATE KEY');
-      const envPath = join(dir, '.env');
-      writeFileSync(envPath, 'SECRET=1');
-      expect(findCredentialFiles(dir)).toEqual([envPath]);
-
-      rmSync(envPath);
-      symlinkSync(target, envPath);
-
-      scrubFile(envPath);
-      expect(() => lstatSync(envPath)).toThrow();
-      expect(readFileSync(target, 'utf8')).toBe('PRIVATE KEY');
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
+    const target = outsideKey();
+    const dir = tmp.makeSync('gc-');
+    const envPath = join(dir, '.env');
+    writeFileSync(envPath, 'SECRET=1');
+    expect(findCredentialFiles(dir)).toEqual([envPath]);
+    rmSync(envPath);
+    symlinkSync(target, envPath);
+    scrubFile(envPath);
+    expect(() => lstatSync(envPath)).toThrow();
+    expect(readFileSync(target, 'utf8')).toBe('PRIVATE KEY');
   });
 
   it('does not walk a .claude symlink that points outside the worktree', () => {
-    dir = mkdtempSync(join(tmpdir(), 'gc-'));
-    const outside = mkdtempSync(join(tmpdir(), 'gc-outside-'));
-    try {
-      writeFileSync(join(outside, 'credentials.json'), '{"token":"abc"}');
-      symlinkSync(outside, join(dir, '.claude'));
-      expect(findCredentialFiles(dir)).toEqual([]);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
+    const dir = tmp.makeSync('gc-');
+    const outside = tmp.makeSync('gc-outside-');
+    writeFileSync(join(outside, 'credentials.json'), '{"token":"abc"}');
+    symlinkSync(outside, join(dir, '.claude'));
+    expect(findCredentialFiles(dir)).toEqual([]);
   });
 });
 
-describe('sweepWorktrees', () => {
-  let repoRoot: string;
-  let parentDir: string;
+type Rules = Record<string, string | Error>;
+type Lane = [path: string, branch: string | null, head?: string];
+type Logs = Array<[string, string]>;
+type Reply<T> = T | Error | ((n: number) => T);
 
-  function makeGcWorktree(name: string, ageMs?: number): string {
-    const path = join(parentDir, name);
+const ORIGIN = 'rev-parse --verify origin/main';
+const ANC = 'merge-base --is-ancestor';
+const LS = 'ls-remote';
+const TRACK = 'rev-parse --verify --quiet';
+const REFLOG = 'reflog show';
+const CFG = 'config --get';
+const STATUS = 'status --porcelain';
+const fail = new Error('exit 1');
+const DAY = 24 * 60 * 60 * 1000;
+const REPO = 'owner/example-app';
+const MERGED: Rules = { [ORIGIN]: 'aaa\n', [ANC]: '', [TRACK]: 'bbb\n' };
+const LIVE: Rules = { [ANC]: fail, [LS]: 'bbb\trefs/heads/x\n' };
+const GONE: Rules = { [ANC]: fail, [LS]: '' };
+const NO_LOCAL: Rules = { [ORIGIN]: 'aaa\n', [TRACK]: fail, [REFLOG]: fail, [CFG]: fail };
+const MERGED_PR = [{ number: 1, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }];
+const CLOSED_PR = [{ number: 1, state: 'closed', merged_at: null }];
+const OPEN_PR = [{ number: 1, state: 'open' }];
+const PARKED = { state: 'open', labels: [{ name: 'factory:parked' }] };
+const CLOSED_ISSUE = { state: 'closed', labels: [] };
+const httpError = (message: string, status: number) => Object.assign(new Error(message), { status });
+const notFound = (): never => {
+  throw httpError('Not Found', 404);
+};
+const warned = (logs: Logs, re: RegExp) => logs.some(([type, msg]) => type === 'warn' && re.test(msg));
+
+const answer = <T>(reply: Reply<T>, n: number): T => {
+  if (reply instanceof Error) throw reply;
+  return typeof reply === 'function' ? (reply as (n: number) => T)(n) : reply;
+};
+
+describe('sweepWorktrees', () => {
+  let parentDir: string;
+  let root: string;
+
+  function setup() {
+    parentDir = tmp.makeSync('gc-parent-');
+    root = join(parentDir, 'repo');
+    mkdirSync(root, { recursive: true });
+  }
+
+  function makeWt(suffix: string, ageMs?: number, git = true): string {
+    const path = join(parentDir, `${basename(root)}-${suffix}`);
     mkdirSync(path, { recursive: true });
+    if (!git) return path;
     writeFileSync(join(path, '.git'), 'gitdir: /somewhere');
     if (ageMs !== undefined) {
       const past = new Date(Date.now() - ageMs);
@@ -161,1813 +148,534 @@ describe('sweepWorktrees', () => {
     return path;
   }
 
-  afterEach(() => {
-    if (parentDir) rmSync(parentDir, { recursive: true, force: true });
-  });
-
-  function setup() {
-    parentDir = mkdtempSync(join(tmpdir(), 'gc-parent-'));
-    repoRoot = join(parentDir, 'repo');
-    mkdirSync(repoRoot, { recursive: true });
-    return { parentDir, repoRoot };
+  function runner(lanes: () => Lane[], rules: Rules = {}) {
+    const commands: string[] = [];
+    const runCommand = async (cmd: string) => {
+      commands.push(cmd);
+      if (cmd === 'git worktree list --porcelain') {
+        const rows = [[root, 'main', 'aaa'] as Lane, ...lanes()];
+        const stdout = rows
+          .map(([p, b, h]) => `worktree ${p}\nHEAD ${h ?? 'bbb'}\n${b ? `branch refs/heads/${b}` : 'detached'}\n\n`)
+          .join('');
+        return { stdout };
+      }
+      for (const [key, value] of Object.entries(rules)) {
+        if (!cmd.includes(key)) continue;
+        if (value instanceof Error) throw value;
+        return { stdout: value };
+      }
+      return { stdout: '' };
+    };
+    return { commands, runCommand };
   }
 
+  function sweepOctokit(
+    prs: Reply<Array<Record<string, unknown>>> = [],
+    issue: Reply<Record<string, unknown>> = { state: 'open', labels: [] },
+  ) {
+    const pullsParams: unknown[] = [];
+    const issueParams: unknown[] = [];
+    const { octokit } = fakeOctokit({
+      'pulls.list': async (p: unknown) => (pullsParams.push(p), { data: answer(prs, 0) }),
+      'issues.get': async (p: { issue_number: number }) => (
+        issueParams.push(p),
+        { data: answer(issue, p.issue_number) }
+      ),
+    });
+    return { octokit: octokit as NonNullable<SweepDeps['octokit']>, pullsParams, issueParams };
+  }
+
+  interface Case {
+    rules?: Rules;
+    branch?: string | null;
+    head?: string;
+    ageMs?: number;
+    ttlDays?: number;
+    prs?: Reply<Array<Record<string, unknown>>>;
+    issue?: Reply<Record<string, unknown>>;
+    noRepo?: boolean;
+    dryRun?: boolean;
+    git?: boolean;
+    extra?: Partial<SweepDeps>;
+  }
+
+  async function sweepOne(c: Case = {}) {
+    setup();
+    const branch = c.branch === undefined ? 'factory/5-feature' : c.branch;
+    const n = branch?.match(/\/([^-/]+)-/)?.[1] ?? '5';
+    const wt = makeWt(`factory-ship-it-${n}`, c.ageMs, c.git);
+    const { commands, runCommand } = runner(() => [[wt, branch, c.head]], c.rules);
+    const gh = c.prs === undefined ? undefined : sweepOctokit(c.prs, c.issue);
+    const logs: Logs = [];
+    const repo = gh && !c.noRepo ? { repo: REPO } : {};
+    const report = await sweepWorktrees(
+      { repoRoot: root, ttlDays: c.ttlDays ?? 7, dryRun: c.dryRun, ...repo },
+      { runCommand, octokit: gh?.octokit, log: (type, msg) => logs.push([type, msg]), ...c.extra },
+    );
+    return { report, commands, wt, logs, gh, branch };
+  }
+
+  const branchDeletedAfterPrune = (commands: string[], branch: string) => {
+    const pruneIdx = commands.indexOf('git worktree prune');
+    expect(pruneIdx).toBeGreaterThan(-1);
+    expect(commands.indexOf(`git branch -D '${branch}'`)).toBeGreaterThan(pruneIdx);
+  };
+  const ran = (commands: string[], s: string) => commands.some((c) => c.includes(s));
+
+  it.each<[string, Case, string]>([
+    ['live remote branch and unmerged head', { rules: LIVE }, 'kept'],
+    ['within a larger TTL window', { rules: LIVE, ageMs: 8 * DAY, ttlDays: 30 }, 'kept'],
+    [
+      'HEAD still origin/main even when --is-ancestor succeeds',
+      { head: 'aaa', rules: { [ORIGIN]: 'aaa\n', [ANC]: '', [LS]: '' } },
+      'kept',
+    ],
+    [
+      'never-pushed lane from an older origin/main ancestor',
+      { rules: { [ORIGIN]: 'ccc\n', [ANC]: '', [LS]: '' } },
+      'kept',
+    ],
+    ['origin/main cannot be resolved', { rules: { [ORIGIN]: fail, [ANC]: '', [LS]: '' } }, 'kept'],
+    ['parked before SHIP with commits never pushed', { rules: { [ORIGIN]: 'aaa\n', ...GONE } }, 'kept'],
+    [
+      'branch.merge auto-set to refs/heads/main is not push evidence',
+      { rules: { [ORIGIN]: 'aaa\n', ...GONE, [TRACK]: fail, [REFLOG]: '', [CFG]: 'refs/heads/main\n' } },
+      'kept',
+    ],
+    ['dirty worktree on the local fallback path', { rules: { ...MERGED, [STATUS]: ' M ship.ts\n' } }, 'kept'],
+    [
+      'origin-ref reflog entry is prior-push evidence',
+      { rules: { ...GONE, [TRACK]: fail, [REFLOG]: 'bbb refs/remotes/origin/factory/5-feature@{0}: fetch\n' } },
+      'remote-gone',
+    ],
+    [
+      'configured upstream is prior-push evidence',
+      { rules: { ...GONE, [TRACK]: fail, [REFLOG]: '', [CFG]: 'refs/heads/factory/5-feature\n' } },
+      'remote-gone',
+    ],
+    ['open PR beats local merged evidence', { prs: OPEN_PR, rules: MERGED }, 'kept'],
+    ['closed PR with the remote branch gone', { prs: CLOSED_PR, rules: GONE }, 'remote-gone'],
+    [
+      'closed PR of a claimed issue with a live branch',
+      { prs: CLOSED_PR, issue: { state: 'open', labels: ['factory:claimed-by:lane-24'] }, rules: LIVE },
+      'kept',
+    ],
+    [
+      'closed PR whose HEAD is an ancestor of origin/main',
+      { prs: CLOSED_PR, rules: { [ORIGIN]: 'bbb\n', [ANC]: '' } },
+      'merged',
+    ],
+    ['GitHub query throws: local evidence', { prs: fail, rules: MERGED }, 'merged'],
+    ['no PR for the branch: local evidence', { prs: [], rules: MERGED }, 'merged'],
+    [
+      'GitHub-merged with uncommitted tracked changes',
+      { prs: MERGED_PR, rules: { [ORIGIN]: 'aaa\n', [STATUS]: ' M ship.ts\n' } },
+      'kept',
+    ],
+    [
+      'GitHub-merged when the cleanliness probe fails',
+      { branch: 'factory/28b-x', prs: MERGED_PR, rules: { [STATUS]: fail } },
+      'kept',
+    ],
+    ['open unlabeled issue with an open PR (ADR-0027)', { prs: OPEN_PR }, 'kept'],
+    [
+      'dirty worktree even when its issue is parked',
+      { prs: OPEN_PR, issue: PARKED, rules: { [STATUS]: ' M ship.ts\n' } },
+      'kept',
+    ],
+  ])('%s → %s', async (_name, c, expected) => {
+    const { report, wt } = await sweepOne(c);
+    if (expected === 'kept') {
+      expect(report.removed).toHaveLength(0);
+      expect(report.kept).toBe(1);
+      expect(existsSync(wt)).toBe(true);
+    } else {
+      expect(report.removed).toHaveLength(1);
+      expect(report.removed[0].reason).toBe(expected);
+    }
+  });
+
   it('reaps both a legacy sibling worktree and one under the shared worktree root (#1758)', async () => {
-    const { repoRoot: root } = setup();
-    const legacy = makeGcWorktree(`${basename(root)}-factory-ship-it-5`);
+    setup();
+    const legacy = makeWt('factory-ship-it-5');
     const shared = join(parentDir, 'home', '.factory', 'worktrees', 'o', 'r', `${basename(root)}-factory-ship-it-6`);
     mkdirSync(shared, { recursive: true });
     writeFileSync(join(shared, '.git'), 'gitdir: /somewhere');
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${legacy}\nHEAD bbb\nbranch refs/heads/factory/5-a\n\nworktree ${shared}\nHEAD ccc\nbranch refs/heads/factory/6-b\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') return { stdout: 'aaa\n' };
-      if (cmd.includes('rev-parse --verify --quiet')) return { stdout: 'bbb\n' };
-      return { stdout: '' };
-    };
-
+    const { runCommand } = runner(
+      () => [
+        [legacy, 'factory/5-a'],
+        [shared, 'factory/6-b', 'ccc'],
+      ],
+      { [ORIGIN]: 'aaa\n', [TRACK]: 'bbb\n' },
+    );
     const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
     expect(report.removed.map((r) => r.path).sort()).toEqual([legacy, shared].sort());
   });
 
-  it('never issues remove commands for the main worktree or non-factory-named worktrees, and skips resolving origin/main', async () => {
+  it('never touches the main or non-factory-named worktrees, and skips resolving origin/main', async () => {
     setup();
-    const otherWorktree = makeGcWorktree('some-other-worktree');
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${repoRoot}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${otherWorktree}\nHEAD bbb\nbranch refs/heads/unrelated\n\n`,
-        };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot, ttlDays: 7 }, { runCommand });
+    const other = join(parentDir, 'some-other-worktree');
+    mkdirSync(other);
+    writeFileSync(join(other, '.git'), 'gitdir: /somewhere');
+    const { commands, runCommand } = runner(() => [[other, 'unrelated']]);
+    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
     expect(report.removed).toHaveLength(0);
     expect(report.kept).toBe(0);
-    expect(commands.some((c) => c.includes('worktree remove'))).toBe(false);
-    expect(commands.some((c) => c === 'git rev-parse --verify origin/main')).toBe(false);
+    expect(ran(commands, 'worktree remove')).toBe(false);
+    expect(ran(commands, ORIGIN)).toBe(false);
   });
 
-  it('removes a merged worktree, scrubbing credentials before the remove command runs', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-5`;
-    const wt = makeGcWorktree(wtName);
+  it('removes a merged worktree: scrubs credentials, prunes, then deletes the branch', async () => {
+    setup();
+    const wt = makeWt('factory-ship-it-5');
     writeFileSync(join(wt, '.env'), 'SECRET=1');
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/5-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
+    const { commands, runCommand } = runner(() => [[wt, 'factory/5-feature']], MERGED);
     const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
     expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-    expect(report.removed[0].scrubbedFiles).toEqual([join(wt, '.env')]);
+    expect(report.removed[0]).toMatchObject({
+      reason: 'merged',
+      branchDeleted: true,
+      scrubbedFiles: [join(wt, '.env')],
+    });
     expect(existsSync(join(wt, '.env'))).toBe(false);
-
-    const removeIdx = commands.findIndex((c) => c.includes('worktree remove'));
-    expect(removeIdx).toBeGreaterThan(-1);
-    expect(existsSync(join(wt, '.env'))).toBe(false);
-    expect(commands.some((c) => c === 'git worktree prune')).toBe(true);
+    expect(ran(commands, 'worktree remove')).toBe(true);
+    branchDeletedAfterPrune(commands, 'factory/5-feature');
   });
 
-  it('classifies a remote-gone branch when ancestor check fails and ls-remote is empty', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-6`;
-    const wt = makeGcWorktree(wtName);
+  it('classifies and deletes the branch of a remote-gone worktree', async () => {
+    const { report, commands, branch } = await sweepOne({ rules: { ...GONE, [TRACK]: 'bbb\n' } });
+    expect(report.removed[0]).toMatchObject({ reason: 'remote-gone', branchDeleted: true });
+    branchDeletedAfterPrune(commands, branch!);
+  });
 
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/6-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
+  it('classifies ttl-expired over a live branch and keeps that branch', async () => {
+    const { report, commands } = await sweepOne({ rules: LIVE, ageMs: 8 * DAY, extra: { now: () => Date.now() } });
     expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('remote-gone');
+    expect(report.removed[0]).toMatchObject({ reason: 'ttl-expired', branchDeleted: false });
+    expect(ran(commands, 'git branch -D')).toBe(false);
   });
 
   it('treats lane worktrees on the resolved prefix as candidates, not manual or legacy ship-it branches', async () => {
-    const { repoRoot: root } = setup();
-    const newWt = makeGcWorktree(`${basename(root)}-factory-factory-21`);
-    const legacyWt = makeGcWorktree(`${basename(root)}-ship-it-22`);
-    const manualWt = makeGcWorktree(`${basename(root)}-scratch`);
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout:
-            `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\n` +
-            `worktree ${newWt}\nHEAD bbb\nbranch refs/heads/factory/21-feature\n\n` +
-            `worktree ${legacyWt}\nHEAD bbb\nbranch refs/heads/ship-it/22-feature\n\n` +
-            `worktree ${manualWt}\nHEAD bbb\nbranch refs/heads/manual/5-x\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') return { stdout: 'aaa\n' };
-      if (cmd.startsWith('git merge-base --is-ancestor')) return { stdout: '' };
-      if (cmd.includes('rev-parse --verify --quiet')) return { stdout: 'bbb\n' };
-      return { stdout: '' };
-    };
-
+    setup();
+    const newWt = makeWt('factory-factory-21');
+    const legacyWt = makeWt('ship-it-22');
+    const manualWt = makeWt('scratch');
+    const { runCommand } = runner(
+      () => [
+        [newWt, 'factory/21-feature'],
+        [legacyWt, 'ship-it/22-feature'],
+        [manualWt, 'manual/5-x'],
+      ],
+      MERGED,
+    );
     const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7, branchPrefix: 'factory' }, { runCommand });
-    expect(report.removed.map((r) => r.path).sort()).toEqual([newWt]);
+    expect(report.removed.map((r) => r.path)).toEqual([newWt]);
     expect(existsSync(manualWt)).toBe(true);
   });
 
-  it('keeps a fresh worktree with a live remote branch and unmerged head', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-7`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/7-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'bbb\trefs/heads/factory/7-feature\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('classifies ttl-expired worktrees using injected now(), overriding a live branch', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-8`;
-    const eightDaysMs = 8 * 24 * 60 * 60 * 1000;
-    const wt = makeGcWorktree(wtName, eightDaysMs);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/8-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'bbb\trefs/heads/factory/8-feature\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const reportExpired = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand, now: () => Date.now() });
-    expect(reportExpired.removed).toHaveLength(1);
-    expect(reportExpired.removed[0].reason).toBe('ttl-expired');
-  });
-
-  it('keeps a worktree within a larger TTL window', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-9`;
-    const eightDaysMs = 8 * 24 * 60 * 60 * 1000;
-    const wt = makeGcWorktree(wtName, eightDaysMs);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/9-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'bbb\trefs/heads/factory/9-feature\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 30 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-  });
-
   it('dry-run reports candidates without mutating anything', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-10`;
-    const wt = makeGcWorktree(wtName);
+    setup();
+    const wt = makeWt('factory-ship-it-10');
     writeFileSync(join(wt, '.env'), 'SECRET=1');
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/10-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
+    const { commands, runCommand } = runner(() => [[wt, 'factory/10-feature']], MERGED);
     const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7, dryRun: true }, { runCommand });
     expect(report.dryRun).toBe(true);
     expect(report.removed).toHaveLength(1);
     expect(report.removed[0].scrubbedFiles).toEqual([]);
-    expect(commands.some((c) => c.includes('worktree remove'))).toBe(false);
-    expect(commands.some((c) => c === 'git worktree prune')).toBe(false);
+    expect(ran(commands, 'worktree remove')).toBe(false);
+    expect(ran(commands, 'git worktree prune')).toBe(false);
     expect(existsSync(join(wt, '.env'))).toBe(true);
   });
 
   it('falls back to rmSync when git worktree remove fails', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-11`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/11-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      if (cmd.includes('worktree remove')) {
-        throw new Error('remove failed');
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
+    const { report, wt } = await sweepOne({ rules: { ...MERGED, 'worktree remove': new Error('remove failed') } });
     expect(report.removed).toHaveLength(1);
     expect(existsSync(wt)).toBe(false);
   });
 
-  it('keeps a fresh worktree whose HEAD is still origin/main even when --is-ancestor succeeds', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-12`;
-    const wt = makeGcWorktree(wtName);
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD aaa\nbranch refs/heads/factory/12-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
+  it('keeps a worktree whose .git cannot be stat-ed and logs a warning', async () => {
+    const { report, wt, logs } = await sweepOne({ git: false, rules: { [ORIGIN]: 'aaa\n', ...LIVE } });
     expect(report.removed).toHaveLength(0);
     expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-    expect(commands.some((c) => c.includes('worktree remove'))).toBe(false);
-  });
-
-  it('keeps a never-pushed lane created from an older origin/main that is an ancestor of the current tip', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-13`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/13-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'ccc\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('keeps every worktree when origin/main cannot be resolved', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-14`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/14-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        throw new Error('no origin/main');
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('keeps a worktree whose .git cannot be stat-ed (no .git file) and logs a warning', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-15`;
-    const wt = join(parentDir, wtName);
-    mkdirSync(wt, { recursive: true });
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/15-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'bbb\trefs/heads/factory/15-feature\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const logs: Array<[string, string]> = [];
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7 },
-      { runCommand, log: (type, msg) => logs.push([type, msg]) },
-    );
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
     expect(logs.some(([type, msg]) => type === 'warn' && msg.includes(join(wt, '.git')))).toBe(true);
   });
 
-  it('keeps a lane parked before SHIP that has commits but was never pushed', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-16`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/16-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('still removes a merged lane whose branch was pushed', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-17`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/17-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-  });
-
-  it('accepts an origin-ref reflog entry as prior-push evidence for remote-gone', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-18`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/18-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        throw new Error('no tracking ref');
-      }
-      if (cmd.startsWith('git reflog show')) {
-        return { stdout: 'bbb refs/remotes/origin/factory/18-feature@{0}: fetch\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('remote-gone');
-  });
-
-  it('accepts a configured upstream as prior-push evidence for remote-gone', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-19`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/19-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        throw new Error('no tracking ref');
-      }
-      if (cmd.startsWith('git reflog show')) {
-        return { stdout: '' };
-      }
-      if (cmd.startsWith('git config --get')) {
-        return { stdout: 'refs/heads/factory/19-feature\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('remote-gone');
-  });
-
-  it('does not treat branch.<branch>.merge auto-set to the start point (refs/heads/main) by worktree creation as push evidence', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-20`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/20-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        throw new Error('no tracking ref');
-      }
-      if (cmd.startsWith('git reflog show')) {
-        return { stdout: '' };
-      }
-      if (cmd.startsWith('git config --get')) {
-        return { stdout: 'refs/heads/main\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
   it('never probes for push evidence on a detached worktree', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-21`;
-    const wt = makeGcWorktree(wtName);
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\ndetached\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
+    const { report, commands } = await sweepOne({ branch: null, rules: { [ORIGIN]: 'aaa\n', [ANC]: '' } });
     expect(report.removed).toHaveLength(0);
     expect(report.kept).toBe(1);
-    expect(
-      commands.some(
-        (c) =>
-          c.includes('rev-parse --verify --quiet') || c.includes('git config --get') || c.startsWith('git reflog show'),
-      ),
-    ).toBe(false);
-  });
-
-  it('deletes the branch of a merged worktree after git worktree prune', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-30`;
-    const wt = makeGcWorktree(wtName);
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/30-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-    expect(report.removed[0].branchDeleted).toBe(true);
-
-    const pruneIdx = commands.indexOf('git worktree prune');
-    const branchDeleteIdx = commands.indexOf("git branch -D 'factory/30-feature'");
-    expect(pruneIdx).toBeGreaterThan(-1);
-    expect(branchDeleteIdx).toBeGreaterThan(pruneIdx);
-  });
-
-  it('deletes the branch of a remote-gone worktree', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-31`;
-    const wt = makeGcWorktree(wtName);
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/31-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('remote-gone');
-    expect(report.removed[0].branchDeleted).toBe(true);
-
-    const pruneIdx = commands.indexOf('git worktree prune');
-    const branchDeleteIdx = commands.indexOf("git branch -D 'factory/31-feature'");
-    expect(pruneIdx).toBeGreaterThan(-1);
-    expect(branchDeleteIdx).toBeGreaterThan(pruneIdx);
-  });
-
-  it('keeps the branch of a ttl-expired worktree', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-32`;
-    const eightDaysMs = 8 * 24 * 60 * 60 * 1000;
-    const wt = makeGcWorktree(wtName, eightDaysMs);
-
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/32-feature\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'bbb\trefs/heads/factory/32-feature\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand, now: () => Date.now() });
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('ttl-expired');
-    expect(report.removed[0].branchDeleted).toBe(false);
-    expect(commands.some((c) => c.startsWith('git branch -D'))).toBe(false);
+    expect([TRACK, CFG, REFLOG].some((s) => ran(commands, s))).toBe(false);
   });
 
   it('warns and does not fail the sweep when git branch -D fails', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-33`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/33-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      if (cmd.startsWith('git branch -D')) {
-        throw new Error('branch is checked out');
-      }
-      return { stdout: '' };
-    };
-
-    const logs: Array<[string, string]> = [];
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7 },
-      { runCommand, log: (type, msg) => logs.push([type, msg]) },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-    expect(report.removed[0].branchDeleted).toBe(false);
-    expect(logs.some(([type, msg]) => type === 'warn' && /git branch -D failed/.test(msg))).toBe(true);
-  });
-});
-
-describe('sweepWorktrees with GitHub PR evidence', () => {
-  let repoRoot: string;
-  let parentDir: string;
-
-  function makeGcWorktree(name: string): string {
-    const path = join(parentDir, name);
-    mkdirSync(path, { recursive: true });
-    writeFileSync(join(path, '.git'), 'gitdir: /somewhere');
-    return path;
-  }
-
-  function setup() {
-    parentDir = mkdtempSync(join(tmpdir(), 'gc-parent-'));
-    repoRoot = join(parentDir, 'repo');
-    mkdirSync(repoRoot, { recursive: true });
-    return { parentDir, repoRoot };
-  }
-
-  afterEach(() => {
-    if (parentDir) rmSync(parentDir, { recursive: true, force: true });
-  });
-
-  interface SweepOctokitDouble {
-    rest: {
-      pulls: { list: (args: any) => Promise<any> };
-      issues: { get: (args: any) => Promise<any> };
-    };
-  }
-
-  function asSweepOctokit(double: SweepOctokitDouble): NonNullable<SweepDeps['octokit']> {
-    return double as NonNullable<SweepDeps['octokit']>;
-  }
-
-  function sweepOctokit(
-    result: () => Promise<{ data: Array<Record<string, unknown>> }> | { data: Array<Record<string, unknown>> },
-    issueResult: () => Promise<{ data: Record<string, unknown> }> | { data: Record<string, unknown> } = () => ({
-      data: { state: 'open', labels: [] },
-    }),
-  ) {
-    const [pullsParams, issueParams]: unknown[][] = [[], []];
-    const octokit = asSweepOctokit(
-      fakeOctokit({
-        'pulls.list': async (p: unknown) => (pullsParams.push(p), result()),
-        'issues.get': async (p: unknown) => (issueParams.push(p), issueResult()),
-      }).octokit,
-    );
-    return { octokit, pullsParams, issueParams };
-  }
-
-  it('removes a worktree whose branch has a merged PR on GitHub with zero local push evidence', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-21`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit, pullsParams } = sweepOctokit(async () => ({
-      data: [{ number: 1, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }],
-    }));
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/21-merged\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (
-        cmd.includes('rev-parse --verify --quiet') ||
-        cmd.startsWith('git reflog show') ||
-        cmd.startsWith('git config --get')
-      ) {
-        throw new Error('no local evidence');
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-    expect(pullsParams).toEqual([
-      { owner: 'owner', repo: 'example-app', state: 'all', head: 'owner:factory/21-merged' },
-    ]);
-    expect(
-      commands.some(
-        (c) =>
-          c.includes('rev-parse --verify --quiet') ||
-          c.startsWith('git reflog show') ||
-          c.startsWith('git config --get'),
-      ),
-    ).toBe(false);
-  });
-
-  it('keeps a worktree whose branch has an open PR even when local evidence would say merged', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-22`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => ({ data: [{ number: 1, state: 'open' }] }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/22-open\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('removes a closed-not-merged PR worktree when the remote branch is gone', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-23`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => ({ data: [{ number: 1, state: 'closed', merged_at: null }] }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/23-closed\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('remote-gone');
-  });
-
-  it('keeps a closed-not-merged PR worktree of a claimed issue while the remote branch is still live', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-24`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(
-      async () => ({ data: [{ number: 1, state: 'closed', merged_at: null }] }),
-      () => ({ data: { state: 'open', labels: ['factory:claimed-by:lane-24'] } }),
-    );
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/24-live\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'xxx\trefs/heads/factory/24-live\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('quarantines (never removes) a closed-not-merged, unclaimed-issue worktree even with a live remote branch', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-200`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => ({ data: [{ number: 1, state: 'closed', merged_at: null }] }));
-    const commands: string[] = [];
-    const runCommand = async (cmd: string) => {
-      commands.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/200-live\n\n`,
-        };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        throw new Error('exit 1');
-      }
-      if (cmd.startsWith('git ls-remote')) {
-        return { stdout: 'xxx\trefs/heads/factory/200-live\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('no-active-claim');
-    expect(report.removed[0].action).toBe('quarantine');
-    expect(commands.some((c) => c.includes('worktree remove'))).toBe(false);
-    expect(commands.some((c) => c.includes('branch -D'))).toBe(false);
-    expect(commands.some((c) => c.includes('worktree move') && c.includes(wt))).toBe(true);
-  });
-
-  it('removes a closed-not-merged PR worktree whose HEAD is an ancestor of origin/main', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-25`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => ({ data: [{ number: 1, state: 'closed', merged_at: null }] }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/25-delivered\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'bbb\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-  });
-
-  it('falls back to local evidence and still removes merged when the GitHub query throws', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-26`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => {
-      throw new Error('rate limited');
+    const { report, logs } = await sweepOne({
+      rules: { ...MERGED, 'git branch -D': new Error('branch is checked out') },
     });
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/26-x\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
+    expect(report.removed[0]).toMatchObject({ reason: 'merged', branchDeleted: false });
+    expect(warned(logs, /git branch -D failed/)).toBe(true);
   });
 
-  it('falls back to local evidence when no PR exists for the branch', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-27`;
-    const wt = makeGcWorktree(wtName);
+  describe('with GitHub PR evidence', () => {
+    it('removes a merged-PR worktree with zero local push evidence, never probing locally', async () => {
+      const { report, commands, gh } = await sweepOne({ branch: 'factory/21-merged', prs: MERGED_PR, rules: NO_LOCAL });
+      expect(report.removed[0].reason).toBe('merged');
+      expect(gh!.pullsParams).toEqual([
+        { owner: 'owner', repo: 'example-app', state: 'all', head: 'owner:factory/21-merged' },
+      ]);
+      expect([TRACK, REFLOG, CFG].some((s) => ran(commands, s))).toBe(false);
+    });
 
-    const { octokit } = sweepOctokit(async () => ({ data: [] }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/27-x\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
+    it('uses local evidence when octokit is present but no repo is given', async () => {
+      const { report, gh } = await sweepOne({ branch: 'factory/28c-x', prs: MERGED_PR, noRepo: true, rules: MERGED });
+      expect(gh!.pullsParams).toEqual([]);
+      expect(report.removed[0].reason).toBe('merged');
+    });
 
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-  });
+    it('quarantines (never removes) a closed-not-merged, unclaimed-issue worktree even with a live remote branch', async () => {
+      const { report, commands, wt } = await sweepOne({ branch: 'factory/200-live', prs: CLOSED_PR, rules: LIVE });
+      expect(report.removed[0]).toMatchObject({ reason: 'no-active-claim', action: 'quarantine' });
+      expect(ran(commands, 'worktree remove')).toBe(false);
+      expect(ran(commands, 'branch -D')).toBe(false);
+      expect(commands.some((c) => c.includes('worktree move') && c.includes(wt))).toBe(true);
+    });
 
-  it('keeps a GitHub-merged worktree with uncommitted tracked changes', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-28`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => ({
-      data: [{ number: 1, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }],
-    }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/28-dirty\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git status --porcelain')) {
-        return { stdout: ' M ship.ts\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('keeps a GitHub-merged worktree when the cleanliness probe itself fails', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-28b`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit } = sweepOctokit(async () => ({
-      data: [{ number: 1, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }],
-    }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/28b-x\n\n`,
-        };
-      }
-      if (cmd.startsWith('git status --porcelain')) {
-        throw new Error('probe failed');
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees(
-      { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-      { runCommand, octokit },
-    );
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('uses local evidence when octokit is present but no repo is given', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-28c`;
-    const wt = makeGcWorktree(wtName);
-
-    const { octokit, pullsParams } = sweepOctokit(async () => ({
-      data: [{ number: 1, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }],
-    }));
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/28c-x\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand, octokit });
-    expect(pullsParams).toEqual([]);
-    expect(report.removed).toHaveLength(1);
-    expect(report.removed[0].reason).toBe('merged');
-  });
-
-  it('keeps a dirty worktree on the local fallback path', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-29`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/29-dirty\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      if (cmd.startsWith('git status --porcelain')) {
-        return { stdout: ' M ship.ts\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(0);
-    expect(report.kept).toBe(1);
-    expect(existsSync(wt)).toBe(true);
-  });
-
-  it('tears down a candidate microVM via the injected sandbox before removing its worktree', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-8`;
-    const wt = makeGcWorktree(wtName);
-
-    const order: string[] = [];
-    const runCommand = async (cmd: string) => {
-      order.push(cmd);
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/8-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-    const sandbox = {
-      runtime: 'docker-sandbox' as const,
-      authPaths: [],
-      allowHosts: [],
-      exec: async (cmd: string) => (order.push(`sbx:${cmd}`), { stdout: '', stderr: '' }),
-      isAvailable: () => true,
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand, sandbox });
-    expect(report.removed).toHaveLength(1);
-    const sbxRm = order.findIndex((c) => c.startsWith('sbx:') && c.includes('sbx rm --force'));
-    const wtRemove = order.findIndex((c) => !c.startsWith('sbx:') && c.includes('worktree remove'));
-    expect(sbxRm).toBeGreaterThan(-1);
-    expect(wtRemove).toBeGreaterThan(sbxRm);
-  });
-
-  it('never touches the sandbox when no sandbox descriptor is injected', async () => {
-    const { repoRoot: root } = setup();
-    const wtName = `${basename(root)}-factory-ship-it-9`;
-    const wt = makeGcWorktree(wtName);
-
-    const runCommand = async (cmd: string) => {
-      if (cmd === 'git worktree list --porcelain') {
-        return {
-          stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/factory/9-feature\n\n`,
-        };
-      }
-      if (cmd === 'git rev-parse --verify origin/main') {
-        return { stdout: 'aaa\n' };
-      }
-      if (cmd.startsWith('git merge-base --is-ancestor')) {
-        return { stdout: '' };
-      }
-      if (cmd.includes('rev-parse --verify --quiet')) {
-        return { stdout: 'bbb\n' };
-      }
-      return { stdout: '' };
-    };
-
-    const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand });
-    expect(report.removed).toHaveLength(1);
+    it('tears down a candidate microVM via the injected sandbox before removing its worktree', async () => {
+      const order: string[] = [];
+      const sandbox = {
+        runtime: 'docker-sandbox' as const,
+        authPaths: [],
+        allowHosts: [],
+        exec: async (cmd: string) => (order.push(`sbx:${cmd}`), { stdout: '', stderr: '' }),
+        isAvailable: () => true,
+      };
+      setup();
+      const wt = makeWt('factory-ship-it-8');
+      const { runCommand } = runner(() => [[wt, 'factory/8-feature']], MERGED);
+      const recording = async (cmd: string) => (order.push(cmd), runCommand(cmd));
+      const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7 }, { runCommand: recording, sandbox });
+      expect(report.removed).toHaveLength(1);
+      const sbxRm = order.findIndex((c) => c.startsWith('sbx:') && c.includes('sbx rm --force'));
+      expect(sbxRm).toBeGreaterThan(-1);
+      expect(order.findIndex((c) => !c.startsWith('sbx:') && c.includes('worktree remove'))).toBeGreaterThan(sbxRm);
+    });
   });
 
   describe('issue disposition (#1007)', () => {
-    function laneListing(root: string, wt: string, branch: string): string {
-      return `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/${branch}\n\n`;
-    }
-
     it('reaps a clean parked-issue worktree despite an open PR and deletes the branch on PR evidence', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-41`);
-
-      const { octokit, issueParams } = sweepOctokit(
-        () => ({ data: [{ number: 9, state: 'open' }] }),
-        () => ({ data: { state: 'open', labels: [{ name: 'factory:parked' }] } }),
-      );
-      const commands: string[] = [];
-      const runCommand = async (cmd: string) => {
-        commands.push(cmd);
-        if (cmd === 'git worktree list --porcelain') {
-          return { stdout: laneListing(root, wt, 'factory/41-parked') };
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-      expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].reason).toBe('issue-parked');
-      expect(report.removed[0].branchDeleted).toBe(true);
+      const { report, commands, gh } = await sweepOne({ branch: 'factory/41-parked', prs: OPEN_PR, issue: PARKED });
+      expect(report.removed[0]).toMatchObject({ reason: 'issue-parked', branchDeleted: true });
       expect(commands).toContain("git branch -D 'factory/41-parked'");
-      expect(issueParams).toEqual([{ owner: 'owner', repo: 'example-app', issue_number: 41 }]);
+      expect(gh!.issueParams).toEqual([{ owner: 'owner', repo: 'example-app', issue_number: 41 }]);
     });
 
     it('reaps a clean closed-issue worktree but keeps its never-pushed branch', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-42`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [] }),
-        () => ({ data: { state: 'closed', labels: [] } }),
-      );
-      const commands: string[] = [];
-      const runCommand = async (cmd: string) => {
-        commands.push(cmd);
-        if (cmd === 'git worktree list --porcelain') {
-          return { stdout: laneListing(root, wt, 'factory/42-closed') };
-        }
-        if (cmd.startsWith('git ls-remote')) {
-          return { stdout: '' };
-        }
-        if (cmd.startsWith('git merge-base --is-ancestor')) {
-          throw new Error('exit 1');
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-      expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].reason).toBe('issue-closed');
-      expect(report.removed[0].branchDeleted).toBe(false);
-      expect(commands.some((c) => c.startsWith('git branch -D'))).toBe(false);
-    });
-
-    it('keeps a dirty worktree even when its issue is parked', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-43`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 9, state: 'open' }] }),
-        () => ({ data: { state: 'open', labels: [{ name: 'factory:parked' }] } }),
-      );
-      const runCommand = async (cmd: string) => {
-        if (cmd === 'git worktree list --porcelain') {
-          return { stdout: laneListing(root, wt, 'factory/43-dirty') };
-        }
-        if (cmd.startsWith('git status --porcelain')) {
-          return { stdout: ' M ship.ts\n' };
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-      expect(report.removed).toHaveLength(0);
-      expect(report.kept).toBe(1);
-      expect(existsSync(wt)).toBe(true);
-    });
-
-    it('keeps an open unlabeled issue with an open PR (the ADR-0027 rule is preserved)', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-44`);
-
-      const { octokit } = sweepOctokit(() => ({ data: [{ number: 9, state: 'open' }] }));
-      const runCommand = async (cmd: string) => {
-        if (cmd === 'git worktree list --porcelain') {
-          return { stdout: laneListing(root, wt, 'factory/44-live') };
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-      expect(report.removed).toHaveLength(0);
-      expect(report.kept).toBe(1);
-      expect(existsSync(wt)).toBe(true);
-    });
-
-    it('admits a legacy <repo>-ship-it-<n> path on a lane branch but never a manual worktree', async () => {
-      const { repoRoot: root } = setup();
-      const legacy = makeGcWorktree(`${basename(root)}-ship-it-9`);
-      const manual = makeGcWorktree(`${basename(root)}-manual-x`);
-
-      const { octokit, issueParams } = sweepOctokit(
-        () => ({ data: [{ number: 3, state: 'open' }] }),
-        () => ({ data: { state: 'open', labels: [{ name: 'factory:parked' }] } }),
-      );
-      const runCommand = async (cmd: string) => {
-        if (cmd === 'git worktree list --porcelain') {
-          return {
-            stdout:
-              `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\n` +
-              `worktree ${legacy}\nHEAD bbb\nbranch refs/heads/factory/9-x\n\n` +
-              `worktree ${manual}\nHEAD ccc\nbranch refs/heads/manual/foo\n\n`,
-          };
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-      expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].path).toBe(legacy);
-      expect(report.removed[0].reason).toBe('issue-parked');
-      expect(report.kept).toBe(0);
-      expect(existsSync(manual)).toBe(true);
-      expect(issueParams).toHaveLength(1);
+      const { report, commands } = await sweepOne({
+        branch: 'factory/42-closed',
+        prs: [],
+        issue: CLOSED_ISSUE,
+        rules: GONE,
+      });
+      expect(report.removed[0]).toMatchObject({ reason: 'issue-closed', branchDeleted: false });
+      expect(ran(commands, 'git branch -D')).toBe(false);
     });
 
     it('warns and falls back to the PR-state rules when the issue query throws', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-45`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 9, state: 'open' }] }),
-        () => {
-          throw new Error('rate limited');
-        },
-      );
-      const runCommand = async (cmd: string) => {
-        if (cmd === 'git worktree list --porcelain') {
-          return { stdout: laneListing(root, wt, 'factory/45-x') };
-        }
-        return { stdout: '' };
-      };
-
-      const logs: Array<[string, string]> = [];
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit, log: (type, msg) => logs.push([type, msg]) },
-      );
+      const { report, logs } = await sweepOne({
+        branch: 'factory/45-x',
+        prs: OPEN_PR,
+        issue: new Error('rate limited'),
+      });
       expect(report.removed).toHaveLength(0);
       expect(report.kept).toBe(1);
-      expect(existsSync(wt)).toBe(true);
-      expect(logs.some(([type, msg]) => type === 'warn' && /issue query failed for #45/.test(msg))).toBe(true);
+      expect(warned(logs, /issue query failed for #45/)).toBe(true);
     });
 
-    describe('issue-query-failure warn dedup (#1354)', () => {
-      it('suppresses the repeated warning across loop iterations, with a one-line count summary', async () => {
-        const { repoRoot: root } = setup();
-        const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-9678562`);
+    async function sweepLanes(
+      lanes: Lane[],
+      prs: Reply<Array<Record<string, unknown>>>,
+      issue: Reply<Record<string, unknown>>,
+      extra: Partial<SweepDeps> & { branchPrefix?: string } = {},
+    ) {
+      const { runCommand } = runner(() => lanes);
+      const gh = sweepOctokit(prs, issue);
+      const logs: Logs = [];
+      const { branchPrefix, ...deps } = extra;
+      const report = await sweepWorktrees(
+        { repoRoot: root, ttlDays: 7, repo: REPO, branchPrefix },
+        { runCommand, octokit: gh.octokit, log: (type, msg) => logs.push([type, msg]), ...deps },
+      );
+      return { report, gh, logs };
+    }
 
-        const { octokit } = sweepOctokit(
-          () => ({ data: [] }),
-          () => {
-            throw Object.assign(new Error('Not Found'), { status: 404 });
-          },
-        );
-        const runCommand = async (cmd: string) => {
-          if (cmd === 'git worktree list --porcelain') {
-            return { stdout: laneListing(root, wt, 'factory/9678562-ghost') };
-          }
-          return { stdout: '' };
-        };
-        const issueWarnDedup = new IssueWarnDedup();
-        const logsFor = async () => {
-          const logs: Array<[string, string]> = [];
-          await sweepWorktrees(
-            { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-            { runCommand, octokit, issueWarnDedup, log: (type, msg) => logs.push([type, msg]) },
-          );
-          return logs.filter(([type]) => type === 'warn');
-        };
-
-        const first = await logsFor();
-        expect(first.some(([, msg]) => /issue query failed for #9678562 \(Not Found\)/.test(msg))).toBe(true);
-
-        const second = await logsFor();
-        expect(second.some(([, msg]) => /issue query failed for #9678562 \(Not Found\)/.test(msg))).toBe(false);
-        expect(
-          second.some(([, msg]) => /issue query failed for #9678562 — suppressed 1 repeated warning/.test(msg)),
-        ).toBe(true);
-
-        const third = await logsFor();
-        expect(third.some(([, msg]) => /suppressed 2 repeated warning/.test(msg))).toBe(true);
-      });
-
-      it('still warns in full for a different failing issue after another is already suppressed', async () => {
-        const { repoRoot: root } = setup();
-        const wtA = makeGcWorktree(`${basename(root)}-factory-ship-it-9678562`);
-        const wtB = makeGcWorktree(`${basename(root)}-factory-ship-it-9872774`);
-
-        const { octokit } = sweepOctokit(
-          () => ({ data: [] }),
-          () => {
-            throw Object.assign(new Error('Not Found'), { status: 404 });
-          },
-        );
-        const runCommand = async (cmd: string) => {
-          if (cmd === 'git worktree list --porcelain') {
-            return {
-              stdout:
-                `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\n` +
-                `worktree ${wtA}\nHEAD bbb\nbranch refs/heads/factory/9678562-ghost\n\n`,
-            };
-          }
-          return { stdout: '' };
-        };
-        const issueWarnDedup = new IssueWarnDedup();
-        await sweepWorktrees(
-          { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-          { runCommand, octokit, issueWarnDedup },
-        );
-
-        const bothListing = async (cmd: string) => {
-          if (cmd === 'git worktree list --porcelain') {
-            return {
-              stdout:
-                `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\n` +
-                `worktree ${wtA}\nHEAD bbb\nbranch refs/heads/factory/9678562-ghost\n\n` +
-                `worktree ${wtB}\nHEAD ccc\nbranch refs/heads/factory/9872774-ghost\n\n`,
-            };
-          }
-          return { stdout: '' };
-        };
-        const logs: Array<[string, string]> = [];
-        await sweepWorktrees(
-          { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-          { runCommand: bothListing, octokit, issueWarnDedup, log: (type, msg) => logs.push([type, msg]) },
-        );
-
-        expect(logs.some(([type, msg]) => type === 'warn' && /suppressed 1 repeated warning.*#9678562/.test(msg))).toBe(
-          false,
-        );
-        expect(
-          logs.some(([type, msg]) => type === 'warn' && /#9678562 — suppressed 1 repeated warning/.test(msg)),
-        ).toBe(true);
-        expect(
-          logs.some(([type, msg]) => type === 'warn' && /issue query failed for #9872774 \(Not Found\)/.test(msg)),
-        ).toBe(true);
-      });
-
-      it('clears suppression once the worktree is gone, so a later reappearance warns in full again', async () => {
-        const { repoRoot: root } = setup();
-        const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-9678562`);
-
-        const { octokit } = sweepOctokit(
-          () => ({ data: [] }),
-          () => {
-            throw Object.assign(new Error('Not Found'), { status: 404 });
-          },
-        );
-        const withWorktree = async (cmd: string) => {
-          if (cmd === 'git worktree list --porcelain') {
-            return { stdout: laneListing(root, wt, 'factory/9678562-ghost') };
-          }
-          return { stdout: '' };
-        };
-        const withoutWorktree = async (cmd: string) => {
-          if (cmd === 'git worktree list --porcelain') {
-            return { stdout: `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\n` };
-          }
-          return { stdout: '' };
-        };
-        const issueWarnDedup = new IssueWarnDedup();
-
-        await sweepWorktrees(
-          { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-          { runCommand: withWorktree, octokit, issueWarnDedup },
-        );
-        await sweepWorktrees(
-          { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-          { runCommand: withoutWorktree, octokit, issueWarnDedup },
-        );
-
-        const wt2 = makeGcWorktree(`${basename(root)}-factory-ship-it-9678562-b`);
-        const reappeared = async (cmd: string) => {
-          if (cmd === 'git worktree list --porcelain') {
-            return { stdout: laneListing(root, wt2, 'factory/9678562-ghost') };
-          }
-          return { stdout: '' };
-        };
-        const logs: Array<[string, string]> = [];
-        await sweepWorktrees(
-          { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-          { runCommand: reappeared, octokit, issueWarnDedup, log: (type, msg) => logs.push([type, msg]) },
-        );
-
-        expect(
-          logs.some(([type, msg]) => type === 'warn' && /issue query failed for #9678562 \(Not Found\)/.test(msg)),
-        ).toBe(true);
-        expect(logs.some(([, msg]) => /suppressed/.test(msg))).toBe(false);
-      });
+    it('admits a legacy <repo>-ship-it-<n> path on a lane branch but never a manual worktree', async () => {
+      setup();
+      const legacy = makeWt('ship-it-9');
+      const manual = makeWt('manual-x');
+      const { report, gh } = await sweepLanes(
+        [
+          [legacy, 'factory/9-x'],
+          [manual, 'manual/foo', 'ccc'],
+        ],
+        [{ number: 3, state: 'open' }],
+        PARKED,
+      );
+      expect(report.removed).toHaveLength(1);
+      expect(report.removed[0]).toMatchObject({ path: legacy, reason: 'issue-parked' });
+      expect(report.kept).toBe(0);
+      expect(existsSync(manual)).toBe(true);
+      expect(gh.issueParams).toHaveLength(1);
     });
 
     it('memoizes the issue probe across two worktrees of the same issue', async () => {
-      const { repoRoot: root } = setup();
-      const wtA = makeGcWorktree(`${basename(root)}-factory-ship-it-46`);
-      const wtB = makeGcWorktree(`${basename(root)}-ship-it-46`);
-
-      const { octokit, issueParams } = sweepOctokit(
-        () => ({ data: [{ number: 9, state: 'open' }] }),
-        () => ({ data: { state: 'closed', labels: [] } }),
-      );
-      const runCommand = async (cmd: string) => {
-        if (cmd === 'git worktree list --porcelain') {
-          return {
-            stdout:
-              `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\n` +
-              `worktree ${wtA}\nHEAD bbb\nbranch refs/heads/factory/46-x\n\n` +
-              `worktree ${wtB}\nHEAD ccc\nbranch refs/heads/factory/46-y\n\n`,
-          };
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
+      setup();
+      const lanes: Lane[] = [
+        [makeWt('factory-ship-it-46'), 'factory/46-x'],
+        [makeWt('ship-it-46'), 'factory/46-y', 'ccc'],
+      ];
+      const { report, gh } = await sweepLanes(lanes, OPEN_PR, CLOSED_ISSUE);
       expect(report.removed).toHaveLength(2);
-      expect(issueParams).toHaveLength(1);
+      expect(gh.issueParams).toHaveLength(1);
     });
 
     it('honors a custom branch prefix when parsing lane issue numbers', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-lane-47`);
-
-      const { octokit, issueParams } = sweepOctokit(
-        () => ({ data: [{ number: 9, state: 'open' }] }),
-        () => ({ data: { state: 'closed', labels: [] } }),
-      );
-      const runCommand = async (cmd: string) => {
-        if (cmd === 'git worktree list --porcelain') {
-          return { stdout: laneListing(root, wt, 'lane/47-custom') };
-        }
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app', branchPrefix: 'lane' },
-        { runCommand, octokit },
-      );
-      expect(report.removed).toHaveLength(1);
+      setup();
+      const { report, gh } = await sweepLanes([[makeWt('factory-lane-47'), 'lane/47-custom']], OPEN_PR, CLOSED_ISSUE, {
+        branchPrefix: 'lane',
+      });
       expect(report.removed[0].reason).toBe('issue-closed');
-      expect(issueParams).toEqual([{ owner: 'owner', repo: 'example-app', issue_number: 47 }]);
+      expect(gh.issueParams).toEqual([{ owner: 'owner', repo: 'example-app', issue_number: 47 }]);
+    });
+
+    describe('issue-query-failure warn dedup (#1354)', () => {
+      const full = (n: number) => new RegExp(`issue query failed for #${n} \\(Not Found\\)`);
+
+      it('suppresses the repeated warning across loop iterations, with a one-line count summary', async () => {
+        setup();
+        const wt = makeWt('factory-ship-it-9678562');
+        const issueWarnDedup = new IssueWarnDedup();
+        const logsFor = async () =>
+          (await sweepLanes([[wt, 'factory/9678562-ghost']], [], notFound, { issueWarnDedup })).logs;
+        expect(warned(await logsFor(), full(9678562))).toBe(true);
+        const second = await logsFor();
+        expect(warned(second, full(9678562))).toBe(false);
+        expect(warned(second, /issue query failed for #9678562 — suppressed 1 repeated warning/)).toBe(true);
+        expect(warned(await logsFor(), /suppressed 2 repeated warning/)).toBe(true);
+      });
+
+      it('still warns in full for a different failing issue after another is already suppressed', async () => {
+        setup();
+        const wtA: Lane = [makeWt('factory-ship-it-9678562'), 'factory/9678562-ghost'];
+        const wtB: Lane = [makeWt('factory-ship-it-9872774'), 'factory/9872774-ghost', 'ccc'];
+        const issueWarnDedup = new IssueWarnDedup();
+        await sweepLanes([wtA], [], notFound, { issueWarnDedup });
+        const { logs } = await sweepLanes([wtA, wtB], [], notFound, { issueWarnDedup });
+        expect(warned(logs, /#9678562 — suppressed 1 repeated warning/)).toBe(true);
+        expect(warned(logs, full(9872774))).toBe(true);
+      });
+
+      it('clears suppression once the worktree is gone, so a later reappearance warns in full again', async () => {
+        setup();
+        const issueWarnDedup = new IssueWarnDedup();
+        await sweepLanes([[makeWt('factory-ship-it-9678562'), 'factory/9678562-ghost']], [], notFound, {
+          issueWarnDedup,
+        });
+        await sweepLanes([], [], notFound, { issueWarnDedup });
+        const { logs } = await sweepLanes(
+          [[makeWt('factory-ship-it-9678562-b'), 'factory/9678562-ghost']],
+          [],
+          notFound,
+          { issueWarnDedup },
+        );
+        expect(warned(logs, full(9678562))).toBe(true);
+        expect(logs.some(([, msg]) => /suppressed/.test(msg))).toBe(false);
+      });
     });
   });
 
   describe('issue existence check (#1352)', () => {
-    function laneListing(root: string, wt: string, branch: string): string {
-      return `worktree ${root}\nHEAD bbb\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/${branch}\n\n`;
-    }
+    const quiet = { [ORIGIN]: 'bbb\n', [LS]: 'bbb\trefs/heads/x\n' };
 
-    function noOtherReasonRunCommand(root: string, wt: string, branch: string) {
-      const commands: string[] = [];
-      const runCommand = async (cmd: string) => {
-        commands.push(cmd);
-        if (cmd === 'git worktree list --porcelain') return { stdout: laneListing(root, wt, branch) };
-        if (cmd === 'git rev-parse --verify origin/main') return { stdout: 'bbb\n' };
-        if (cmd.startsWith('git ls-remote --heads origin')) return { stdout: `bbb\trefs/heads/${branch}\n` };
-        return { stdout: '' };
-      };
-      return { commands, runCommand };
-    }
-
-    it('flags a worktree whose lane issue 404s, without removing it', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-50`);
-
-      const { octokit, issueParams } = sweepOctokit(
-        () => ({ data: [] }),
-        () => {
-          throw Object.assign(new Error('Not Found'), { status: 404 });
-        },
-      );
-      const { commands, runCommand } = noOtherReasonRunCommand(root, wt, 'factory/50-ghost');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
+    it('flags a dry-run worktree whose lane issue 404s, without removing it', async () => {
+      const { report, commands, wt, gh } = await sweepOne({
+        branch: 'factory/50-ghost',
+        prs: [],
+        issue: notFound,
+        rules: quiet,
+        dryRun: true,
+      });
       expect(report.issueNotFound).toEqual([{ path: wt, branch: 'factory/50-ghost', issue: 50 }]);
       expect(report.issueUnverifiable).toEqual([]);
       expect(report.removed).toEqual([]);
-      expect(commands.some((c) => c.includes('worktree remove'))).toBe(false);
-      expect(issueParams).toEqual([{ owner: 'owner', repo: 'example-app', issue_number: 50 }]);
+      expect(ran(commands, 'worktree remove')).toBe(false);
+      expect(gh!.issueParams).toEqual([{ owner: 'owner', repo: 'example-app', issue_number: 50 }]);
     });
 
     it('does not flag a worktree whose lane issue exists', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-51`);
-
-      const { octokit } = sweepOctokit(() => ({ data: [] }));
-      const { runCommand } = noOtherReasonRunCommand(root, wt, 'factory/51-live');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
+      const { report } = await sweepOne({ branch: 'factory/51-live', prs: [], rules: quiet, dryRun: true });
       expect(report.issueNotFound).toEqual([]);
       expect(report.issueUnverifiable).toEqual([]);
     });
 
     it('reports unverifiable, not flagged, on a non-404 API error (rate limit)', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-52`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [] }),
-        () => {
-          throw Object.assign(new Error('API rate limit exceeded'), { status: 403 });
-        },
-      );
-      const { runCommand } = noOtherReasonRunCommand(root, wt, 'factory/52-flaky');
-
-      const logs: Array<[string, string]> = [];
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit, log: (type, msg) => logs.push([type, msg]) },
-      );
-
+      const { report, wt, logs } = await sweepOne({
+        branch: 'factory/52-flaky',
+        prs: [],
+        issue: httpError('API rate limit exceeded', 403),
+        rules: quiet,
+        dryRun: true,
+      });
       expect(report.issueUnverifiable).toEqual([{ path: wt, branch: 'factory/52-flaky', issue: 52 }]);
       expect(report.issueNotFound).toEqual([]);
-      expect(logs.some(([type, msg]) => type === 'warn' && msg.includes('#52'))).toBe(true);
+      expect(warned(logs, /#52/)).toBe(true);
     });
 
-    it('keeps a worktree with an open PR outside dry-run, even on a 404 issue (open PR is authoritative)', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-53`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 1, state: 'open' }] }),
-        () => {
-          throw Object.assign(new Error('Not Found'), { status: 404 });
-        },
-      );
-      const { runCommand } = noOtherReasonRunCommand(root, wt, 'factory/53-real');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
+    it('keeps a worktree with an open PR outside dry-run, even on a 404 issue', async () => {
+      const { report } = await sweepOne({ branch: 'factory/53-real', prs: OPEN_PR, issue: notFound, rules: quiet });
       expect(report.removed).toEqual([]);
       expect(report.kept).toBe(1);
       expect(report.issueNotFound).toEqual([]);
       expect(report.issueUnverifiable).toEqual([]);
     });
 
-    it('quarantines (never removes) a real-mode worktree whose lane issue 404s, with no hard-evidence reason', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-54`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [] }),
-        () => {
-          throw Object.assign(new Error('Not Found'), { status: 404 });
-        },
-      );
-      const { commands, runCommand } = noOtherReasonRunCommand(root, wt, 'factory/54-ghost');
-
-      const logs: Array<[string, string]> = [];
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit, log: (type, msg) => logs.push([type, msg]) },
-      );
-
+    it('quarantines (never removes) a real-mode worktree whose lane issue 404s', async () => {
+      const { report, commands, wt, logs } = await sweepOne({
+        branch: 'factory/54-ghost',
+        prs: [],
+        issue: notFound,
+        rules: quiet,
+      });
       expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].reason).toBe('issue-not-found');
-      expect(report.removed[0].action).toBe('quarantine');
-      expect(report.removed[0].quarantinedTo).toBe(join(root, '.factory', 'state', 'quarantine', basename(wt)));
-      expect(commands.some((c) => c.includes('worktree remove'))).toBe(false);
+      expect(report.removed[0]).toMatchObject({
+        reason: 'issue-not-found',
+        action: 'quarantine',
+        quarantinedTo: join(root, '.factory', 'state', 'quarantine', basename(wt)),
+      });
+      expect(ran(commands, 'worktree remove')).toBe(false);
+      expect(ran(commands, 'branch -D')).toBe(false);
       expect(commands.some((c) => c.includes('worktree move') && c.includes(wt))).toBe(true);
-      expect(commands.some((c) => c.includes('branch -D'))).toBe(false);
       expect(
         logs.some(([type, msg]) => type === 'worktree-gc' && msg.includes(wt) && msg.includes('issue-not-found')),
       ).toBe(true);
     });
 
     it('quarantines only the flagged worktree, leaving a healthy sibling untouched (#1355 acceptance)', async () => {
-      const { repoRoot: root } = setup();
-      const ghost = makeGcWorktree(`${basename(root)}-factory-ship-it-55`);
-      const healthy = makeGcWorktree(`${basename(root)}-factory-ship-it-56`);
-
-      const pullsList = vi.fn(async () => ({ data: [] }));
-      const issuesGet = vi.fn(async (params: { issue_number: number }) => {
-        if (params.issue_number === 55) throw Object.assign(new Error('Not Found'), { status: 404 });
-        return { data: { state: 'open', labels: [] } };
-      });
-      const octokit = asSweepOctokit({ rest: { pulls: { list: pullsList }, issues: { get: issuesGet } } });
-      const commands: string[] = [];
-      const runCommand = async (cmd: string) => {
-        commands.push(cmd);
-        if (cmd === 'git worktree list --porcelain') {
-          return {
-            stdout:
-              `worktree ${root}\nHEAD bbb\nbranch refs/heads/main\n\n` +
-              `worktree ${ghost}\nHEAD bbb\nbranch refs/heads/factory/55-ghost\n\n` +
-              `worktree ${healthy}\nHEAD bbb\nbranch refs/heads/factory/56-live\n\n`,
-          };
-        }
-        if (cmd === 'git rev-parse --verify origin/main') return { stdout: 'bbb\n' };
-        if (cmd.startsWith('git ls-remote --heads origin')) return { stdout: 'bbb\trefs/heads/x\n' };
-        return { stdout: '' };
-      };
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
+      setup();
+      const ghost = makeWt('factory-ship-it-55');
+      const healthy = makeWt('factory-ship-it-56');
+      const { commands, runCommand } = runner(
+        () => [
+          [ghost, 'factory/55-ghost'],
+          [healthy, 'factory/56-live'],
+        ],
+        quiet,
       );
-
+      const { octokit } = sweepOctokit([], (n) => {
+        if (n === 55) notFound();
+        return { state: 'open', labels: [] };
+      });
+      const report = await sweepWorktrees({ repoRoot: root, ttlDays: 7, repo: REPO }, { runCommand, octokit });
       expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].path).toBe(ghost);
-      expect(report.removed[0].reason).toBe('issue-not-found');
+      expect(report.removed[0]).toMatchObject({ path: ghost, reason: 'issue-not-found' });
       expect(report.kept).toBe(1);
       expect(existsSync(healthy)).toBe(true);
       expect(commands.some((c) => c.includes('worktree move') && c.includes(healthy))).toBe(false);
@@ -1975,488 +683,232 @@ describe('sweepWorktrees with GitHub PR evidence', () => {
   });
 
   describe('no-active-claim check (#1353)', () => {
-    function laneListing(root: string, wt: string, branch: string): string {
-      return `worktree ${root}\nHEAD bbb\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/${branch}\n\n`;
-    }
+    const quiet = { [ORIGIN]: 'bbb\n', [LS]: 'bbb\trefs/heads/x\n' };
+    const lease = (offset: number) => claimExpiresLabel(Math.floor(Date.now() / 1000) + offset);
+    const claimed = (...extra: string[]) => ({ state: 'open', labels: ['factory:claimed-by:lane-7', ...extra] });
 
-    function cleanRunCommand(root: string, wt: string, branch: string) {
-      const commands: string[] = [];
-      const runCommand = async (cmd: string) => {
-        commands.push(cmd);
-        if (cmd === 'git worktree list --porcelain') return { stdout: laneListing(root, wt, branch) };
-        if (cmd === 'git rev-parse --verify origin/main') return { stdout: 'bbb\n' };
-        if (cmd.startsWith('git ls-remote --heads origin')) return { stdout: `bbb\trefs/heads/${branch}\n` };
-        return { stdout: '' };
-      };
-      return { commands, runCommand };
-    }
-
-    it('flags a merged-PR worktree whose issue has no active claim label', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-60`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 1, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }] }),
-        () => ({ data: { state: 'open', labels: [] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/60-done');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
-      expect(report.noActiveClaim).toEqual([{ path: wt, branch: 'factory/60-done', issue: 60, prState: 'merged' }]);
-    });
-
-    it('flags a closed (unmerged) PR worktree whose issue has no active claim label', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-61`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 2, state: 'closed' }] }),
-        () => ({ data: { state: 'open', labels: [] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/61-abandoned');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
-      expect(report.noActiveClaim).toEqual([
-        { path: wt, branch: 'factory/61-abandoned', issue: 61, prState: 'closed' },
-      ]);
-    });
-
-    it('does not flag an open-PR worktree, even without a claim label', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-62`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 3, state: 'open' }] }),
-        () => ({ data: { state: 'open', labels: [] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/62-active');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
-      expect(report.noActiveClaim).toEqual([]);
-    });
-
-    it('does not flag a merged-PR worktree whose issue carries an active claim label', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-63`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 4, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }] }),
-        () => ({ data: { state: 'open', labels: ['factory:claimed-by:lane-7'] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/63-claimed');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
-      expect(report.noActiveClaim).toEqual([]);
-    });
-
-    it('flags a merged-PR worktree whose claim label carries an expired lease (#1501)', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-66`);
-
-      const expiredLabel = claimExpiresLabel(Math.floor(Date.now() / 1000) - 3600);
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 7, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }] }),
-        () => ({ data: { state: 'open', labels: ['factory:claimed-by:lane-7', expiredLabel] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/66-lapsed');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
-      expect(report.noActiveClaim).toEqual([{ path: wt, branch: 'factory/66-lapsed', issue: 66, prState: 'merged' }]);
-    });
-
-    it('does not flag a merged-PR worktree whose claim label carries a live (unexpired) lease', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-67`);
-
-      const liveLabel = claimExpiresLabel(Math.floor(Date.now() / 1000) + 3600);
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 8, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }] }),
-        () => ({ data: { state: 'open', labels: ['factory:claimed-by:lane-7', liveLabel] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/67-active-lease');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
-      expect(report.noActiveClaim).toEqual([]);
+    it.each<[string, Array<Record<string, unknown>>, Reply<Record<string, unknown>>, string | null]>([
+      ['merged PR, no claim label', MERGED_PR, { state: 'open', labels: [] }, 'merged'],
+      ['closed PR, no claim label', [{ number: 2, state: 'closed' }], { state: 'open', labels: [] }, 'closed'],
+      ['open PR without a claim label', OPEN_PR, { state: 'open', labels: [] }, null],
+      ['merged PR with an active claim label', MERGED_PR, claimed(), null],
+      ['merged PR whose claim lease expired (#1501)', MERGED_PR, () => claimed(lease(-3600)), 'merged'],
+      ['merged PR whose claim lease is live', MERGED_PR, () => claimed(lease(3600)), null],
+    ])('%s → flagged as %s', async (_name, prs, issue, prState) => {
+      const { report, wt, branch } = await sweepOne({ branch: 'factory/60-x', prs, issue, rules: quiet, dryRun: true });
+      expect(report.noActiveClaim).toEqual(prState ? [{ path: wt, branch, issue: 60, prState }] : []);
     });
 
     it('does not flag on a claim-label lookup error (fail-safe)', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-64`);
-
-      const { octokit } = sweepOctokit(
-        () => ({ data: [{ number: 5, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }] }),
-        () => {
-          throw Object.assign(new Error('API rate limit exceeded'), { status: 403 });
-        },
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/64-flaky');
-
-      const logs: Array<[string, string]> = [];
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, dryRun: true, repo: 'owner/example-app' },
-        { runCommand, octokit, log: (type, msg) => logs.push([type, msg]) },
-      );
-
+      const { report, logs } = await sweepOne({
+        branch: 'factory/64-flaky',
+        prs: MERGED_PR,
+        issue: httpError('API rate limit exceeded', 403),
+        rules: quiet,
+        dryRun: true,
+      });
       expect(report.noActiveClaim).toEqual([]);
-      expect(logs.some(([type, msg]) => type === 'warn' && msg.includes('#64'))).toBe(true);
+      expect(warned(logs, /#64/)).toBe(true);
     });
 
     it('keeps outside dry-run via merged-PR hard evidence, pre-empting the #1355 claim-check tier', async () => {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-65`);
-
-      const { octokit, issueParams } = sweepOctokit(
-        () => ({ data: [{ number: 6, state: 'closed', merged_at: '2026-08-14T00:00:00Z' }] }),
-        () => ({ data: { state: 'open', labels: [] } }),
-      );
-      const { runCommand } = cleanRunCommand(root, wt, 'factory/65-nondry');
-
-      const report = await sweepWorktrees(
-        { repoRoot: root, ttlDays: 7, repo: 'owner/example-app' },
-        { runCommand, octokit },
-      );
-
+      const { report, gh } = await sweepOne({ branch: 'factory/65-nondry', prs: MERGED_PR, rules: quiet });
       expect(report.noActiveClaim).toEqual([]);
       expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].reason).toBe('merged');
-      expect(report.removed[0].action).toBe('remove');
-      expect(issueParams).toHaveLength(1);
+      expect(report.removed[0]).toMatchObject({ reason: 'merged', action: 'remove' });
+      expect(gh!.issueParams).toHaveLength(1);
     });
   });
 
   describe('issue-decomposed (#1756)', () => {
-    const DECOMPOSED_ISSUE = () => ({ data: { state: 'open', labels: [{ name: 'factory:decomposed' }] } });
-
-    function listing(root: string, wt: string, branch: string): string {
-      return `worktree ${root}\nHEAD aaa\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD bbb\nbranch refs/heads/${branch}\n\n`;
-    }
-
-    function harness(opts: { unpushed?: string; beyondBase?: string; dirty?: boolean; openPr?: boolean }) {
-      const { repoRoot: root } = setup();
-      const wt = makeGcWorktree(`${basename(root)}-factory-ship-it-61`);
-      const { octokit } = sweepOctokit(
-        () => ({ data: opts.openPr ? [{ number: 5, state: 'open' }] : [] }),
-        DECOMPOSED_ISSUE,
-      );
-      const commands: string[] = [];
-      const runCommand = async (cmd: string) => {
-        commands.push(cmd);
-        if (cmd === 'git worktree list --porcelain') return { stdout: listing(root, wt, 'factory/61-big') };
-        if (cmd.startsWith('git status --porcelain')) return { stdout: opts.dirty ? ' M file\n' : '' };
-        if (cmd.includes('--not --remotes=origin')) {
-          if (opts.unpushed === 'throw') throw new Error('boom');
-          return { stdout: `${opts.unpushed ?? '0'}\n` };
-        }
-        if (cmd.includes('origin/main..')) return { stdout: `${opts.beyondBase ?? '0'}\n` };
-        return { stdout: '' };
-      };
-      const run = (dryRun = false) =>
-        sweepWorktrees({ repoRoot: root, ttlDays: 7, repo: 'owner/example-app', dryRun }, { runCommand, octokit });
-      return { run, commands, wt };
-    }
+    const decomposed = (
+      opts: { unpushed?: string | Error; beyondBase?: string; dirty?: boolean; openPr?: boolean },
+      dryRun = false,
+    ) =>
+      sweepOne({
+        branch: 'factory/61-big',
+        dryRun,
+        prs: opts.openPr ? [{ number: 5, state: 'open' }] : [],
+        issue: { state: 'open', labels: [{ name: 'factory:decomposed' }] },
+        rules: {
+          [STATUS]: opts.dirty ? ' M file\n' : '',
+          '--not --remotes=origin': opts.unpushed ?? '0\n',
+          'origin/main..': `${opts.beyondBase ?? '0'}\n`,
+        },
+      });
+    const removing = (commands: string[]) => commands.some((c) => c.startsWith('git worktree remove'));
 
     it('reaps a clean, pushed, no-PR decomposed parent and deletes its empty branch', async () => {
-      const h = harness({});
-      const report = await h.run();
+      const { report, commands } = await decomposed({});
       expect(report.removed).toHaveLength(1);
-      expect(report.removed[0].reason).toBe('issue-decomposed');
-      expect(report.removed[0].branchDeleted).toBe(true);
-      expect(h.commands.some((c) => c.startsWith('git worktree remove --force'))).toBe(true);
-      expect(h.commands).toContain("git branch -D 'factory/61-big'");
+      expect(report.removed[0]).toMatchObject({ reason: 'issue-decomposed', branchDeleted: true });
+      expect(commands.some((c) => c.startsWith('git worktree remove --force'))).toBe(true);
+      expect(commands).toContain("git branch -D 'factory/61-big'");
       expect(report.held).toEqual([]);
     });
 
     it('removes the worktree but keeps the branch when pushed commits go beyond base', async () => {
-      const h = harness({ beyondBase: '2' });
-      const report = await h.run();
-      expect(report.removed[0].reason).toBe('issue-decomposed');
-      expect(report.removed[0].branchDeleted).toBe(false);
-      expect(h.commands.some((c) => c.startsWith('git branch -D'))).toBe(false);
+      const { report, commands } = await decomposed({ beyondBase: '2' });
+      expect(report.removed[0]).toMatchObject({ reason: 'issue-decomposed', branchDeleted: false });
+      expect(ran(commands, 'git branch -D')).toBe(false);
     });
 
-    it('holds a dirty decomposed parent and says why', async () => {
-      const h = harness({ dirty: true });
-      const report = await h.run();
+    it.each<[string, Parameters<typeof decomposed>[0], string]>([
+      ['dirty', { dirty: true }, 'uncommitted changes'],
+      ['unpushed commits', { unpushed: '3\n' }, '3 unpushed commit(s)'],
+      ['pushed-ness probe fails', { unpushed: new Error('boom') }, 'could not verify'],
+    ])('holds a decomposed parent when %s', async (_name, opts, why) => {
+      const { report, commands } = await decomposed(opts);
       expect(report.removed).toEqual([]);
       expect(report.kept).toBe(1);
-      expect(report.held[0].why).toContain('uncommitted changes');
+      expect(report.held[0].why).toContain(why);
       expect(report.held[0].issue).toBe(61);
-      expect(h.commands.some((c) => c.startsWith('git worktree remove'))).toBe(false);
-    });
-
-    it('holds a decomposed parent with unpushed commits', async () => {
-      const h = harness({ unpushed: '3' });
-      const report = await h.run();
-      expect(report.removed).toEqual([]);
-      expect(report.kept).toBe(1);
-      expect(report.held[0].why).toContain('3 unpushed commit(s)');
+      expect(removing(commands)).toBe(false);
     });
 
     it('keeps a decomposed parent with an open PR without listing it as held', async () => {
-      const h = harness({ openPr: true });
-      const report = await h.run();
+      const { report, commands } = await decomposed({ openPr: true });
       expect(report.removed).toEqual([]);
       expect(report.kept).toBe(1);
       expect(report.held).toEqual([]);
-      expect(h.commands.some((c) => c.startsWith('git worktree remove'))).toBe(false);
-    });
-
-    it('holds when the pushed-ness probe fails', async () => {
-      const h = harness({ unpushed: 'throw' });
-      const report = await h.run();
-      expect(report.removed).toEqual([]);
-      expect(report.held[0].why).toContain('could not verify');
+      expect(removing(commands)).toBe(false);
     });
 
     it('dry-run reports a reapable parent as removed and a dirty one as held, mutating nothing', async () => {
-      const clean = harness({});
-      const cleanReport = await clean.run(true);
-      expect(cleanReport.removed[0].reason).toBe('issue-decomposed');
+      const clean = await decomposed({}, true);
+      expect(clean.report.removed[0].reason).toBe('issue-decomposed');
       expect(clean.commands.some((c) => c.startsWith('git worktree remove') || c.startsWith('git branch -D'))).toBe(
         false,
       );
-      const dirty = harness({ dirty: true });
-      const dirtyReport = await dirty.run(true);
-      expect(dirtyReport.removed).toEqual([]);
-      expect(dirtyReport.held).toHaveLength(1);
+      const dirty = await decomposed({ dirty: true }, true);
+      expect(dirty.report.removed).toEqual([]);
+      expect(dirty.report.held).toHaveLength(1);
     });
   });
 });
 
 describe('formatGcReport', () => {
-  it('formats a dry-run report', () => {
-    const text = formatGcReport({
-      dryRun: true,
-      kept: 2,
-      removed: [
-        {
-          path: '/repo/foo-factory-ship-it-1',
-          branch: 'factory/1-x',
-          ageDays: 3.2,
-          reason: 'merged',
-          scrubbedFiles: [],
-          branchDeleted: false,
-          action: 'remove',
-        },
-      ],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [],
-      held: [],
-    });
-    expect(text).toContain('/repo/foo-factory-ship-it-1 (factory/1-x, 3d old) — merged');
-    expect(text).toContain('would remove 1 worktree(s), kept 2');
+  type Report = Parameters<typeof formatGcReport>[0];
+  type Removed = Report['removed'][number];
+  const entry = (o: Partial<Removed>): Removed => ({
+    path: '/repo/foo-factory-ship-it-1',
+    branch: 'factory/1-x',
+    ageDays: 1,
+    reason: 'merged',
+    scrubbedFiles: [],
+    branchDeleted: false,
+    action: 'remove',
+    ...o,
+  });
+  const report = (o: Partial<Report>): Report => ({
+    dryRun: false,
+    kept: 0,
+    removed: [],
+    issueNotFound: [],
+    issueUnverifiable: [],
+    noActiveClaim: [],
+    held: [],
+    ...o,
   });
 
-  it('formats a real removal report with scrubbed file counts', () => {
-    const text = formatGcReport({
-      dryRun: false,
-      kept: 0,
-      removed: [
-        {
-          path: '/repo/foo-factory-ship-it-2',
-          branch: null,
-          ageDays: 10,
-          reason: 'ttl-expired',
-          scrubbedFiles: ['/repo/foo-factory-ship-it-2/.env'],
-          branchDeleted: false,
-          action: 'remove',
-        },
+  it.each<[string, Partial<Report>, string[]]>([
+    [
+      'a dry-run report',
+      { dryRun: true, kept: 2, removed: [entry({ ageDays: 3.2 })] },
+      ['/repo/foo-factory-ship-it-1 (factory/1-x, 3d old) — merged', 'would remove 1 worktree(s), kept 2'],
+    ],
+    [
+      'a real removal with scrubbed file counts',
+      { removed: [entry({ branch: null, ageDays: 10, reason: 'ttl-expired', scrubbedFiles: ['/x/.env'] })] },
+      [
+        '/repo/foo-factory-ship-it-1 (detached, 10d old) — ttl-expired, scrubbed 1 credential file(s)',
+        'removed 1 worktree(s), kept 0',
       ],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [],
-      held: [],
-    });
-    expect(text).toContain(
-      '/repo/foo-factory-ship-it-2 (detached, 10d old) — ttl-expired, scrubbed 1 credential file(s)',
-    );
-    expect(text).toContain('removed 1 worktree(s), kept 0');
-  });
-
-  it('renders a deleted-branch suffix when branchDeleted is true', () => {
-    const text = formatGcReport({
-      dryRun: false,
-      kept: 0,
-      removed: [
-        {
-          path: '/repo/foo-factory-ship-it-3',
-          branch: 'factory/3-x',
-          ageDays: 1,
-          reason: 'merged',
-          scrubbedFiles: [],
-          branchDeleted: true,
-          action: 'remove',
-        },
+    ],
+    [
+      'a deleted-branch suffix',
+      { removed: [entry({ branchDeleted: true })] },
+      ['(factory/1-x, 1d old) — merged, deleted branch factory/1-x'],
+    ],
+    [
+      'the issueNotFound and issueUnverifiable sections',
+      {
+        dryRun: true,
+        issueNotFound: [{ path: '/r/a', branch: 'factory/5-x', issue: 5 }],
+        issueUnverifiable: [{ path: '/r/b', branch: 'factory/6-x', issue: 6 }],
+      },
+      [
+        '1 worktree(s) flagged — owning issue not found (404):',
+        '  /r/a (factory/5-x) — issue #5 not found',
+        '1 worktree(s) unverifiable — GitHub issue lookup failed:',
+        '  /r/b (factory/6-x) — issue #6 unverifiable',
       ],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [],
-      held: [],
-    });
-    expect(text).toContain('/repo/foo-factory-ship-it-3 (factory/3-x, 1d old) — merged, deleted branch factory/3-x');
+    ],
+    [
+      'the noActiveClaim section',
+      { dryRun: true, noActiveClaim: [{ path: '/r/c', branch: 'factory/7-x', issue: 7, prState: 'merged' }] },
+      [
+        '1 worktree(s) flagged — merged/closed PR with no active claim:',
+        '  /r/c (factory/7-x) — issue #7 merged, no active claim',
+      ],
+    ],
+    [
+      'a quarantine suffix with split summary counts',
+      {
+        kept: 1,
+        removed: [
+          entry({ branchDeleted: true }),
+          entry({
+            path: '/r/q',
+            branch: 'factory/9-ghost',
+            ageDays: 2,
+            reason: 'issue-not-found',
+            action: 'quarantine',
+            quarantinedTo: '/r/.factory/state/quarantine/q',
+          }),
+        ],
+      },
+      [
+        '/r/q (factory/9-ghost, 2d old) — issue-not-found, quarantined to /r/.factory/state/quarantine/q',
+        'removed 1 worktree(s), quarantined 1, kept 1',
+      ],
+    ],
+    [
+      'decomposed parents kept for local work',
+      {
+        kept: 1,
+        held: [{ path: '/r/d', branch: 'factory/3-x', issue: 3, why: 'decomposed parent has uncommitted changes' }],
+      },
+      [
+        '1 worktree(s) kept — decomposed parent with local work:',
+        '/r/d (factory/3-x) — issue #3: decomposed parent has uncommitted changes',
+      ],
+    ],
+  ])('renders %s', (_name, o, expected) => {
+    const text = formatGcReport(report(o));
+    for (const line of expected) expect(text).toContain(line);
   });
 
   it('omits the deleted-branch suffix when branchDeleted is false', () => {
-    const text = formatGcReport({
-      dryRun: false,
-      kept: 0,
-      removed: [
-        {
-          path: '/repo/foo-factory-ship-it-4',
-          branch: 'factory/4-x',
-          ageDays: 1,
-          reason: 'ttl-expired',
-          scrubbedFiles: [],
-          branchDeleted: false,
-          action: 'remove',
-        },
-      ],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [],
-      held: [],
-    });
-    expect(text).not.toContain('deleted branch');
-  });
-
-  it('renders the issueNotFound and issueUnverifiable sections when present', () => {
-    const text = formatGcReport({
-      dryRun: true,
-      kept: 0,
-      removed: [],
-      issueNotFound: [{ path: '/repo/foo-factory-ship-it-5', branch: 'factory/5-x', issue: 5 }],
-      issueUnverifiable: [{ path: '/repo/foo-factory-ship-it-6', branch: 'factory/6-x', issue: 6 }],
-      noActiveClaim: [],
-      held: [],
-    });
-    expect(text).toContain('1 worktree(s) flagged — owning issue not found (404):');
-    expect(text).toContain('  /repo/foo-factory-ship-it-5 (factory/5-x) — issue #5 not found');
-    expect(text).toContain('1 worktree(s) unverifiable — GitHub issue lookup failed:');
-    expect(text).toContain('  /repo/foo-factory-ship-it-6 (factory/6-x) — issue #6 unverifiable');
-  });
-
-  it('renders the noActiveClaim section when present', () => {
-    const text = formatGcReport({
-      dryRun: true,
-      kept: 0,
-      removed: [],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [{ path: '/repo/foo-factory-ship-it-7', branch: 'factory/7-x', issue: 7, prState: 'merged' }],
-      held: [],
-    });
-    expect(text).toContain('1 worktree(s) flagged — merged/closed PR with no active claim:');
-    expect(text).toContain('  /repo/foo-factory-ship-it-7 (factory/7-x) — issue #7 merged, no active claim');
-  });
-
-  it('renders a quarantine suffix and splits the summary counts', () => {
-    const text = formatGcReport({
-      dryRun: false,
-      kept: 1,
-      removed: [
-        {
-          path: '/repo/foo-factory-ship-it-8',
-          branch: 'factory/8-x',
-          ageDays: 4,
-          reason: 'merged',
-          scrubbedFiles: [],
-          branchDeleted: true,
-          action: 'remove',
-        },
-        {
-          path: '/repo/foo-factory-ship-it-9',
-          branch: 'factory/9-ghost',
-          ageDays: 2,
-          reason: 'issue-not-found',
-          scrubbedFiles: [],
-          branchDeleted: false,
-          action: 'quarantine',
-          quarantinedTo: '/repo/.factory/state/quarantine/foo-factory-ship-it-9',
-        },
-      ],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [],
-      held: [],
-    });
-    expect(text).toContain(
-      '/repo/foo-factory-ship-it-9 (factory/9-ghost, 2d old) — issue-not-found, quarantined to /repo/.factory/state/quarantine/foo-factory-ship-it-9',
-    );
-    expect(text).toContain('removed 1 worktree(s), quarantined 1, kept 1');
-  });
-
-  it('prints decomposed parents kept for local work', () => {
-    const text = formatGcReport({
-      dryRun: false,
-      kept: 1,
-      removed: [],
-      issueNotFound: [],
-      issueUnverifiable: [],
-      noActiveClaim: [],
-      held: [
-        {
-          path: '/repo/foo-factory-ship-it-3',
-          branch: 'factory/3-x',
-          issue: 3,
-          why: 'decomposed parent has uncommitted changes',
-        },
-      ],
-    });
-    expect(text).toContain('1 worktree(s) kept — decomposed parent with local work:');
-    expect(text).toContain(
-      '/repo/foo-factory-ship-it-3 (factory/3-x) — issue #3: decomposed parent has uncommitted changes',
-    );
+    expect(formatGcReport(report({ removed: [entry({ reason: 'ttl-expired' })] }))).not.toContain('deleted branch');
   });
 });
 
 describe('countUnpushedCommits / isWorktreeClean', () => {
-  it('parses the rev-list count', async () => {
-    expect(await countUnpushedCommits(async () => ({ stdout: '3\n', stderr: '' }), '/r', 'HEAD')).toBe(3);
+  const out = (stdout: string) => async () => ({ stdout, stderr: '' });
+  const boom = async () => {
+    throw new Error('x');
+  };
+
+  it('countUnpushedCommits parses the count, or null on failure or non-numeric output', async () => {
+    expect(await countUnpushedCommits(out('3\n'), '/r', 'HEAD')).toBe(3);
+    expect(await countUnpushedCommits(boom, '/r', 'HEAD')).toBeNull();
+    expect(await countUnpushedCommits(out('nope'), '/r', 'HEAD')).toBeNull();
   });
-  it('returns null on failure or non-numeric output', async () => {
-    expect(
-      await countUnpushedCommits(
-        async () => {
-          throw new Error('x');
-        },
-        '/r',
-        'HEAD',
-      ),
-    ).toBeNull();
-    expect(await countUnpushedCommits(async () => ({ stdout: 'nope', stderr: '' }), '/r', 'HEAD')).toBeNull();
-  });
+
   it('isWorktreeClean: true on empty porcelain, false on rejection or output', async () => {
-    expect(await isWorktreeClean(async () => ({ stdout: '', stderr: '' }), '/w')).toBe(true);
-    expect(await isWorktreeClean(async () => ({ stdout: ' M a', stderr: '' }), '/w')).toBe(false);
-    expect(
-      await isWorktreeClean(async () => {
-        throw new Error('x');
-      }, '/w'),
-    ).toBe(false);
+    expect(await isWorktreeClean(out(''), '/w')).toBe(true);
+    expect(await isWorktreeClean(out(' M a'), '/w')).toBe(false);
+    expect(await isWorktreeClean(boom, '/w')).toBe(false);
   });
 });

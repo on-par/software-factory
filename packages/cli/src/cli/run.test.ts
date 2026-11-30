@@ -1,12 +1,11 @@
 // packages/cli/src/cli/run.test.ts — factory run tests, moved from cli-commands.test.ts (#2800)
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  coreFakes,
   errored,
   h,
   installShipHarness,
@@ -116,75 +115,17 @@ describe('cli', () => {
       expect(events + err).not.toContain('NaN');
     });
 
-    it('skips starting the usage watchdog when FACTORY_USAGE_WATCH=0', async () => {
-      trackEnv('FACTORY_USAGE_WATCH');
-      process.env.FACTORY_USAGE_WATCH = '0';
+    it('records trust outcomes after a run when the queue has issues', async () => {
       writeFileSync(paths().queue, 'app 1\n');
       const res = await runMain('run', '--local-queue');
       expect(res.exited).toBe(false);
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('run-done');
-    });
-
-    it('passes the non-Claude harness to the usage watchdog for an opencode route with a non-Claude plan pin', async () => {
-      mkdirSync(paths().root, { recursive: true });
-      writeFileSync(paths().config, JSON.stringify({ version: 2, route: 'opencode' }));
-      h.modelOverrides = { plan: 'opencode-deepseek-v4-flash' };
-      const original = coreFakes.ModelRegistry.getMockImplementation();
-      coreFakes.ModelRegistry.mockImplementation(function (this: unknown, ...args: unknown[]) {
-        return { ...(original as any).apply(this, args), getHarnessId: () => 'opencode' };
-      } as never);
-      try {
-        writeFileSync(paths().queue, 'app 1\n');
-        const res = await runMain('run', '--local-queue');
-        expect(res.exited).toBe(false);
-        expect(coreFakes.watchUsage).toHaveBeenCalledWith(expect.objectContaining({ harness: 'opencode' }));
-      } finally {
-        coreFakes.ModelRegistry.mockImplementation(original as never);
-      }
-    });
-
-    it('passes no harness to the usage watchdog when the run is not resolved as non-Claude', async () => {
-      writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('run', '--local-queue');
-      expect(res.exited).toBe(false);
-      expect(coreFakes.watchUsage).toHaveBeenCalled();
-      expect(coreFakes.watchUsage.mock.calls.at(-1)?.[0]).not.toHaveProperty('harness');
-    });
-
-    it('logs a warn event without crashing the run when the usage watchdog rejects', async () => {
-      coreFakes.watchUsage.mockRejectedValueOnce(new Error('watchdog exploded'));
-      writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('run', '--local-queue');
-      expect(res.exited).toBe(false);
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('usage watchdog crashed');
-      expect(events).toContain('watchdog exploded');
-    });
-
-    it('appends a KPI snapshot with the HEAD commit sha and resolved models when the queue has issues', async () => {
-      h.execImpl = (cmd: string) => {
-        if (cmd.includes('rev-parse HEAD')) return 'deadbeef';
-        if (cmd.includes('rev-parse')) return h.repoRoot;
-        if (cmd.includes('gh repo view')) return h.ghRepo;
-        return '';
-      };
-      writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('run', '--local-queue');
-      expect(res.exited).toBe(false);
-
-      expect(existsSync(paths().kpiHistory)).toBe(true);
-      const lines = readFileSync(paths().kpiHistory, 'utf-8').trim().split('\n').filter(Boolean);
-      expect(lines).toHaveLength(1);
-      const record = JSON.parse(lines[0]);
-      expect(record.commitSha).toBe('deadbeef');
-      expect(record).toHaveProperty('models');
 
       const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('kpi-snapshot');
+      expect(events).toContain('"type":"trust-sweep"');
+      expect(events).not.toContain('trust outcome sweep partial');
     });
 
-    it('run: the post-run KPI snapshot counts an admin-merged PR reconstructed from GitHub (#2342)', async () => {
+    it('run: the post-run trust sweep reconstructs an admin-merged PR from GitHub (#2342)', async () => {
       writeFileSync(paths().queue, 'app 1\n');
       h.octokit.rest.pulls.list = vi.fn(async ({ state }: any) =>
         state === 'all'
@@ -207,12 +148,12 @@ describe('cli', () => {
       const res = await runMain('run', '--local-queue');
       expect(res.exited).toBe(false);
 
-      const record = JSON.parse(readFileSync(paths().kpiHistory, 'utf-8').trim().split('\n')[0]);
-      expect(record.mergeRate).toBeGreaterThan(0);
-      expect(record).not.toHaveProperty('partial');
+      const events = readFileSync(paths().events, 'utf-8');
+      expect(events).toContain('"type":"trust-sweep"');
+      expect(events).not.toContain('trust outcome sweep partial');
     });
 
-    it('run: a GitHub failure during the post-run reconstruction marks the snapshot partial (#2342)', async () => {
+    it('run: a GitHub failure during the post-run reconstruction marks the trust sweep partial (#2342)', async () => {
       writeFileSync(paths().queue, 'app 1\n');
       h.octokit.rest.pulls.list = vi.fn(async ({ state }: any) => {
         if (state === 'all') throw new Error('boom');
@@ -221,14 +162,12 @@ describe('cli', () => {
       const res = await runMain('run', '--local-queue');
       expect(res.exited).toBe(false);
 
-      const record = JSON.parse(readFileSync(paths().kpiHistory, 'utf-8').trim().split('\n')[0]);
-      expect(record.partial).toBe(true);
       const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('kpi snapshot partial');
+      expect(events).toContain('trust outcome sweep partial');
       expect(events).toContain('run-done');
     });
 
-    it('run: skips the post-run GitHub sweep when core remaining is under 20%, marking the snapshot partial', async () => {
+    it('run: skips the post-run GitHub sweep when core remaining is under 20%, marking the trust sweep partial', async () => {
       writeFileSync(paths().queue, 'app 1\n');
       const core = { limit: 5000, remaining: 300 };
       h.octokit.rest.rateLimit.get = vi.fn(async () => ({ data: { resources: { core } } }));
@@ -237,12 +176,12 @@ describe('cli', () => {
       expect(res.exited).toBe(false);
 
       expect(h.octokit.rest.pulls.list).not.toHaveBeenCalledWith(expect.objectContaining({ state: 'all' }));
-      const record = JSON.parse(readFileSync(paths().kpiHistory, 'utf-8').trim().split('\n')[0]);
-      expect(record.partial).toBe(true);
-      expect(readFileSync(paths().events, 'utf-8')).toContain('GitHub REST core budget low: 300/5000 remaining');
+      const events = readFileSync(paths().events, 'utf-8');
+      expect(events).toContain('trust outcome sweep partial');
+      expect(events).toContain('GitHub REST core budget low: 300/5000 remaining');
     });
 
-    it('run: a second run reuses the KPI sweep cache instead of re-fetching merged PRs', async () => {
+    it('run: a second run reuses the PR sweep cache instead of re-fetching merged PRs', async () => {
       writeFileSync(paths().queue, 'app 1\n');
       const pr = { number: 5, head: { ref: 'factory/1-fix-it' }, state: 'closed', merged_at: '2026-10-01T00:00:00Z' };
       h.octokit.rest.pulls.list = vi.fn(async ({ state }: any) =>
@@ -254,58 +193,17 @@ describe('cli', () => {
       await runMain('run', '--local-queue');
 
       expect(h.octokit.rest.pulls.listCommits).toHaveBeenCalledTimes(1);
-      expect(existsSync(join(paths().state, 'kpi-sweep-cache.json'))).toBe(true);
+      expect(existsSync(join(paths().state, 'pr-sweep-cache.json'))).toBe(true);
     });
 
-    it('appends a second KPI snapshot on a second run', async () => {
-      writeFileSync(paths().queue, 'app 1\n');
-      await runMain('run', '--local-queue');
-      await runMain('run', '--local-queue');
-
-      const lines = readFileSync(paths().kpiHistory, 'utf-8').trim().split('\n').filter(Boolean);
-      expect(lines).toHaveLength(2);
-    });
-
-    it('does not create a KPI snapshot when the queue has no entries', async () => {
+    it('does not run the trust sweep when the queue has no entries', async () => {
       writeFileSync(paths().queue, '# header\n');
       const res = await runMain('run', '--local-queue');
       expect(res.exited).toBe(false);
 
       const events = readFileSync(paths().events, 'utf-8');
       expect(events).toContain('run-done');
-      expect(events).not.toContain('kpi-snapshot');
-      expect(existsSync(paths().kpiHistory)).toBe(false);
-    });
-
-    it('does not fail the run when the KPI snapshot git lookup fails', async () => {
-      h.execImpl = (cmd: string) => {
-        if (cmd.includes('rev-parse HEAD')) throw new Error('git exploded');
-        if (cmd.includes('rev-parse')) return h.repoRoot;
-        if (cmd.includes('gh repo view')) return h.ghRepo;
-        return '';
-      };
-      writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('run', '--local-queue');
-      expect(res.exited).toBe(false);
-
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('run-done');
-      expect(events).toContain('kpi-snapshot');
-      const lines = readFileSync(paths().kpiHistory, 'utf-8').trim().split('\n').filter(Boolean);
-      expect(lines).toHaveLength(1);
-      const record = JSON.parse(lines[0]);
-      expect(record.commitSha).toBeNull();
-    });
-
-    it('does not fail the run when the KPI history path cannot be read for a reason other than "missing"', async () => {
-      writeFileSync(paths().queue, 'app 1\n');
-      mkdirSync(paths().kpiHistory);
-      const res = await runMain('run', '--local-queue');
-      expect(res.exited).toBe(false);
-
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('run-done');
-      expect(events).toContain('kpi snapshot failed');
+      expect(events).not.toContain('trust-sweep');
     });
 
     it('without --local-queue, discovers lanes from GitHub Issues instead of the queue file, and finishes cleanly when nothing is queued', async () => {
@@ -315,7 +213,7 @@ describe('cli', () => {
       expect(h.octokit.rest.issues.listForRepo).toHaveBeenCalled();
       const events = readFileSync(paths().events, 'utf-8');
       expect(events).toContain('run-done');
-      expect(events).not.toContain('kpi-snapshot');
+      expect(events).not.toContain('trust-sweep');
     });
 
     it('logs each prerequisite deferral once per run and rechecks it on a fresh run', async () => {
@@ -381,34 +279,6 @@ describe('cli', () => {
       const res = await runMain('run', '--local-queue', '--no-auto-merge');
       expect(res.exited).toBe(false);
       expect(JSON.parse(readFileSync(paths().runFlags, 'utf-8'))).toEqual({ autoMerge: false });
-    });
-
-    it('usage-watch flag: factory run --no-usage-watch logs the flag as the override source', async () => {
-      writeFileSync(paths().queue, '# header\n');
-      const res = await runMain('run', '--local-queue', '--no-usage-watch');
-      expect(res.exited).toBe(false);
-      expect(logged()).toContain('usage watchdog disabled by flag: --no-usage-watch');
-      expect(readFileSync(paths().events, 'utf-8')).toContain('usage watchdog disabled by flag: --no-usage-watch');
-    });
-
-    it('usage threshold and poll flags: factory run wires flag values and logs their sources', async () => {
-      trackEnv('FACTORY_STOP_AT', 'FACTORY_USAGE_POLL');
-      process.env.FACTORY_STOP_AT = '0.5';
-      process.env.FACTORY_USAGE_POLL = '60';
-      writeFileSync(paths().queue, '# header\n');
-      const res = await runMain('run', '--local-queue', '--usage-threshold', '0.7', '--usage-poll', '15');
-      expect(res.exited).toBe(false);
-      expect(coreFakes.watchUsage).toHaveBeenCalledWith(expect.objectContaining({ stopAt: 0.7, pollMs: 15_000 }));
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('flag: --usage-threshold');
-      expect(events).toContain('flag: --usage-poll');
-    });
-
-    it('usage threshold and poll flags: invalid factory run values name the offending flag', async () => {
-      writeFileSync(paths().queue, '# header\n');
-      const res = await runMain('run', '--local-queue', '--usage-threshold', '0');
-      expect(res).toEqual({ exited: true, code: 2 });
-      expect(errored()).toContain('--usage-threshold');
     });
 
     it('auto-merge flag: a later flagless factory run clears the recorded override', async () => {

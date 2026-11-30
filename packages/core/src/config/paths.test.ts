@@ -38,8 +38,7 @@ describe('getFactoryPaths', () => {
       costs: resolve(state, 'costs.jsonl'),
       approvals: resolve(state, 'approvals'),
       steering: resolve(state, 'steering'),
-      kpiHistory: resolve(state, 'kpi-history.jsonl'),
-      kpiSweepCache: resolve(state, 'kpi-sweep-cache.json'),
+      prSweepCache: resolve(state, 'pr-sweep-cache.json'),
       classifierOutcomes: resolve(state, 'classifier-outcomes.jsonl'),
       tierDemotions: resolve(state, 'tier-demotions.jsonl'),
       ingestWatermark: resolve(state, 'ingest-watermark'),
@@ -167,7 +166,6 @@ describe('getFactoryPaths', () => {
       'reports',
       'runs',
       'costs',
-      'kpiHistory',
       'classifierOutcomes',
     ] as const;
 

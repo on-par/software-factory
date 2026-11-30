@@ -1,5 +1,3 @@
-// packages/core/src/queue/stateless-lane.test.ts — Lane-labelled issues with no state label (#3426).
-
 import { describe, expect, it } from 'vitest';
 
 import {

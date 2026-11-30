@@ -23,8 +23,6 @@ import {
   resolveCodexDisabled,
   resolveEffectiveModelPins,
   resolveEfficiencyPolicy,
-  resolveUsageCap,
-  resolveWatchdogPolicy,
 } from './repo.js';
 import { resolveEffectiveBuildRoute } from './build-route.js';
 
@@ -140,12 +138,6 @@ describe('the example, loaded as a repo config, behaves like no config file', ()
   const envs: NodeJS.ProcessEnv[] = [
     {},
     {
-      FACTORY_USAGE_CAP: '50',
-      FACTORY_STOP_AT: '0.5',
-      FACTORY_RESUME_AT: '0.4',
-      FACTORY_USAGE_POLL: '30',
-      FACTORY_USAGE_WATCH: '0',
-      FACTORY_USAGE_ESTIMATOR: '1',
       FACTORY_CODEX: '0',
       FACTORY_MERGE: '1',
       FACTORY_MERGE_ADMIN: '1',
@@ -169,8 +161,6 @@ describe('the example, loaded as a repo config, behaves like no config file', ()
     const registry = new ModelRegistry(models);
     const pinEnv = { ...env, FACTORY_PLAN_MODEL: registry.list()[0] };
 
-    expect(resolveUsageCap(repo, env)).toEqual(resolveUsageCap(null, env));
-    expect(resolveWatchdogPolicy(repo, env)).toEqual(resolveWatchdogPolicy(null, env));
     expect(resolveEfficiencyPolicy(repo)).toEqual(resolveEfficiencyPolicy(null));
     expect(resolveCodexDisabled(repo, env)).toBe(resolveCodexDisabled(null, env));
     expect(applyRepoConfig(models, repo)).toEqual(models);

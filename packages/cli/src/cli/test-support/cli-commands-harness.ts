@@ -10,7 +10,7 @@ import { createTempDirs } from '@on-par/factory-core/testing';
 import { afterEach, beforeEach, vi } from 'vitest';
 
 import type { DaemonCtlDeps } from '../daemon.js';
-import { type CliDeps, cmdUsage as cliCmdUsage, main, shipIssue as cliShipIssue } from '../index.js';
+import { type CliDeps, main, shipIssue as cliShipIssue } from '../index.js';
 import {
   coreFakes,
   defaultOctokit,
@@ -48,11 +48,6 @@ export function shipIssue(...[issueNum, opts, ctx, deps]: Parameters<typeof cliS
     ...phases,
     ...deps,
   });
-}
-
-/** Direct cmdUsage calls get shell + core fakes so they never run real git/subscription ops. */
-export function cmdUsage(deps: Parameters<typeof cliCmdUsage>[0] = {}) {
-  return cliCmdUsage({ ...ops, ...coreFakes, ...deps });
 }
 
 export const recordingRunTui: NonNullable<CliDeps['runTui']> = async (opts) => {
@@ -136,8 +131,6 @@ export function installCliCommandsHarness(): void {
     h.diagnoses = [];
     h.harnessProbes = [];
     h.costs = [];
-    h.trailingSpend = 10;
-    h.subscriptionUsage = null;
     h.routerResolve = () => 'claude-model';
     h.factoryConfig = {
       merge: { auto: false, comment: '' },
@@ -169,12 +162,6 @@ export function installCliCommandsHarness(): void {
       'FACTORY_MERGE',
       'FACTORY_MERGE_ADMIN',
       'FACTORY_SKIP_CI',
-      'FACTORY_USAGE_CAP',
-      'FACTORY_STOP_AT',
-      'FACTORY_RESUME_AT',
-      'FACTORY_USAGE_POLL',
-      'FACTORY_USAGE_WATCH',
-      'FACTORY_USAGE_ESTIMATOR',
       'FACTORY_SANDBOX',
       'FACTORY_PLAN_MODEL',
       'FACTORY_BUILD_MODEL',
@@ -203,7 +190,6 @@ export function installCliCommandsHarness(): void {
     delete process.env.FACTORY_MERGE;
     delete process.env.FACTORY_MERGE_ADMIN;
     delete process.env.FACTORY_SANDBOX;
-    delete process.env.FACTORY_USAGE_WATCH;
     delete process.env.FACTORY_PLAN_MODEL;
     delete process.env.FACTORY_BUILD_MODEL;
     delete process.env.FACTORY_AUTO_FAILOVER;

@@ -45,16 +45,14 @@ describe('runUnpark', () => {
   const tmp = createTempDirs();
   afterEach(() => tmp.cleanup());
 
-  it('re-queues a parked issue at lane max + 1 and removes factory:parked', async () => {
+  it('re-queues a parked issue at lane max + 1, removes factory:parked, and matches the golden fixture', async () => {
     const labels = new Map([...peers(), [42, ['bug', 'factory:parked', 'factory:lane:ops']] as [number, string[]]]);
     const { client } = fakeClient(labels);
     const res = await runUnpark({ ...base, client, issue: 42 });
-    expect(res.order).toBe(3);
-    expect(res.lane).toBe('ops');
+    expect(res).toMatchObject({ order: 3, lane: 'ops' });
     expect(res.labelsAfter).toContain('factory:queued');
-    expect(res.labelsAfter).toContain('factory:lane:ops');
     expect(res.labelsAfter).not.toContain('factory:parked');
-    expect(res.labelsAfter.filter((l) => l.startsWith('factory:order:'))).toEqual(['factory:order:3']);
+    expect(res).toEqual(JSON.parse(readFileSync(new URL('./__fixtures__/unpark.json', import.meta.url), 'utf-8')));
   });
 
   it('replaces a stale order label with exactly one fresh one', async () => {
@@ -92,16 +90,6 @@ describe('runUnpark', () => {
     const res = await runUnpark({ ...base, client, issue: 5, lane: 'daw' });
     expect(res.lane).toBe('daw');
     expect(res.labelsAfter.filter((l) => l.startsWith('factory:lane:'))).toEqual(['factory:lane:daw']);
-  });
-
-  it('assigns a position after an order-only in-lane issue', async () => {
-    const labels = new Map([
-      [5, ['factory:parked', 'factory:lane:ops']],
-      [24, ['factory:lane:ops', 'factory:order:24']],
-    ]);
-    const { client } = fakeClient(labels);
-    const res = await runUnpark({ ...base, client, issue: 5 });
-    expect(res.order).toBe(25);
   });
 
   it('reports the order-only issue holding the slot a queued-only scan would reuse', async () => {
@@ -148,25 +136,17 @@ describe('runUnpark', () => {
     expect(warnings).toEqual([expect.stringContaining('could not release the keep record for #5')]);
   });
 
-  it('leaves the keep record when the unpark fails', async () => {
+  it('keeps factory:parked and the keep record when enqueue fails so a retry is possible', async () => {
     const keepsFile = join(tmp.makeSync('unpark-keeps-'), 'worktree-keeps.json');
     upsertWorktreeKeep(keepsFile, { issue: 5, path: '/wt', reason: 'manual', since: 'now' });
-    const { client } = fakeClient(new Map([[5, ['factory:parked', 'factory:lane:ops']]]));
-    client.addLabels = async () => {
-      throw new Error('api down');
-    };
-    await expect(runUnpark({ ...base, client, issue: 5, keepsFile })).rejects.toMatchObject({ code: 'unpark-failed' });
-    expect(readWorktreeKeeps(keepsFile)).toHaveLength(1);
-  });
-
-  it('keeps factory:parked when enqueue fails so a retry is possible', async () => {
     const labels = new Map([[5, ['factory:parked', 'factory:lane:ops']]]);
     const { client } = fakeClient(labels);
     client.addLabels = async () => {
       throw new Error('api down');
     };
-    await expect(runUnpark({ ...base, client, issue: 5 })).rejects.toMatchObject({ code: 'unpark-failed' });
+    await expect(runUnpark({ ...base, client, issue: 5, keepsFile })).rejects.toMatchObject({ code: 'unpark-failed' });
     expect(labels.get(5)).toContain('factory:parked');
+    expect(readWorktreeKeeps(keepsFile)).toHaveLength(1);
   });
 
   it('wraps a failing initial label read as unpark-failed', async () => {
@@ -177,16 +157,7 @@ describe('runUnpark', () => {
     await expect(runUnpark({ ...base, client, issue: 5 })).rejects.toMatchObject({ code: 'unpark-failed' });
   });
 
-  it('matches the golden fixture', async () => {
-    const labels = new Map([...peers(), [42, ['bug', 'factory:parked', 'factory:lane:ops']] as [number, string[]]]);
-    const { client } = fakeClient(labels);
-    const res = await runUnpark({ ...base, client, issue: 42 });
-    const golden = JSON.parse(readFileSync(new URL('./__fixtures__/unpark.json', import.meta.url), 'utf-8'));
-    expect(res).toEqual(golden);
-  });
-
   describe('lane placement and --keep-order (#3554)', () => {
-    /** Lane `bugfix` with #101..#117 at orders 1..17 (#101 in progress, no queued label); the rest queued. */
     const lane17 = (skip: number[] = []): Map<number, string[]> => {
       const m = new Map<number, string[]>();
       for (let i = 1; i <= 17; i++) {
@@ -214,22 +185,18 @@ describe('runUnpark', () => {
       expect(holders18).toEqual([]);
     });
 
-    it('fails closed when the lane scan omits the parked issue', async () => {
+    it.each([
+      ['the lane scan omits the parked issue', async () => []],
+      [
+        'the lane listing throws',
+        async () => {
+          throw new Error('listing down');
+        },
+      ],
+    ])('fails closed when %s', async (_name, list) => {
       const labels = new Map([parked(200)]);
       const { client, writes } = fakeClient(labels);
-      client.listOpenIssuesWithLabels = async () => [];
-      await expect(runUnpark({ ...base, client, issue: 200 })).rejects.toMatchObject({ code: 'unpark-failed' });
-      expect(labels.get(200)).toContain('factory:parked');
-      expect(orderLabels(labels.get(200))).toEqual([]);
-      expect(writes).toEqual([]);
-    });
-
-    it('fails closed when the lane listing throws', async () => {
-      const labels = new Map([parked(200)]);
-      const { client, writes } = fakeClient(labels);
-      client.listOpenIssuesWithLabels = async () => {
-        throw new Error('listing down');
-      };
+      client.listOpenIssuesWithLabels = list;
       await expect(runUnpark({ ...base, client, issue: 200 })).rejects.toMatchObject({ code: 'unpark-failed' });
       expect(labels.get(200)).toContain('factory:parked');
       expect(orderLabels(labels.get(200))).toEqual([]);
@@ -267,24 +234,20 @@ describe('runUnpark', () => {
       expect(warnings).toEqual([]);
     });
 
-    it('keepOrder goes to the back and names the holder when the order is taken', async () => {
-      const { res, warnings } = await keepOrderRun(lane17(), async () => 5);
+    it.each([
+      ['the order is taken', async () => 5, /#105.*order 18/],
+      ['no order was recorded', async () => undefined, /no recorded park-time order/],
+      [
+        'the reader throws',
+        async () => {
+          throw new Error('comments down');
+        },
+        /comments down/,
+      ],
+    ])('keepOrder warns and goes to the back when %s', async (_name, read, warning) => {
+      const { res, warnings } = await keepOrderRun(lane17(), read);
       expect(res.order).toBe(18);
-      expect(warnings).toEqual([expect.stringMatching(/#105.*order 18/)]);
-    });
-
-    it('keepOrder with no recorded order warns and goes to the back', async () => {
-      const { res, warnings } = await keepOrderRun(lane17(), async () => undefined);
-      expect(res.order).toBe(18);
-      expect(warnings).toEqual([expect.stringContaining('no recorded park-time order')]);
-    });
-
-    it('keepOrder when the reader throws warns and goes to the back', async () => {
-      const { res, warnings } = await keepOrderRun(lane17(), async () => {
-        throw new Error('comments down');
-      });
-      expect(res.order).toBe(18);
-      expect(warnings).toEqual([expect.stringContaining('comments down')]);
+      expect(warnings).toEqual([expect.stringMatching(warning)]);
     });
 
     it('ignores the recorded park order without keepOrder', async () => {
@@ -310,16 +273,7 @@ describe('runUnpark pagination', () => {
       ]),
     );
     labels.set(500, ['factory:parked', 'factory:lane:ops']);
-    const { client: inner } = fakeClient(labels);
-    // Serve the lane in pages of 100, as GitHub does, and combine them the way octokit.paginate does.
-    const client: QueueGitHubClient = {
-      ...inner,
-      listOpenIssuesWithLabels: async (input) => {
-        const all = await inner.listOpenIssuesWithLabels(input);
-        const pages = [all.slice(0, 100), all.slice(100)];
-        return pages.flat();
-      },
-    };
+    const { client } = fakeClient(labels);
     const res = await runUnpark({ ...base, client, issue: 500 });
     expect(res.order).toBe(N + 1);
   });

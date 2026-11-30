@@ -1,5 +1,3 @@
-// packages/core/src/queue/claim-liveness-agreement.test.ts — the reaper, worktree GC and the lane-file guard agree (#3442)
-
 import type { Octokit } from '@octokit/rest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

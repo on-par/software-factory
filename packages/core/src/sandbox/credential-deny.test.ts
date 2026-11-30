@@ -9,7 +9,6 @@ const cfg: FactoryConfig['sandbox'] = {
   runtime: 'auto',
   network: { allow: ['api.anthropic.com'] },
   resources: { cpuMs: 300_000, memMb: 4096 },
-  docker: { rolloutPercent: 0 },
 };
 
 const DENIED = ['/home/factory/.ssh', '/home/factory/.aws', '/home/factory/.gnupg', '/home/factory/.config/gh'];

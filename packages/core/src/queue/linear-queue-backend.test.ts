@@ -1,4 +1,3 @@
-// packages/core/src/queue/linear-queue-backend.test.ts — Linear QueueBackend composed from both halves (#3918).
 import { describe, expect, it, vi } from 'vitest';
 import { LinearTrackerSchema } from '../config/tracker-section.js';
 import { toWorkKey } from '../work/work-key.js';
@@ -122,10 +121,11 @@ describe('createLinearQueueBackend', () => {
     ]);
   });
 
-  it('claimNext returns null when nothing is queued', async () => {
+  it('claimNext returns null when nothing is queued and pollBlockedParks returns an empty list', async () => {
     const { backend, leaseCalls } = setup([]);
     expect(await backend.claimNext('infra')).toBeNull();
     expect(leaseCalls).toEqual([]);
+    expect(await backend.pollBlockedParks()).toEqual([]);
   });
 
   it('heartbeat renews the lease written by claimNext', async () => {
@@ -168,22 +168,15 @@ describe('createLinearQueueBackend', () => {
     const { backend } = setup([on12(), other]);
     expect(await backend.lanes()).toEqual(['default', 'infra']);
   });
-
-  it('pollBlockedParks returns an empty list', async () => {
-    const { backend } = setup();
-    expect(await backend.pollBlockedParks()).toEqual([]);
-  });
 });
 
 describe('resolveLinearProjectForRepo', () => {
-  it('matches the project mapped to the repo', () => {
-    expect(resolveLinearProjectForRepo(linear, 'o/r')).toBe('Foreman');
-  });
-  it('matches case-insensitively', () => {
-    expect(resolveLinearProjectForRepo(linear, 'O/R')).toBe('Foreman');
-  });
-  it('returns null when no project maps to the repo', () => {
-    expect(resolveLinearProjectForRepo(linear, 'x/y')).toBeNull();
+  it.each([
+    ['o/r', 'Foreman'],
+    ['O/R', 'Foreman'],
+    ['x/y', null],
+  ])('resolves %s to %s', (repo, project) => {
+    expect(resolveLinearProjectForRepo(linear, repo)).toBe(project);
   });
   it('throws naming the projects when several map to the repo', () => {
     const dup = LinearTrackerSchema.parse({ teamKey: 'ON', projects: { A: 'o/r', B: 'o/r' } });

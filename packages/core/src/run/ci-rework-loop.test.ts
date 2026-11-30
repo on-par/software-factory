@@ -68,43 +68,24 @@ describe('shipWithCiRework — re-CHECK parity with the first CHECK (#3435)', ()
     shipPhase.mockResolvedValue(CI_FAIL);
   });
 
-  it('a cross-run-stuck re-CHECK parks held', async () => {
-    vi.mocked(checkPhase)
-      .mockResolvedValueOnce(CHECK_OK)
-      .mockResolvedValueOnce(failing({ stuck: true, crossRunStuck: true }));
-    expect(await runIssue(request, policy, ports(vi.fn<Log>()))).toMatchObject({ state: 'parked', reason: 'held' });
-    expect(shipPhase).toHaveBeenCalledTimes(1);
+  const env = (cause: 'environment' | 'config'): CheckPhaseResult['environment'] => ({
+    cause,
+    baseSha: 'b'.repeat(40),
+    failingChecks: ['tests'],
+    logPaths: [],
   });
 
-  it('a stuck re-CHECK parks escalate', async () => {
-    vi.mocked(checkPhase)
-      .mockResolvedValueOnce(CHECK_OK)
-      .mockResolvedValueOnce(failing({ stuck: true }));
-    expect(await runIssue(request, policy, ports(vi.fn<Log>()))).toMatchObject({ state: 'parked', reason: 'escalate' });
-  });
-
-  it('an environment re-CHECK releases the issue', async () => {
-    const environment: NonNullable<CheckPhaseResult['environment']> = {
-      cause: 'environment',
-      baseSha: 'b'.repeat(40),
-      failingChecks: ['tests'],
-      logPaths: [],
-    };
-    vi.mocked(checkPhase).mockResolvedValueOnce(CHECK_OK).mockResolvedValueOnce(failing({ environment }));
+  it.each([
+    ['cross-run-stuck', { stuck: true, crossRunStuck: true }, { state: 'parked', reason: 'held' }],
+    ['stuck', { stuck: true }, { state: 'parked', reason: 'escalate' }],
+    ['environment', { environment: env('environment') }, { state: 'released', reason: 'environment' }],
+    ['config-cause', { environment: env('config') }, { state: 'parked', reason: 'config' }],
+  ] as const)('a %s re-CHECK ends %o without SHIP re-entry', async (_name, over, expected) => {
+    vi.mocked(checkPhase).mockResolvedValueOnce(CHECK_OK).mockResolvedValueOnce(failing(over));
     const outcome = await runIssue(request, policy, ports(vi.fn<Log>()));
-    expect(outcome).toMatchObject({ state: 'released', reason: 'environment' });
+    expect(outcome).toMatchObject(expected);
     expect(outcome).not.toHaveProperty('buildPreserved');
-  });
-
-  it('a config-cause re-CHECK parks config', async () => {
-    const environment: NonNullable<CheckPhaseResult['environment']> = {
-      cause: 'config',
-      baseSha: 'b'.repeat(40),
-      failingChecks: ['tests'],
-      logPaths: [],
-    };
-    vi.mocked(checkPhase).mockResolvedValueOnce(CHECK_OK).mockResolvedValueOnce(failing({ environment }));
-    expect(await runIssue(request, policy, ports(vi.fn<Log>()))).toMatchObject({ state: 'parked', reason: 'config' });
+    expect(shipPhase).toHaveBeenCalledTimes(1);
   });
 
   it('a failing re-CHECK records rework history and run-state failures', async () => {
@@ -175,11 +156,6 @@ describe('shipWithCiRework — attributable non-CodeQL checks (#3537)', () => {
       expect.stringContaining('CI rework round 1/2: attributable failing check(s) test (2/3)'),
       expect.anything(),
     );
-  });
-
-  it('a non-CodeQL CI rework round merges the PR base into the worktree before the rework worker runs', async () => {
-    shipPhase.mockResolvedValueOnce(TEST_FAIL).mockResolvedValueOnce(SUCCESS);
-    await runIssue(request, policy, ports(vi.fn<Log>()));
     expect(mergeBaseIntoWorktree).toHaveBeenCalledWith('/tmp/wt', 'main');
     const merged = mergeBaseIntoWorktree.mock.invocationCallOrder[0];
     expect(merged).toBeLessThan(reworkWorker.mock.invocationCallOrder[0]);
@@ -189,10 +165,7 @@ describe('shipWithCiRework — attributable non-CodeQL checks (#3537)', () => {
   it('a conflicting base merge parks conflict and runs no rework worker', async () => {
     shipPhase.mockResolvedValueOnce(TEST_FAIL);
     mergeBaseIntoWorktree.mockResolvedValue({ ok: false, conflict: true, paths: ['a.ts'] });
-    expect(await runIssue(request, policy, ports(vi.fn<Log>()))).toMatchObject({
-      state: 'parked',
-      reason: 'conflict',
-    });
+    expect(await runIssue(request, policy, ports(vi.fn<Log>()))).toMatchObject({ state: 'parked', reason: 'conflict' });
     expect(reworkWorker).not.toHaveBeenCalled();
     expect(shipPhase).toHaveBeenCalledTimes(1);
   });
@@ -296,20 +269,15 @@ describe('shipWithCiRework — CodeQL data-flow alerts in unchanged files (#3712
     listPrChangedFiles.mockResolvedValue(['packages/core/src/daemon/factoryd-http.ts']);
   });
 
-  it('an alert in an unchanged file absent on base gets one CI rework round', async () => {
+  it('an alert in an unchanged file absent on base gets one CI rework round with the introduced-by-PR reason', async () => {
     shipPhase.mockResolvedValueOnce(CI_FAIL).mockResolvedValueOnce(SUCCESS);
-    const outcome = await runIssue(request, policy, ports(vi.fn<Log>()));
+    const log = vi.fn<Log>();
+    const outcome = await runIssue(request, policy, ports(log));
     expect(outcome).toMatchObject({ state: 'ready' });
     expect(reworkWorker).toHaveBeenCalledTimes(1);
     const call = reworkWorker.mock.calls[0][0];
     expect(call.summary.results[0].details).toContain('run-store.ts:81');
     expect(call.extraInstructions).toBe(CI_REWORK_INSTRUCTIONS);
-  });
-
-  it('the rework log carries the introduced-by-PR reason, not the baseline note', async () => {
-    shipPhase.mockResolvedValueOnce(CI_FAIL).mockResolvedValueOnce(SUCCESS);
-    const log = vi.fn<Log>();
-    await runIssue(request, policy, ports(log));
     expect(JSON.stringify(log.mock.calls)).not.toContain('baseline: no CI failure is attributable');
     const rework = log.mock.calls.find((c) => c[0] === 'rework' && String(c[1]).includes('CI rework round 1/2'));
     expect(rework?.[2]).toMatchObject({
@@ -373,8 +341,8 @@ describe('shipWithCiRework — log-attributed and diagnosed CI failures (#3998)'
     listBaseFailingChecks.mockResolvedValue({ baseRef: 'main', baseSha: 'b'.repeat(40), failing: ['gitleaks'] });
   });
 
-  it('a check also failing on base whose log names a PR-changed file gets a CI rework round (#3998)', async () => {
-    collectFailingJobLogs.mockResolvedValue(gitleaksLog());
+  it('a check also failing on base whose log names a PR-changed file gets a CI rework round with a redacted excerpt (#3998)', async () => {
+    collectFailingJobLogs.mockResolvedValue(gitleaksLog({ excerpt: 'Secret: <secret> in src/a.ts' }));
     shipPhase.mockResolvedValueOnce(GITLEAKS_FAIL).mockResolvedValueOnce(SUCCESS);
     const log = vi.fn<Log>();
     expect(await runIssue(request, policy, ports(log))).toMatchObject({ state: 'ready' });
@@ -384,12 +352,6 @@ describe('shipWithCiRework — log-attributed and diagnosed CI failures (#3998)'
       checkNames: ['gitleaks'],
       changedFiles: ['src/a.ts'],
     });
-  });
-
-  it('the log-attributed rework summary names the check and carries a redacted log excerpt (#3998)', async () => {
-    collectFailingJobLogs.mockResolvedValue(gitleaksLog({ excerpt: 'Secret: <secret> in src/a.ts' }));
-    shipPhase.mockResolvedValueOnce(GITLEAKS_FAIL).mockResolvedValueOnce(SUCCESS);
-    await runIssue(request, policy, ports(vi.fn<Log>()));
     const details = reworkWorker.mock.calls[0][0].summary.results[0].details;
     expect(details).toContain('gitleaks');
     expect(details).toContain('<secret>');

@@ -81,12 +81,6 @@ Model-judged checkers (for example `lens_review`, `design_smells`, `regression_h
 
 Review calls such as the PR classifier ([`review/classifier.ts`](../packages/core/src/review/classifier.ts)) ask for a JSON verdict (`class` of `A`, `B` or `C`, with cited `claims`) and validate it against a schema. The classifier never throws: an unparseable or invalid verdict is recorded as no model class and does not crash the run.
 
-## Usage watchdog
-
-Only `claude-cli` has a usage signal (the Anthropic subscription window, or the opt-in transcript estimator). `factory run` decides which harness the run uses: when the effective build route is `codex`, `opencode` or `copilot` and the plan pin (plus `planFallback`) is a non-Claude model, the run's harness is `codex-cli`, `opencode` or `copilot-cli`. The watchdog then logs one `usage-unavailable` event, "usage watchdog not available for this agent (<harness>)", and does not gate the run on Claude usage.
-
-Every other case keeps Claude gating, including an unpinned plan, a Claude plan pin, an unknown route and local-only runs. Auxiliary Claude calls (checker, triage) in a non-Claude run are not gated by the watchdog.
-
 ## Testing a harness
 
 To test a CLI declared under `harnesses:`, run `factory harness check <id>`. No code is needed (see [Bring your own agent](./agents.md#bring-your-own-agent)).

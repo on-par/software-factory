@@ -1,35 +1,21 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
-import type { Octokit } from '@octokit/rest';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { ProviderOrder } from '../config/provider-order.js';
 import { createTempDirs } from '../harness/temp-dir.js';
 import type { buildPhase as realBuildPhase } from '../phases/build.js';
 import { recordArgs } from '../test-support/recorders.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
+import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import type { ProviderRestoredPayload } from '../events/payloads.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouterError } from '../router/executor-error.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
 import { makeRepo } from '../test-support/git-repo.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
 import type { ProviderProbe } from './provider-probe.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+import { breakerPath, CHECK_OK, PLAN_OK, runPolicy, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue } from './run-issue.js';
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -73,47 +59,7 @@ const ORDER: ProviderOrder = {
 };
 
 const tempDirs = createTempDirs();
-const dir = tempDirs.makeSync('run-issue-provider-failover-');
 afterAll(() => tempDirs.cleanup());
-let counter = 0;
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-  providerOrder: ORDER,
-};
-
-const policy: RunPolicy = {
-  models: { version: 1, models: {}, tiers: {}, failover: request.failover as never, routingRules: {} } as never,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
-
-const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
-};
 
 const CAPPED_UNTIL_0700 = '2026-10-20T12:00:00.000Z';
 const T_0630 = Date.parse('2026-10-20T11:30:00Z');
@@ -125,10 +71,9 @@ interface Setup {
 }
 
 async function run(setup: Setup) {
-  counter += 1;
   let t = setup.startAt ?? T_0630;
   const restored: ProviderRestoredPayload[] = [];
-  const file = join(dir, `breaker-${counter}.json`);
+  const file = breakerPath();
   const breaker = new ProviderBreaker(file, () => t, { onClose: (r) => restored.push(r) });
   await breaker.open('anthropic', 'usage_cap', 30 * 60_000, { cappedUntil: CAPPED_UNTIL_0700 });
   const events: Array<[string, string]> = [];
@@ -139,54 +84,36 @@ async function run(setup: Setup) {
     stageSkip = providers;
     original(providers);
   };
-  const { calls: planned, fn: planPhase } = recordArgs<typeof realPlanPhase>(async (opts) => {
-    return {
-      ok: true,
-      route: 'claude',
-      specPath: '/tmp/wt/spec.md',
-      model: opts.modelOverride ?? 'm',
-      designArtifact: null,
-    } satisfies PlanResult;
-  });
+  const { calls: planned, fn: planPhase } = recordArgs<typeof realPlanPhase>(async (opts) => ({
+    ...PLAN_OK,
+    route: 'claude',
+    model: opts.modelOverride ?? 'm',
+  }));
   const { calls: built, fn: buildPhase } = recordArgs<typeof realBuildPhase>(async (opts) => {
     t = T_0705;
     return { ok: true, model: opts.modelOverride ?? 'm', route: opts.route };
   });
   let checkSkip: ReadonlySet<string> | undefined;
-  const checkPhase = vi.fn<typeof realCheckPhase>(async () => {
-    checkSkip = stageSkip;
-    return CHECK_OK;
-  });
+  const checkPhase = async () => ((checkSkip = stageSkip), CHECK_OK);
   const { calls: probed, fn: probeProvider } = recordArgs(setup.probe);
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router,
-    octokit: {} as Octokit,
-    workspace: { path: makeRepo(tempDirs, 'run-issue-repo-', { 'a.txt': 'a' }), dispose: async () => {} } as Workspace,
-    events: () => (type: string, msg: string) => {
-      events.push([type, msg]);
-    },
+    workspace: { path: makeRepo(tempDirs, 'run-issue-repo-', { 'a.txt': 'a' }), dispose: async () => {} },
+    events: () => (type: string, msg: string) => void events.push([type, msg]),
     breaker,
     probeProvider,
-    resolveConstitution: () => null,
     planPhase,
     buildPhase,
     checkPhase,
-    shipPhase: vi.fn<typeof realShipPhase>().mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult),
-  };
-  const outcome = await runIssue(request, policy, ports);
+  });
+  const request = runRequest({
+    failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
+    providerOrder: ORDER,
+  });
+  const outcome = await runIssue(request, runPolicy(), ports);
   const entry = (JSON.parse(readFileSync(file, 'utf8')) as { providers: Record<string, { cappedUntil?: string }> })
     .providers.anthropic;
-  return {
-    outcome,
-    events,
-    restored,
-    probed,
-    planned,
-    built,
-    breaker,
-    entry,
-    checkSkip: () => checkSkip,
-  };
+  return { outcome, events, restored, probed, planned, built, breaker, entry, checkSkip: () => checkSkip };
 }
 
 describe('runIssue — restore probe at the phase boundary (#3339)', () => {

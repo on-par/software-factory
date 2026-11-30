@@ -1,29 +1,26 @@
-import { join } from 'node:path';
-
-import type { Octokit } from '@octokit/rest';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { eventTraitsFor } from '../events/kinds.js';
 import { StubModelExecutor } from '../router/stub.js';
 import { buildPhase as realBuild } from '../phases/build.js';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { shipPhase as realShipPhase } from '../phases/ship.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { createTempDirs } from '../harness/temp-dir.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
 import type { reworkWorker as realReworkWorker } from '../phases/check.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import {
+  CHECK_OK,
+  EMPTY_MODELS as MODELS,
+  phaseMocks,
+  PLAN_OK,
+  runPolicy,
+  runRequest,
+  stubPorts,
+} from './run-issue-test-helpers.js';
+import { runIssue, type RunPorts } from './run-issue.js';
 
-const planPhase = vi.fn<typeof realPlanPhase>();
-const buildPhase = vi.fn<typeof realBuildPhase>();
-const checkPhase = vi.fn<typeof realCheckPhase>();
-const shipPhase = vi.fn<typeof realShipPhase>();
+const { phases, reset } = phaseMocks();
+const { planPhase, checkPhase, shipPhase } = phases;
 const reworkWorker = vi.fn<typeof realReworkWorker>();
 const readWorktreeHead = vi.fn<(worktree: string) => Promise<string>>();
 const readReworkDiff = vi.fn<(worktree: string, fromSha: string) => Promise<string>>();
@@ -31,90 +28,27 @@ const listPrChangedFiles = vi.fn<(...args: unknown[]) => Promise<string[]>>();
 const listBaseFailingChecks =
   vi.fn<(...args: unknown[]) => Promise<{ baseRef: string; baseSha: string; failing: string[] }>>();
 
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
-};
+const request = runRequest();
 
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
-
-const ROUTES: RoutesConfig = { version: 1, routes: {} };
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const policy = runPolicy();
 
 const tmp = createTempDirs();
-const breakerDir = tmp.makeSync('run-issue-ci-rework-');
 afterAll(() => tmp.cleanup());
 
 function ports(types: string[]): RunPorts {
-  return {
-    router: new ModelRouter(MODELS, ROUTES),
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
+  return stubPorts({
     events: () => (t) => types.push(t),
-    breaker: new ProviderBreaker(join(breakerDir, 'breaker.json')),
-    resolveConstitution: () => null,
-    planPhase,
-    buildPhase,
-    checkPhase,
-    shipPhase,
+    ...phases,
     reworkWorker,
     readWorktreeHead,
     readReworkDiff,
     listPrChangedFiles: listPrChangedFiles as RunPorts['listPrChangedFiles'],
     listBaseFailingChecks: listBaseFailingChecks as RunPorts['listBaseFailingChecks'],
-  };
+  });
 }
 
 beforeEach(() => {
-  vi.mocked(planPhase).mockReset().mockResolvedValue(PLAN_OK);
-  vi.mocked(buildPhase).mockReset().mockResolvedValue(BUILD_OK);
-  vi.mocked(checkPhase).mockReset().mockResolvedValue(CHECK_OK);
+  reset();
   shipPhase.mockReset();
   reworkWorker.mockReset().mockResolvedValue({ failovers: [], modelCompleted: true });
   readWorktreeHead.mockReset().mockResolvedValue('a'.repeat(40));

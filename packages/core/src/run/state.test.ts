@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -20,6 +19,17 @@ import {
   writeIssueRunState,
   type IssueRunStateBase,
 } from './state.js';
+
+const dirs = createTempDirs();
+afterEach(() => dirs.cleanup());
+const tmp = (prefix: string) => dirs.makeSync(prefix);
+const readJson = (file: string) => JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
+
+function gitWorktree(): string {
+  const dir = tmp('run-state-worktree-');
+  initGitRepo(dir);
+  return dir;
+}
 
 function initGitRepo(dir: string): void {
   execFileSync('git', ['init'], { cwd: dir });
@@ -58,88 +68,48 @@ describe('run/state', () => {
     });
   });
 
-  describe('writeIssueRunState', () => {
-    it('resolves and persists the repo slug from the worktree, into a not-yet-created directory', async () => {
-      const worktree = mkdtempSync(join(tmpdir(), 'run-state-worktree-'));
-      initGitRepo(worktree);
-      const runsDir = join(mkdtempSync(join(tmpdir(), 'run-state-runs-')), 'nested', 'runs');
-      const file = runStateFile(runsDir, workKeyFromIssue(972));
-
-      const returned = await writeIssueRunState(file, fixtureState(worktree));
-
-      const persisted = JSON.parse(readFileSync(file, 'utf-8')) as IssueRunState;
-      expect(persisted.repo).toBe('owner/example-app');
-      expect(persisted.lane).toBe('lane-2');
+  describe('writeIssueRunState / readIssueRunState', () => {
+    it('resolves and persists the repo slug from the worktree into a new directory, and round-trips it', async () => {
+      const file = runStateFile(join(tmp('run-state-runs-'), 'nested', 'runs'), workKeyFromIssue(972));
+      const returned = await writeIssueRunState(file, fixtureState(gitWorktree()));
+      expect(readJson(file)).toMatchObject({ repo: 'owner/example-app', lane: 'lane-2' });
       expect(returned.repo).toBe('owner/example-app');
+      expect(await readIssueRunState(file)).toMatchObject({
+        repo: 'owner/example-app',
+        lane: 'lane-2',
+        issue: 972,
+        branch: 'ship-it/972-x',
+      });
     });
 
     it('writes the caller-supplied repo verbatim, without resolving the worktree', async () => {
-      const worktree = mkdtempSync(join(tmpdir(), 'run-state-worktree-'));
-      initGitRepo(worktree);
-      const runsDir = mkdtempSync(join(tmpdir(), 'run-state-runs-'));
-      const file = runStateFile(runsDir, workKeyFromIssue(972));
-
-      const returned = await writeIssueRunState(file, fixtureState(worktree, { repo: 'acme/widgets' }));
-
-      const persisted = JSON.parse(readFileSync(file, 'utf-8')) as IssueRunState;
-      expect(persisted.repo).toBe('acme/widgets');
+      const file = runStateFile(tmp('run-state-runs-'), workKeyFromIssue(972));
+      const returned = await writeIssueRunState(file, fixtureState(gitWorktree(), { repo: 'acme/widgets' }));
+      expect(readJson(file).repo).toBe('acme/widgets');
       expect(returned.repo).toBe('acme/widgets');
     });
 
-    it('omits the repo key entirely when the slug cannot be resolved, without throwing', async () => {
-      const worktree = mkdtempSync(join(tmpdir(), 'run-state-worktree-'));
-      const runsDir = mkdtempSync(join(tmpdir(), 'run-state-runs-'));
-      const file = runStateFile(runsDir, workKeyFromIssue(972));
-
-      const returned = await writeIssueRunState(file, fixtureState(worktree));
-
-      const persisted = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
-      expect('repo' in persisted).toBe(false);
+    it('omits the repo key when the slug cannot be resolved, and reads a legacy record without repo', async () => {
+      const file = runStateFile(tmp('run-state-runs-'), workKeyFromIssue(972));
+      const returned = await writeIssueRunState(file, fixtureState(tmp('run-state-worktree-')));
+      expect('repo' in readJson(file)).toBe(false);
       expect(returned.repo).toBeUndefined();
-    });
-  });
-
-  describe('readIssueRunState', () => {
-    it('round-trips a written record with repo present', async () => {
-      const worktree = mkdtempSync(join(tmpdir(), 'run-state-worktree-'));
-      initGitRepo(worktree);
-      const runsDir = mkdtempSync(join(tmpdir(), 'run-state-runs-'));
-      const file = runStateFile(runsDir, workKeyFromIssue(972));
-      await writeIssueRunState(file, fixtureState(worktree));
-
+      writeFileSync(file, JSON.stringify(fixtureState('/nonexistent')));
       const read = await readIssueRunState(file);
-
-      expect(read?.repo).toBe('owner/example-app');
-      expect(read?.lane).toBe('lane-2');
-      expect(read?.issue).toBe(972);
-      expect(read?.branch).toBe('ship-it/972-x');
-    });
-
-    it('reads a legacy record with no repo field back with repo undefined', async () => {
-      const runsDir = mkdtempSync(join(tmpdir(), 'run-state-runs-'));
-      const file = runStateFile(runsDir, workKeyFromIssue(972));
-      const legacy = fixtureState('/nonexistent');
-      writeFileSync(file, JSON.stringify(legacy));
-
-      const read = await readIssueRunState(file);
-
       expect(read?.repo).toBeUndefined();
-      expect(read?.lane).toBe('lane-2');
-      expect(read?.issue).toBe(972);
+      expect(read).toMatchObject({ lane: 'lane-2', issue: 972 });
     });
 
     it('returns null for a missing file, malformed JSON, and array JSON, never throwing', async () => {
-      const runsDir = mkdtempSync(join(tmpdir(), 'run-state-runs-'));
-
+      const runsDir = tmp('run-state-runs-');
       await expect(readIssueRunState(join(runsDir, 'missing.json'))).resolves.toBeNull();
-
-      const badJsonFile = join(runsDir, 'bad.json');
-      writeFileSync(badJsonFile, 'not json');
-      await expect(readIssueRunState(badJsonFile)).resolves.toBeNull();
-
-      const arrayJsonFile = join(runsDir, 'array.json');
-      writeFileSync(arrayJsonFile, '[]');
-      await expect(readIssueRunState(arrayJsonFile)).resolves.toBeNull();
+      for (const [name, body] of [
+        ['bad.json', 'not json'],
+        ['array.json', '[]'],
+      ]) {
+        writeFileSync(join(runsDir, name), body);
+        await expect(readIssueRunState(join(runsDir, name))).resolves.toBeNull();
+      }
     });
   });
 
@@ -237,9 +207,6 @@ describe('run/state', () => {
 });
 
 describe('listIssueRuns', () => {
-  const dirs = createTempDirs();
-  afterEach(() => dirs.cleanup());
-
   const record = (issue: number, extra: Record<string, unknown> = {}): string =>
     JSON.stringify({
       issue,
@@ -300,32 +267,16 @@ describe('listIssueRuns', () => {
     expect((await listIssueRuns(dir)).runs.map((r) => r.key)).toEqual(['42']);
   });
 
-  it('writes the string key and the numeric issue for a numeric key, and reads it back', async () => {
+  it('writes the string key and the numeric issue for a numeric key, readable by a pre-#3890 binary', async () => {
     const dir = dirs.makeSync('list-runs-write-');
     const file = runStateFile(dir, workKeyFromIssue(42));
-
     const returned = await writeIssueRunState(file, fixtureState(dir, { issue: 42, repo: 'o/r' }));
-
-    const raw = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
-    expect(raw.key).toBe('42');
-    expect(raw.issue).toBe(42);
+    const raw = readJson(file);
+    expect(raw).toMatchObject({ key: '42', issue: 42 });
+    expect(typeof raw.startedAt === 'string' && typeof raw.updatedAt === 'string').toBe(true);
     expect(returned).toMatchObject({ key: '42', issue: 42 });
     expect(await readIssueRunState(file)).toMatchObject({ key: '42', issue: 42 });
     expect((await listIssueRuns(dir)).runs.map((r) => r.issue)).toEqual([42]);
-  });
-
-  it('writes a numeric-key record that a pre-#3890 binary (0.9.27) still accepts', async () => {
-    const pre3890Valid = (raw: Record<string, unknown>, fileNumber: number): boolean =>
-      Number.isInteger(raw.issue) &&
-      raw.issue === fileNumber &&
-      typeof raw.startedAt === 'string' &&
-      typeof raw.updatedAt === 'string';
-    const dir = dirs.makeSync('list-runs-compat-');
-    const file = runStateFile(dir, workKeyFromIssue(42));
-
-    await writeIssueRunState(file, fixtureState(dir, { issue: 42, repo: 'o/r' }));
-
-    expect(pre3890Valid(JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>, 42)).toBe(true);
   });
 
   it('persists no numeric issue for a non-numeric key', async () => {
@@ -335,7 +286,7 @@ describe('listIssueRuns', () => {
 
     await writeIssueRunState(file, { ...fixtureState(dir, { issue: 0, repo: 'o/r' }), key });
 
-    const raw = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
+    const raw = readJson(file);
     expect(raw.key).toBe('ON-12');
     expect('issue' in raw).toBe(false);
   });
@@ -360,15 +311,11 @@ describe('listIssueRuns', () => {
     await expect(listIssueRuns(dir, { since: new Date('nope') })).rejects.toThrow(RangeError);
   });
 
-  it('uses an injected readRun', async () => {
+  it('uses an injected readRun and rethrows non-ENOENT readdir errors', async () => {
     const dir = fixtureDir();
     const { runs, skipped } = await listIssueRuns(dir, { readRun: async () => null });
     expect(runs).toEqual([]);
     expect(skipped).toHaveLength(7);
-  });
-
-  it('rethrows non-ENOENT readdir errors', async () => {
-    const dir = fixtureDir();
     await expect(listIssueRuns(join(dir, 'notes.txt'))).rejects.toThrow();
   });
 });

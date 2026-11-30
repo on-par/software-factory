@@ -1,5 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, symlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -52,59 +51,35 @@ const models: ModelsConfig = {
     },
   },
   tiers: { boss: ['stub-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
+  failover: { triggers: ['rate_limit', 'unavailable', 'auth'], maxRetries: 2, cooldownMs: 0 },
   routingRules: {},
 };
 
-const routes: RoutesConfig = {
-  version: 1,
-  routes: {
-    check_custom: { tier: 'boss', description: 'stub' },
-  },
-};
+const routes: RoutesConfig = { version: 1, routes: { check_custom: { tier: 'boss', description: 'stub' } } };
 
 const { makeWorktree, cleanup } = createTempWorktrees('checker-test-');
 
-const tempDirs = new Set<string>();
-
 afterEach(async () => {
   await cleanup();
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
   vi.unstubAllEnvs();
 });
 
 function makeContext(worktree: string): CheckerContext {
-  return {
-    worktree,
-    specPath: join(worktree, 'no-such-spec.md'),
-    constitutionBody: 'test constitution',
-  };
+  return { worktree, specPath: join(worktree, 'no-such-spec.md'), constitutionBody: 'test constitution' };
 }
 
 function stubRunner(result: Partial<CommandResult>) {
   const calls: (readonly string[])[] = [];
   const run = async (argv: readonly string[]) => {
     calls.push(argv);
-    return {
-      command: argv,
-      stdout: '',
-      stderr: '',
-      exitCode: 1,
-      killed: false,
-      timedOut: false,
-      ok: false,
-      ...result,
-    };
+    return { command: argv, stdout: '', stderr: '', exitCode: 1, killed: false, timedOut: false, ok: false, ...result };
   };
   return { run, calls };
 }
 
-function makeRouter(output: string): { router: ModelRouter; stub: StubModelExecutor } {
+const PASS_VERDICT = '{"checker":"custom_x","result":"PASS","details":"ok"}';
+
+function makeRouter(output = PASS_VERDICT): { router: ModelRouter; stub: StubModelExecutor } {
   const stub = new StubModelExecutor({ scripts: { check_custom: [{ output }] } });
   return { router: new ModelRouter(models, routes, false, stub), stub };
 }
@@ -114,12 +89,12 @@ const LANE_ENV = { PORT: '3142', FACTORY_APP_PORT: '3142', FACTORY_BASE_URL: 'ht
 function envAssertingPackageJson(scriptKey: string): string {
   const check =
     "process.env.PORT === '3142' && process.env.FACTORY_APP_PORT === '3142' && process.env.FACTORY_BASE_URL === 'http://127.0.0.1:3142'";
-  return JSON.stringify({
-    name: 'fixture',
-    version: '1.0.0',
-    scripts: { [scriptKey]: `node -e "process.exit(${check} ? 0 : 1)"` },
-  });
+  return JSON.stringify({ scripts: { [scriptKey]: `node -e "process.exit(${check} ? 0 : 1)"` } });
 }
+
+const exitScript = (name: string, code: number) =>
+  JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { [name]: `node -e "process.exit(${code})"` } });
+const EMPTY_PKG = '{"name":"fixture","version":"1.0.0"}';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -130,158 +105,66 @@ async function linkTypescript(worktree: string): Promise<void> {
   await symlink(join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc'), join(binDir, 'tsc'), 'file');
 }
 
+type Verdict = 'PASS' | 'FAIL' | 'SKIP';
+const NO_BUILD = /^no build system detected \(no checks\.build in .*\) — skipped$/;
+const BAD_CARGO = 'this is not [[[ valid cargo manifest';
+
 describe('compileChecker', () => {
-  it('passes when npm run build exits successfully', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"build":"node -e \\"process.exit(0)\\""}}',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('npm run build: OK');
-  });
-
-  it('fails when npm run build exits unsuccessfully', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"build":"node -e \\"process.exit(1)\\""}}',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('npm run build failed');
-  });
-
-  it('skips when there is no package.json and no other build system detected', async () => {
-    const worktree = await makeWorktree();
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('SKIP');
-    expect(result.details).toMatch(/^no build system detected \(no checks\.build in .*\) — skipped$/);
-  });
-
-  it('fails closed when package.json cannot be read', async () => {
-    const worktree = await makeWorktree();
-    await mkdir(join(worktree, 'package.json'));
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('unexpected checker error');
-  });
-
-  it('fails closed on malformed package.json', async () => {
-    const worktree = await makeWorktree({ 'package.json': '{not json' });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('unexpected checker error');
-  });
-
-  it('fails when a Makefile is present and make fails', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      Makefile: 'all:\n\texit 1\n',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('make failed');
-  });
-
-  it('passes when a Makefile is present and make succeeds', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      Makefile: 'all:\n\t@true\n',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('make: OK');
-  });
-
-  it('fails when Cargo.toml is present and cargo build fails', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'Cargo.toml': 'this is not [[[ valid cargo manifest',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('cargo build failed');
-  });
-
-  it('skips when package.json has no build script and no other manifest exists', async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0"}',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('SKIP');
-    expect(result.details).toMatch(/^no build system detected \(no checks\.build in .*\) — skipped$/);
-  });
-
-  it('prefers make over cargo when both manifests are present', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      Makefile: 'all:\n\texit 1\n',
-      'Cargo.toml': 'this is not [[[ valid cargo manifest',
-    });
-
-    const result = await compileChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('make failed');
-  });
-
-  it('forwards ctx.env to npm run build', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({ 'package.json': envAssertingPackageJson('build') });
-
-    const result = await compileChecker({ ...makeContext(worktree), env: LANE_ENV });
-
-    expect(result.result).toBe('PASS');
+  it.each<[string, Record<string, string>, Verdict, string | RegExp]>([
+    ['npm run build succeeds', { 'package.json': exitScript('build', 0) }, 'PASS', 'npm run build: OK'],
+    ['npm run build fails', { 'package.json': exitScript('build', 1) }, 'FAIL', 'npm run build failed'],
+    ['nothing is detected', {}, 'SKIP', NO_BUILD],
+    ['package.json is malformed', { 'package.json': '{not json' }, 'FAIL', 'unexpected checker error'],
+    ['make fails', { Makefile: 'all:\n\texit 1\n' }, 'FAIL', 'make failed'],
+    ['make succeeds', { Makefile: 'all:\n\t@true\n' }, 'PASS', 'make: OK'],
+    ['cargo build fails', { 'Cargo.toml': BAD_CARGO }, 'FAIL', 'cargo build failed'],
+    ['package.json has no build script', { 'package.json': EMPTY_PKG }, 'SKIP', NO_BUILD],
+    [
+      'make and cargo both exist (make wins)',
+      { Makefile: 'all:\n\texit 1\n', 'Cargo.toml': BAD_CARGO },
+      'FAIL',
+      'make failed',
+    ],
+    ['ctx.env is forwarded to npm run build', { 'package.json': envAssertingPackageJson('build') }, 'PASS', ''],
+  ])('reports when %s', { timeout: 30000 }, async (_label, files, verdict, details) => {
+    const result = await compileChecker({ ...makeContext(await makeWorktree(files)), env: LANE_ENV });
+    expect(result.result).toBe(verdict);
+    expect(result.details).toMatch(details);
   });
 
   it('forwards ctx.onPgid to npm run build', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { build: 'true' } }),
-    });
+    const worktree = await makeWorktree({ 'package.json': JSON.stringify({ scripts: { build: 'true' } }) });
     const pgids: number[] = [];
-
     const result = await compileChecker({ ...makeContext(worktree), onPgid: (pgid) => pgids.push(pgid) });
-
     expect(result.result).toBe('PASS');
-    expect(pgids).toHaveLength(1);
-    expect(typeof pgids[0]).toBe('number');
+    expect(pgids).toEqual([expect.any(Number)]);
+  });
+});
+
+describe.each([
+  ['compileChecker', compileChecker],
+  ['testsChecker', testsChecker],
+])('%s on an unreadable package.json', (_name, checker) => {
+  it('fails closed', async () => {
+    const worktree = await makeWorktree();
+    await mkdir(join(worktree, 'package.json'));
+    const result = await checker(makeContext(worktree));
+    expect(result.result).toBe('FAIL');
+    expect(result.details).toContain('unexpected checker error');
   });
 });
 
 describe('testsChecker', () => {
-  it('skips when no test command is found', async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0"}',
-    });
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('SKIP');
-    expect(result.details).toContain('no verification command was run');
-  });
-
-  it('fails when testsRequired is set and no test command is found', async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0"}',
-    });
-
-    const result = await testsChecker({ ...makeContext(worktree), testsRequired: true });
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('requireTests');
-    expect(result.details).toContain('no verification command was run');
-    expect(result.details).toContain('pytest');
+  it('skips without a test command, and fails naming requireTests when tests are required', async () => {
+    const worktree = await makeWorktree({ 'package.json': EMPTY_PKG });
+    const skipped = await testsChecker(makeContext(worktree));
+    expect(skipped.result).toBe('SKIP');
+    expect(skipped.details).toContain('no verification command was run');
+    const required = await testsChecker({ ...makeContext(worktree), testsRequired: true });
+    expect(required.result).toBe('FAIL');
+    for (const part of ['requireTests', 'no verification command was run', 'pytest']) {
+      expect(required.details).toContain(part);
+    }
   });
 
   describe('timeout (#2299)', () => {
@@ -294,30 +177,26 @@ describe('testsChecker', () => {
       return { run, timeouts };
     }
 
-    it('defaults the tests command timeout to 300s', async () => {
-      const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\n' });
-      const { run, timeouts } = timingRunner({ ok: true, exitCode: 0 });
-
-      await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-      expect(timeouts).toEqual([300_000]);
-    });
-
-    it('uses testsTimeoutSeconds from the context', async () => {
-      const worktree = await makeWorktree({ 'pytest.ini': '[pytest]\n' });
-      const { run, timeouts } = timingRunner({ ok: true, exitCode: 0 });
-
-      await testsChecker({ ...makeContext(worktree), testsTimeoutSeconds: 1200, runCommand: run });
-
-      expect(timeouts).toEqual([1_200_000]);
+    it('defaults to 300s and honours testsTimeoutSeconds', async () => {
+      const verify = timingRunner({ ok: true, exitCode: 0 });
+      await testsChecker({
+        ...makeContext(await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\n' })),
+        runCommand: verify.run,
+      });
+      expect(verify.timeouts).toEqual([300_000]);
+      const pytest = timingRunner({ ok: true, exitCode: 0 });
+      await testsChecker({
+        ...makeContext(await makeWorktree({ 'pytest.ini': '[pytest]\n' })),
+        testsTimeoutSeconds: 1200,
+        runCommand: pytest.run,
+      });
+      expect(pytest.timeouts).toEqual([1_200_000]);
     });
 
     it('leads with the timeout and its length so a kill never reads as a real test failure', async () => {
       const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\n' });
       const { run } = timingRunner({ ok: false, exitCode: -1, killed: true, timedOut: true });
-
       const result = await testsChecker({ ...makeContext(worktree), testsTimeoutSeconds: 600, runCommand: run });
-
       expect(result.result).toBe('FAIL');
       expect(result.details).toBe(
         'verify.sh failed: timed out after 600s (raise timeouts.tests_seconds or FACTORY_TESTS_TIMEOUT)',
@@ -327,57 +206,50 @@ describe('testsChecker', () => {
     it('keeps the partial output after the timeout line', async () => {
       const worktree = await makeWorktree({ 'package.json': JSON.stringify({ scripts: { test: 'vitest' } }) });
       const { run } = timingRunner({ ok: false, exitCode: 1, timedOut: true, stdout: 'building mac target…' });
-
       const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
       expect(result.details).toMatch(/^npm test failed: timed out after 300s .*\nbuilding mac target…$/);
     });
   });
 
-  it('fails closed when the pytest surface exists but pytest cannot run', async () => {
-    const worktree = await makeWorktree({ 'pytest.ini': '[pytest]\n' });
-    const { run, calls } = stubRunner({ ok: false, exitCode: 1, stderr: '/usr/bin/python3: No module named pytest' });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('No module named pytest');
-    expect(calls[0]).toEqual(['python3', '-m', 'pytest']);
-  });
-
-  it('fails with the stderr excerpt when the pytest suite hits an import error', async () => {
-    const worktree = await makeWorktree({ 'pytest.ini': '[pytest]\n' });
-    const { run } = stubRunner({
-      ok: false,
-      exitCode: 2,
-      stderr: "ImportError: cannot import name 'parse' from 'cfgpipe'",
-    });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('ImportError');
-  });
-
-  it('passes when the pytest run is green', async () => {
-    const worktree = await makeWorktree({ 'pytest.ini': '[pytest]\n' });
-    const { run } = stubRunner({ ok: true, exitCode: 0 });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('pytest');
-  });
-
-  it('detects and runs pytest from the ADR-decided .factory/tests/ location', async () => {
-    const worktree = await makeWorktree({ '.factory/tests/test_x.py': 'def test_x(): pass\n' });
-    const { run, calls } = stubRunner({ ok: true, exitCode: 0 });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-    expect(result.result).toBe('PASS');
-    expect(calls[0]).toEqual(['python3', '-m', 'pytest', '.factory/tests']);
-    expect(result.details).toContain('pytest');
+  it.each<[string, Record<string, string>, Partial<CommandResult>, Verdict, string, string[]]>([
+    [
+      'pytest cannot run',
+      { 'pytest.ini': '[pytest]\n' },
+      { stderr: '/usr/bin/python3: No module named pytest' },
+      'FAIL',
+      'No module named pytest',
+      ['python3', '-m', 'pytest'],
+    ],
+    [
+      'the pytest suite hits an import error',
+      { 'pytest.ini': '[pytest]\n' },
+      { exitCode: 2, stderr: "ImportError: cannot import name 'parse' from 'cfgpipe'" },
+      'FAIL',
+      'ImportError',
+      ['python3', '-m', 'pytest'],
+    ],
+    [
+      'pytest is green',
+      { 'pytest.ini': '[pytest]\n' },
+      { ok: true, exitCode: 0 },
+      'PASS',
+      'pytest',
+      ['python3', '-m', 'pytest'],
+    ],
+    [
+      'pytest lives in .factory/tests/',
+      { '.factory/tests/test_x.py': 'def test_x(): pass\n' },
+      { ok: true, exitCode: 0 },
+      'PASS',
+      'pytest',
+      ['python3', '-m', 'pytest', '.factory/tests'],
+    ],
+  ])('reports when %s', async (_label, files, runResult, verdict, details, argv) => {
+    const { run, calls } = stubRunner(runResult);
+    const result = await testsChecker({ ...makeContext(await makeWorktree(files)), runCommand: run });
+    expect(result.result).toBe(verdict);
+    expect(result.details).toContain(details);
+    expect(calls[0]).toEqual(argv);
   });
 
   it('prefers the probe-time pytest surface over re-walking the disk', async () => {
@@ -387,44 +259,50 @@ describe('testsChecker', () => {
       pythonTestSurface: { present: true, sources: ['pytest.ini'] },
     };
     const { run } = stubRunner({ ok: true, exitCode: 0 });
-
     const result = await testsChecker({ ...makeContext(worktree), probe, runCommand: run });
-
     expect(result.result).toBe('PASS');
     expect(result.details).toContain('pytest');
   });
 
-  it('still passes when testsRequired is set and scripts/verify.sh succeeds', async () => {
-    const worktree = await makeWorktree({
-      'scripts/verify.sh': '#!/bin/bash\nexit 0',
-    });
-
-    const result = await testsChecker({ ...makeContext(worktree), testsRequired: true });
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('verify.sh');
+  it.each<[string, Record<string, string>, Partial<CheckerContext>, Verdict, string]>([
+    [
+      'verify.sh passes with testsRequired',
+      { 'scripts/verify.sh': '#!/bin/bash\nexit 0' },
+      { testsRequired: true },
+      'PASS',
+      'verify.sh',
+    ],
+    ['verify.sh passes', { 'scripts/verify.sh': '#!/bin/bash\nexit 0' }, {}, 'PASS', 'verify.sh'],
+    ['verify.sh fails', { 'scripts/verify.sh': '#!/bin/bash\nexit 1' }, {}, 'FAIL', ''],
+    [
+      'verify.sh sees ctx.env',
+      { 'scripts/verify.sh': '#!/bin/bash\n[ "$PORT" = "3142" ] && exit 0 || exit 1\n' },
+      { env: LANE_ENV },
+      'PASS',
+      '',
+    ],
+    ['npm test passes', { 'package.json': exitScript('test', 0) }, {}, 'PASS', 'npm test: OK'],
+    ['npm test fails', { 'package.json': exitScript('test', 1) }, {}, 'FAIL', 'npm test failed'],
+    ['npm test sees ctx.env', { 'package.json': envAssertingPackageJson('test') }, { env: LANE_ENV }, 'PASS', ''],
+    ['npm test without ctx.env (no ambient env)', { 'package.json': envAssertingPackageJson('test') }, {}, 'FAIL', ''],
+    [
+      'the shared package.json overrides the disk',
+      { 'package.json': exitScript('test', 1) },
+      { packageJson: { scripts: {} } },
+      'SKIP',
+      'no verification command was run',
+    ],
+  ])('reports when %s', { timeout: 30000 }, async (_label, files, ctx, verdict, details) => {
+    const result = await testsChecker({ ...makeContext(await makeWorktree(files)), ...ctx });
+    expect(result.result).toBe(verdict);
+    expect(result.details).toContain(details);
   });
 
-  it('passes through scripts/verify.sh', async () => {
-    const worktree = await makeWorktree({
-      'scripts/verify.sh': '#!/bin/bash\nexit 0',
-    });
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('verify.sh');
-  });
-
-  it('fails through scripts/verify.sh', async () => {
-    const worktree = await makeWorktree({
-      'scripts/verify.sh': '#!/bin/bash\nexit 1',
-    });
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-  });
+  async function verifyFailure(stdout: string, stderr = '') {
+    const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\nexit 1' });
+    const { run } = stubRunner({ stdout, stderr });
+    return testsChecker({ ...makeContext(worktree), runCommand: run });
+  }
 
   it('prefers failed-test evidence over incidental stderr noise from passing CLI error-path tests', async () => {
     const worktree = await makeWorktree({
@@ -442,9 +320,7 @@ echo "error: required option '-a, --approve <approver>' not specified" >&2
 exit 1
 `,
     });
-
     const result = await testsChecker(makeContext(worktree));
-
     expect(result.result).toBe('FAIL');
     expect(result.details).toContain('packages/core/src/public-api.test.ts');
     expect(result.details).toContain('root export exposes exactly the documented public API');
@@ -452,18 +328,15 @@ exit 1
   });
 
   it('keeps the end of verify.sh output, stripped of CSI and charset-select escapes, when no test runner format is recognized', async () => {
-    const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\nexit 1' });
     const esc = String.fromCharCode(27);
-    const stdout = [
-      `${esc}[1m${esc}[38;2;53;206;214m   ___  BANNER  ___${esc}(B${esc}[m`,
-      'Verifying Restore',
-      ...Array.from({ length: 80 }, (_, i) => `  restored project ${i}`),
-      `${esc}[1m${esc}[31mVerification failed during: Lint${esc}(B${esc}[m`,
-    ].join('\n');
-    const { run } = stubRunner({ stdout });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
+    const result = await verifyFailure(
+      [
+        `${esc}[1m${esc}[38;2;53;206;214m   ___  BANNER  ___${esc}(B${esc}[m`,
+        'Verifying Restore',
+        ...Array.from({ length: 80 }, (_, i) => `  restored project ${i}`),
+        `${esc}[1m${esc}[31mVerification failed during: Lint${esc}(B${esc}[m`,
+      ].join('\n'),
+    );
     expect(result.result).toBe('FAIL');
     expect(result.details).toContain('Verification failed during: Lint');
     expect(result.details).not.toContain('BANNER');
@@ -471,55 +344,40 @@ exit 1
     expect(result.details.length).toBeLessThanOrEqual('verify.sh failed: '.length + 501);
   });
 
-  it('extracts .NET Microsoft.Testing.Platform failed-test evidence from verify.sh output', async () => {
-    const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\nexit 1' });
-    const stdout = [
-      'Local verification banner',
-      'failed AgentReadyAssessment.Cli.Tests.HtmlReportRendererTests.ShouldRenderPerfectReport_WhenNoFindings (6ms)',
-      '  from /repo/tests/Cli.Tests/bin/Debug/net10.0/Cli.Tests.dll (net10.0|arm64)',
-      '  Xunit.MicrosoftTestingPlatform.XunitException: VerifyException : Directory: /repo/tests/Snapshots',
-      ...Array.from({ length: 60 }, (_, i) => `  <div>received html line ${i}</div>`),
-      'Test run summary: Failed!',
-      '  total: 1413',
-      '  failed: 3',
-    ].join('\n');
-    const { run } = stubRunner({ stdout });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('HtmlReportRendererTests.ShouldRenderPerfectReport_WhenNoFindings');
-    expect(result.details).toContain('VerifyException');
-    expect(result.details).not.toContain('Local verification banner');
-  });
-
   it.each([
+    [
+      '.NET Microsoft.Testing.Platform',
+      [
+        'failed AgentReadyAssessment.Cli.Tests.HtmlReportRendererTests.ShouldRenderPerfectReport_WhenNoFindings (6ms)',
+        '  from /repo/tests/Cli.Tests/bin/Debug/net10.0/Cli.Tests.dll (net10.0|arm64)',
+        '  Xunit.MicrosoftTestingPlatform.XunitException: VerifyException : Directory: /repo/tests/Snapshots',
+        ...Array.from({ length: 60 }, (_, i) => `  <div>received html line ${i}</div>`),
+        'Test run summary: Failed!',
+        '  total: 1413',
+        '  failed: 3',
+      ].join('\n'),
+      ['HtmlReportRendererTests.ShouldRenderPerfectReport_WhenNoFindings', 'VerifyException'],
+    ],
     [
       '.NET VSTest',
       '  Failed Namespace.Class.ShouldWork [46 ms]\n  Error Message:\n   Assert.Equal() Failure',
-      'ShouldWork',
+      ['ShouldWork'],
     ],
-    ['go test', '--- FAIL: TestParse (0.00s)\n    parse_test.go:12: got 1, want 2', 'TestParse'],
-    ['pytest', 'FAILED tests/test_parse.py::test_parse - AssertionError: 1 != 2', 'test_parse.py::test_parse'],
-  ])('extracts %s failed-test evidence from verify.sh output', async (_runner, failure, identifier) => {
-    const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\nexit 1' });
+    ['go test', '--- FAIL: TestParse (0.00s)\n    parse_test.go:12: got 1, want 2', ['TestParse']],
+    ['pytest', 'FAILED tests/test_parse.py::test_parse - AssertionError: 1 != 2', ['test_parse.py::test_parse']],
+  ])('extracts %s failed-test evidence from verify.sh output', async (_runner, failure, identifiers) => {
     const stdout = ['banner line', failure, ...Array.from({ length: 80 }, (_, i) => `trailing noise ${i}`)].join('\n');
-    const { run } = stubRunner({ stdout });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
-    expect(result.details).toContain(identifier);
+    const result = await verifyFailure(stdout);
+    expect(result.result).toBe('FAIL');
+    for (const id of identifiers) expect(result.details).toContain(id);
     expect(result.details).not.toContain('banner line');
   });
 
   it("finds failed-test evidence on stderr and ignores npm's echo of the script command", async () => {
-    const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\nexit 1' });
-    const stdout = '\n> fixture@1.0.0 test\n> node -e "console.error(\'FAIL  echoed.test.ts > not output\')"\n';
-    const stderr = `FAIL  real.test.ts > suite > breaks\nAssertionError: nope\n${'diagnostic '.repeat(200)}`;
-    const { run } = stubRunner({ stdout, stderr });
-
-    const result = await testsChecker({ ...makeContext(worktree), runCommand: run });
-
+    const result = await verifyFailure(
+      '\n> fixture@1.0.0 test\n> node -e "console.error(\'FAIL  echoed.test.ts > not output\')"\n',
+      `FAIL  real.test.ts > suite > breaks\nAssertionError: nope\n${'diagnostic '.repeat(200)}`,
+    );
     expect(result.details).toContain('FAIL  real.test.ts > suite > breaks');
     expect(result.details).toContain('AssertionError: nope');
     expect(result.details).not.toContain('echoed.test.ts');
@@ -535,86 +393,29 @@ exit 1
 
     const logPath = join(outputLogDir, 'tests-verify.sh.log');
     expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(new RegExp(`\\nfull output: ${logPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+    expect(result.details.endsWith(`\nfull output: ${logPath}`)).toBe(true);
     const log = await readFile(logPath, 'utf8');
-    expect(log).toContain('$ bash scripts/verify.sh --no-e2e');
-    expect(log).toContain('exit code: 2');
-    expect(log).toContain('first stdout line');
-    expect(log).toContain('last stdout line');
-    expect(log).toContain('a stderr line');
+    for (const part of [
+      '$ bash scripts/verify.sh --no-e2e',
+      'exit code: 2',
+      'first stdout line',
+      'last stdout line',
+      'a stderr line',
+    ]) {
+      expect(log).toContain(part);
+    }
   });
 
   it('keeps the FAIL verdict and omits the link when the output log cannot be written', async () => {
     const worktree = await makeWorktree({ 'scripts/verify.sh': '#!/bin/bash\nexit 1', blocker: 'a file, not a dir' });
     const { run } = stubRunner({ stdout: 'boom' });
-
     const result = await testsChecker({
       ...makeContext(worktree),
       runCommand: run,
       outputLogDir: join(worktree, 'blocker', 'logs'),
     });
-
     expect(result.result).toBe('FAIL');
     expect(result.details).toBe('verify.sh failed: boom');
-  });
-
-  it('uses shared package.json from context instead of re-reading from disk', async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"test":"node -e \\"process.exit(1)\\""}}',
-    });
-
-    const result = await testsChecker({ ...makeContext(worktree), packageJson: { scripts: {} } });
-
-    expect(result.result).toBe('SKIP');
-    expect(result.details).toContain('no verification command was run');
-  });
-
-  it('fails closed when package.json cannot be read', async () => {
-    const worktree = await makeWorktree();
-    await mkdir(join(worktree, 'package.json'));
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('unexpected checker error');
-  });
-
-  it('passes when npm test exits successfully and no scripts/verify.sh is present', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"test":"node -e \\"process.exit(0)\\""}}',
-    });
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('npm test: OK');
-  });
-
-  it('fails when npm test exits unsuccessfully and no scripts/verify.sh is present', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"test":"node -e \\"process.exit(1)\\""}}',
-    });
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('npm test failed');
-  });
-
-  it('forwards ctx.env to npm test', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({ 'package.json': envAssertingPackageJson('test') });
-
-    const result = await testsChecker({ ...makeContext(worktree), env: LANE_ENV });
-
-    expect(result.result).toBe('PASS');
-  });
-
-  it('fails npm test when ctx.env is omitted (proves injection, not ambient env)', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({ 'package.json': envAssertingPackageJson('test') });
-
-    const result = await testsChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
   });
 
   it.each(['ordinary', 'detached', 'supervised'] as const)(
@@ -622,8 +423,7 @@ exit 1
     { timeout: 30000 },
     async (mode) => {
       const snapshot = JSON.stringify({ version: 2, merge: { auto: true } });
-      const previous = process.env.FACTORY_RUN_CONFIG_JSON;
-      process.env.FACTORY_RUN_CONFIG_JSON = snapshot;
+      vi.stubEnv('FACTORY_RUN_CONFIG_JSON', snapshot);
       let pgid: number | undefined;
       try {
         const configModule = new URL('../config/index.ts', import.meta.url).href;
@@ -652,20 +452,12 @@ assert.ok(process.env.PATH);
             PLAYWRIGHT_HEADLESS: '1',
             ...(mode === 'supervised' ? { FACTORY_DAEMON_GROUPS_FILE: join(worktree, 'groups') } : {}),
           },
-          ...(mode === 'ordinary'
-            ? {}
-            : {
-                onPgid: (value: number) => {
-                  pgid = value;
-                },
-              }),
+          ...(mode === 'ordinary' ? {} : { onPgid: (value: number) => void (pgid = value) }),
         });
         expect(result.result, result.details).toBe('PASS');
         expect(process.env.FACTORY_RUN_CONFIG_JSON).toBe(snapshot);
         expect(loadFactoryConfigForRepo(join(worktree, '.factory/config.json')).merge.auto).toBe(true);
       } finally {
-        if (previous === undefined) delete process.env.FACTORY_RUN_CONFIG_JSON;
-        else process.env.FACTORY_RUN_CONFIG_JSON = previous;
         if (pgid !== undefined) await killProcessGroup(pgid, { graceMs: 20 });
       }
     },
@@ -682,16 +474,6 @@ assert.ok(process.env.PATH);
     const result = await testsChecker({ ...makeContext(worktree), env: { ...LANE_ENV } });
     expect(result.result, result.details).toBe('PASS');
   });
-
-  it('forwards ctx.env through scripts/verify.sh', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'scripts/verify.sh': '#!/bin/bash\n[ "$PORT" = "3142" ] && exit 0 || exit 1\n',
-    });
-
-    const result = await testsChecker({ ...makeContext(worktree), env: LANE_ENV });
-
-    expect(result.result).toBe('PASS');
-  });
 });
 
 describe('resolveTestsCommand', () => {
@@ -704,43 +486,36 @@ describe('resolveTestsCommand', () => {
     pythonTestSurface: { present: sources !== null, sources: sources ?? [] },
     lintConfig: null,
   });
+  const npmTest = JSON.stringify({ scripts: { test: 'vitest' } });
 
-  it('prefers scripts/verify.sh', async () => {
-    const worktree = await makeWorktree({
-      'scripts/verify.sh': '#!/bin/sh\n',
-      'package.json': JSON.stringify({ scripts: { test: 'vitest' } }),
-    });
-    expect(await resolveTestsCommand(makeContext(worktree))).toEqual({
+  it('prefers scripts/verify.sh, then npm test', async () => {
+    const both = await makeWorktree({ 'scripts/verify.sh': '#!/bin/sh\n', 'package.json': npmTest });
+    expect(await resolveTestsCommand(makeContext(both))).toEqual({
       runner: 'verify',
       argv: ['bash', 'scripts/verify.sh', '--no-e2e'],
       label: 'verify.sh',
     });
-  });
-
-  it('uses npm test when package.json has a test script', async () => {
-    const worktree = await makeWorktree({ 'package.json': JSON.stringify({ scripts: { test: 'vitest' } }) });
-    expect(await resolveTestsCommand(makeContext(worktree))).toEqual({
+    const npm = await makeWorktree({ 'package.json': npmTest });
+    expect(await resolveTestsCommand(makeContext(npm))).toEqual({
       runner: 'npm',
       argv: ['npm', 'test'],
       label: 'npm test',
     });
   });
 
-  it('uses pytest with .factory/tests when present, else bare pytest', async () => {
-    const worktree = await makeWorktree();
-    const withDir = await resolveTestsCommand({ ...makeContext(worktree), probe: probeWith(['.factory/tests/']) });
-    expect(withDir).toEqual({
+  it('uses pytest with .factory/tests when present, else bare pytest, else none', async () => {
+    const ctx = makeContext(await makeWorktree());
+    expect(await resolveTestsCommand({ ...ctx, probe: probeWith(['.factory/tests/']) })).toEqual({
       runner: 'pytest',
       argv: ['python3', '-m', 'pytest', '.factory/tests'],
       label: 'pytest',
     });
-    const bare = await resolveTestsCommand({ ...makeContext(worktree), probe: probeWith(['pytest.ini']) });
-    expect(bare.argv).toEqual(['python3', '-m', 'pytest']);
-  });
-
-  it('returns none when there is no surface', async () => {
-    const worktree = await makeWorktree();
-    expect(await resolveTestsCommand({ ...makeContext(worktree), probe: probeWith(null) })).toEqual({
+    expect((await resolveTestsCommand({ ...ctx, probe: probeWith(['pytest.ini']) })).argv).toEqual([
+      'python3',
+      '-m',
+      'pytest',
+    ]);
+    expect(await resolveTestsCommand({ ...ctx, probe: probeWith(null) })).toEqual({
       runner: 'none',
       argv: [],
       label: '',
@@ -749,144 +524,74 @@ describe('resolveTestsCommand', () => {
 });
 
 describe('lintChecker', () => {
-  it('passes when npm run lint exits successfully', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"lint":"node -e \\"process.exit(0)\\""}}',
-    });
-
-    const result = await lintChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('lint: OK');
-  });
-
-  it('fails when npm run lint exits unsuccessfully', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0","scripts":{"lint":"node -e \\"process.exit(1)\\""}}',
-    });
-
-    const result = await lintChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('lint failed');
-  });
-
-  it('passes tsc --noEmit against a type-correct tsconfig project', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree({
-      'tsconfig.json': '{"compilerOptions":{"strict":true,"noEmit":true},"include":["index.ts"]}',
-      'index.ts': 'export const x: number = 1;\n',
-    });
-    await linkTypescript(worktree);
-
-    const result = await lintChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('tsc: OK');
-  });
-
-  it('fails tsc --noEmit against a project with a real type error', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree({
-      'tsconfig.json': '{"compilerOptions":{"strict":true,"noEmit":true},"include":["index.ts"]}',
-      'index.ts': 'export const x: number = "not a number";\n',
-    });
-    await linkTypescript(worktree);
-
-    const result = await lintChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('tsc failed');
-  });
-
-  it('reports skipped when no lint script and no tsconfig.json are present', async () => {
-    const worktree = await makeWorktree({
-      'package.json': '{"name":"fixture","version":"1.0.0"}',
-    });
-
-    const result = await lintChecker(makeContext(worktree));
-
-    expect(result.result).toBe('SKIP');
-    expect(result.details).toMatch(/^no linting configured \(no checks\.lint in .*\) — skipped$/);
-  });
-
-  it('forwards ctx.env to npm run lint', { timeout: 30000 }, async () => {
-    const worktree = await makeWorktree({ 'package.json': envAssertingPackageJson('lint') });
-
+  const tsconfig = '{"compilerOptions":{"strict":true,"noEmit":true},"include":["index.ts"]}';
+  it.each<[string, Record<string, string>, Verdict, string | RegExp]>([
+    ['npm run lint succeeds', { 'package.json': exitScript('lint', 0) }, 'PASS', 'lint: OK'],
+    ['npm run lint fails', { 'package.json': exitScript('lint', 1) }, 'FAIL', 'lint failed'],
+    ['tsc passes', { 'tsconfig.json': tsconfig, 'index.ts': 'export const x: number = 1;\n' }, 'PASS', 'tsc: OK'],
+    [
+      'tsc finds a type error',
+      { 'tsconfig.json': tsconfig, 'index.ts': 'export const x: number = "no";\n' },
+      'FAIL',
+      'tsc failed',
+    ],
+    [
+      'nothing is configured',
+      { 'package.json': EMPTY_PKG },
+      'SKIP',
+      /^no linting configured \(no checks\.lint in .*\) — skipped$/,
+    ],
+    ['ctx.env is forwarded to npm run lint', { 'package.json': envAssertingPackageJson('lint') }, 'PASS', ''],
+  ])('reports when %s', { timeout: 60000 }, async (_label, files, verdict, details) => {
+    const worktree = await makeWorktree(files);
+    if (files['tsconfig.json']) await linkTypescript(worktree);
     const result = await lintChecker({ ...makeContext(worktree), env: LANE_ENV });
-
-    expect(result.result).toBe('PASS');
+    expect(result.result).toBe(verdict);
+    expect(result.details).toMatch(details);
   });
 });
 
 describe('linksChecker', () => {
-  it('passes and skips when no HTML files exist', async () => {
-    const worktree = await makeWorktree();
-
-    const result = await linksChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('no HTML files');
+  it.each<[Record<string, string>, Verdict, string]>([
+    [{}, 'PASS', 'no HTML files'],
+    [{ 'index.html': '<html><body><a href="#">click</a></body></html>' }, 'FAIL', 'placeholder'],
+    [{ 'index.html': '<html><body><a href="https://example.com">ok</a></body></html>' }, 'PASS', ''],
+  ])('checks %o', async (files, verdict, details) => {
+    const result = await linksChecker(makeContext(await makeWorktree(files)));
+    expect(result.result).toBe(verdict);
+    expect(result.details).toContain(details);
+    if (verdict === 'FAIL') expect(result.broken).toBeGreaterThanOrEqual(1);
   });
 
-  it('fails when placeholder links exist', async () => {
+  async function expectNoPwned(worktree: string) {
+    expect(await fileExists(join(worktree, 'pwned'))).toBe(false);
+    expect(await fileExists(join(process.cwd(), 'pwned'))).toBe(false);
+  }
+
+  it.each([
+    ['single quotes', "a'b'c.html"],
+    ['double quotes', 'a"b"c.html'],
+    ['semicolons', 'a;touch pwned;b.html'],
+    ['dollar command substitution', 'a$(touch pwned).html'],
+    ['backtick command substitution', 'a`touch pwned`.html'],
+    ['combined metacharacters', "a'b $(touch pwned); `touch pwned`.html"],
+  ])('reads a filename with %s as data, counting its placeholder link, without executing it', async (_label, name) => {
     const worktree = await makeWorktree({
-      'index.html': '<html><body><a href="#">click</a></body></html>',
+      [name]: '<html><body><a href="#">click</a><a href="https://example.com">ok</a></body></html>',
     });
-
     const result = await linksChecker(makeContext(worktree));
-
     expect(result.result).toBe('FAIL');
     expect(result.broken).toBeGreaterThanOrEqual(1);
-    expect(result.details).toContain('placeholder');
+    await expectNoPwned(worktree);
   });
 
-  it('passes when HTML links are non-placeholder links', async () => {
+  it('handles metacharacters in directory names during traversal', async () => {
     const worktree = await makeWorktree({
-      'index.html': '<html><body><a href="https://example.com">ok</a></body></html>',
+      'evil $(touch pwned); dir/index.html': '<a href="https://example.com">ok</a>',
     });
-
     const result = await linksChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-  });
-
-  describe('treats crafted file paths as data, never shell', () => {
-    const adversarialNames = [
-      ['single quotes', "a'b'c.html"],
-      ['double quotes', 'a"b"c.html'],
-      ['semicolons', 'a;touch pwned;b.html'],
-      ['dollar command substitution', 'a$(touch pwned).html'],
-      ['backtick command substitution', 'a`touch pwned`.html'],
-      ['combined metacharacters', "a'b $(touch pwned); `touch pwned`.html"],
-    ] as const;
-
-    it.each(adversarialNames)(
-      'reads a filename with %s as data, counting its placeholder link, without executing it anywhere',
-      async (_label, name) => {
-        const worktree = await makeWorktree({
-          [name]: '<html><body><a href="#">click</a><a href="https://example.com">ok</a></body></html>',
-        });
-
-        const result = await linksChecker(makeContext(worktree));
-
-        expect(result.result).toBe('FAIL');
-        expect(result.broken).toBeGreaterThanOrEqual(1);
-        expect(await fileExists(join(worktree, 'pwned'))).toBe(false);
-        expect(await fileExists(join(process.cwd(), 'pwned'))).toBe(false);
-      },
-    );
-
-    it('handles metacharacters in directory names during traversal', async () => {
-      const worktree = await makeWorktree({
-        'evil $(touch pwned); dir/index.html': '<a href="https://example.com">ok</a>',
-      });
-
-      const result = await linksChecker(makeContext(worktree));
-
-      expect(result.result).toBe('PASS');
-      expect(result.linksChecked).toBe(1);
-      expect(await fileExists(join(worktree, 'pwned'))).toBe(false);
-      expect(await fileExists(join(process.cwd(), 'pwned'))).toBe(false);
-    });
+    expect(result).toMatchObject({ result: 'PASS', linksChecked: 1 });
+    await expectNoPwned(worktree);
   });
 
   it('silently skips a subdirectory that cannot be read during traversal', async () => {
@@ -896,12 +601,8 @@ describe('linksChecker', () => {
     });
     const lockedDir = join(worktree, 'locked');
     await chmod(lockedDir, 0o000);
-
     try {
-      const result = await linksChecker(makeContext(worktree));
-
-      expect(result.result).toBe('PASS');
-      expect(result.linksChecked).toBe(1);
+      expect(await linksChecker(makeContext(worktree))).toMatchObject({ result: 'PASS', linksChecked: 1 });
     } finally {
       await chmod(lockedDir, 0o755);
     }
@@ -914,15 +615,16 @@ describe('linksChecker', () => {
       'b.html':
         '<a href="https://example.com/shared">shared</a><a href="tel:+15551234567">tel</a><a href="javascript:void(0)">js</a><a href="data:text/plain,x">data</a>',
     });
-
-    const result = await linksChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.linksChecked).toBe(1);
+    expect(await linksChecker(makeContext(worktree))).toMatchObject({ result: 'PASS', linksChecked: 1 });
   });
 });
 
 describe('accessibilityChecker', () => {
+  const cleanPages = (prefix: string, count: number): Record<string, string> =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`${prefix}${String(i).padStart(2, '0')}.html`, '<main>clean</main>']),
+    );
+
   it('counts images without alt text and placeholder links from HTML files', async () => {
     const worktree = await makeWorktree({
       'a.html': '<img src="a.png">\n<a href="#">x</a>\n<a href="#">y</a>',
@@ -930,100 +632,61 @@ describe('accessibilityChecker', () => {
       'c.html': '<img src="d.png">\n<img src="e.png">',
       'd.html': '<img src="f.png" alt="ok">',
       'e.html': '<a href="/ok">ok</a>',
-      'f.html': '<main>clean</main>',
       'nested/g.html': '<img src="g.png">\n<a href="#">nested</a>',
-      'nested/h.html': '<img src="h.png" alt="ok">',
-      'nested/i.html': '<a href="/fine">fine</a>',
       'nested/j.html': '<section>also clean</section>',
     });
-
     const result = await accessibilityChecker(makeContext(worktree));
-
     expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('a.html: 1 images without alt');
-    expect(result.details).toContain('a.html: 2 placeholder links');
-    expect(result.details).toContain('b.html: 1 images without alt');
-    expect(result.details).toContain('b.html: 1 placeholder links');
-    expect(result.details).toContain('c.html: 2 images without alt');
-    expect(result.details).toContain('nested/g.html: 1 images without alt');
-    expect(result.details).toContain('nested/g.html: 1 placeholder links');
-    expect(result.details).toContain('browser-based axe-core recommended');
+    for (const part of [
+      'a.html: 1 images without alt',
+      'a.html: 2 placeholder links',
+      'b.html: 1 images without alt',
+      'b.html: 1 placeholder links',
+      'c.html: 2 images without alt',
+      'nested/g.html: 1 images without alt',
+      'nested/g.html: 1 placeholder links',
+      'browser-based axe-core recommended',
+    ]) {
+      expect(result.details).toContain(part);
+    }
   });
 
-  it('passes when basic accessibility checks find no issues', async () => {
+  it('passes clean pages and ignores generated-output dirs like coverage reports', async () => {
     const worktree = await makeWorktree({
       'index.html': '<img src="a.png" alt="ok">\n<a href="/ok">ok</a>',
       'nested/page.html': '<main><img src="b.png" alt="also ok"></main>',
+      'coverage/core/src/checkers/index.ts.html': '<img src="a.png">\n<a href="#">x</a>\n<a href="#">y</a>',
+      'dist/index.html': '<a href="#">z</a>',
     });
-
     const result = await accessibilityChecker(makeContext(worktree));
-
     expect(result.result).toBe('PASS');
     expect(result.details).toContain('basic checks passed');
     expect(result.details).not.toContain('not scanned');
   });
 
-  it('ignores generated-output dirs like coverage reports embedding source markup', async () => {
-    const worktree = await makeWorktree({
-      'index.html': '<img src="a.png" alt="ok">\n<a href="/ok">ok</a>',
-      'coverage/core/src/checkers/index.ts.html': '<img src="a.png">\n<a href="#">x</a>\n<a href="#">y</a>',
-      'dist/index.html': '<a href="#">z</a>',
-    });
-
-    const result = await accessibilityChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('basic checks passed');
-  });
-
-  it('reports truncation when more than 20 HTML files exist', async () => {
-    const files: Record<string, string> = {};
-    for (let i = 0; i < 25; i++) {
-      const name = `f${String(i).padStart(2, '0')}.html`;
-      files[name] = '<main>clean</main>';
-    }
-    const worktree = await makeWorktree(files);
-
-    const result = await accessibilityChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('first 20 of 25');
-    expect(result.details).toContain('5 not scanned');
-    expect(result.details).toContain('basic checks passed');
-  });
-
-  it('does not hide that unscanned files were skipped when the issue is beyond the cap', async () => {
-    const files: Record<string, string> = {
-      'z-broken.html': '<img src="x.png">',
-    };
-    for (let i = 0; i < 20; i++) {
-      const name = `a${String(i).padStart(2, '0')}.html`;
-      files[name] = '<main>clean</main>';
-    }
-    const worktree = await makeWorktree(files);
-
-    const result = await accessibilityChecker(makeContext(worktree));
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('first 20 of 21');
-    expect(result.details).toContain('1 not scanned');
-  });
-
-  it('deterministically scans the lexicographically-first files, reporting truncation on the FAIL path', async () => {
-    const files: Record<string, string> = {
-      'a-bad.html': '<img src="x.png">',
-    };
-    for (let i = 0; i < 20; i++) {
-      const name = `m${String(i).padStart(2, '0')}.html`;
-      files[name] = '<main>clean</main>';
-    }
-    const worktree = await makeWorktree(files);
-
-    const result = await accessibilityChecker(makeContext(worktree));
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toContain('a-bad.html: 1 images without alt');
-    expect(result.details).toContain('first 20 of 21');
+  it.each<[string, Record<string, string>, Verdict, string[]]>([
+    [
+      'more than 20 clean files',
+      cleanPages('f', 25),
+      'PASS',
+      ['first 20 of 25', '5 not scanned', 'basic checks passed'],
+    ],
+    [
+      'an issue beyond the cap',
+      { 'z-broken.html': '<img src="x.png">', ...cleanPages('a', 20) },
+      'PASS',
+      ['first 20 of 21', '1 not scanned'],
+    ],
+    [
+      'an issue in the lexicographically-first files',
+      { 'a-bad.html': '<img src="x.png">', ...cleanPages('m', 20) },
+      'FAIL',
+      ['a-bad.html: 1 images without alt', 'first 20 of 21'],
+    ],
+  ])('reports truncation for %s', async (_label, files, verdict, parts) => {
+    const result = await accessibilityChecker(makeContext(await makeWorktree(files)));
+    expect(result.result).toBe(verdict);
+    for (const part of parts) expect(result.details).toContain(part);
   });
 });
 
@@ -1036,211 +699,91 @@ describe('runCustomChecker', () => {
 
     const result = await runCustomChecker({ ...makeContext(worktree), sandbox }, 'custom_x', recordingRouter);
 
-    expect(result.result).toBe('PASS');
-    expect(result.details).toBe('all good');
+    expect(result).toMatchObject({ result: 'PASS', details: 'all good' });
     expect(stub.calls[0].prompt).toContain('custom_x');
     expect(stub.calls[0].prompt).toContain('test constitution');
     expect(sandboxes[0]).toBe(sandbox);
   });
 
-  it('parses a verdict embedded in prose', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('Here is my verdict:\n{"checker":"custom_x","result":"FAIL","details":"bad"}\nDone.');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('FAIL');
-  });
-
-  it('parses a valid verdict whose details contain braces', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter(
+  const NO_JSON = /^checker produced no valid JSON/;
+  it.each<[string, string, Verdict, string | RegExp]>([
+    [
+      'a verdict embedded in prose',
+      'Here is my verdict:\n{"checker":"custom_x","result":"FAIL","details":"bad"}\nDone.',
+      'FAIL',
+      'bad',
+    ],
+    [
+      'details containing braces',
       '{"checker":"custom_x","result":"PASS","details":"config must include {\\"strict\\": true} — found { strict: false }"}',
-    );
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toContain('{"strict": true}');
-  });
-
-  it('finds the verdict after prose containing code braces', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter(
+      'PASS',
+      '{"strict": true}',
+    ],
+    [
+      'a verdict after prose containing code braces',
       'I inspected function f() { return { a: 1 }; } and concluded:\n{"checker":"custom_x","result":"FAIL","details":"missing {config} block"}',
-    );
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toBe('missing {config} block');
+      'FAIL',
+      /^missing \{config\} block$/,
+    ],
+    [
+      'nested-JSON details',
+      '{"checker":"custom_x","result":"PASS","details":"saw {\\"a\\":{\\"b\\":1}}"}',
+      'PASS',
+      /^saw \{"a":\{"b":1\}\}$/,
+    ],
+    ['prose with no JSON verdict', 'I could not determine anything.', 'FAIL', NO_JSON],
+    ['truncated JSON', '{"checker":"custom_x","result":', 'FAIL', NO_JSON],
+    ['unparseable pseudo-JSON', '{"checker": custom_x, "result": PASS}', 'FAIL', NO_JSON],
+    ['a missing checker key', '{"result":"PASS","details":"ok"}', 'FAIL', NO_JSON],
+  ])('handles %s', async (_label, output, verdict, details) => {
+    const result = await runCustomChecker(makeContext(await makeWorktree()), 'custom_x', makeRouter(output).router);
+    expect(result.result).toBe(verdict);
+    expect(result.details).toMatch(details);
   });
 
-  it('preserves nested-JSON details', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"saw {\\"a\\":{\\"b\\":1}}"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('PASS');
-    expect(result.details).toBe('saw {"a":{"b":1}}');
-  });
-
-  it('fails when prose contains no JSON verdict', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('I could not determine anything.');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/^checker produced no valid JSON/);
-  });
-
-  it('fails when JSON is truncated', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/^checker produced no valid JSON/);
-  });
-
-  it('fails with the raw output when pseudo-JSON cannot be parsed', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker": custom_x, "result": PASS}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/^checker produced no valid JSON/);
+  it.each([
+    ['a lowercase result', '{"checker":"custom_x","result":"pass","details":"ok"}', '"result":"pass"'],
+    ['an invalid result', '{"checker":"custom_x","result":"PASSED","details":"ok"}', '"result":"PASSED"'],
+    [
+      'a mismatched checker name',
+      '{"checker":"custom_other","result":"PASS","details":"ok"}',
+      '"checker":"custom_other"',
+    ],
+    ['a non-string checker name', '{"checker":42,"result":"PASS","details":"ok"}', '"checker":42'],
+    ['a SKIP result', '{"checker":"custom_x","result":"SKIP","details":"ok"}', '"result":"SKIP"'],
+    ['non-string details', '{"checker":"custom_x","result":"PASS","details":42}', '"details":42'],
+  ])('fails closed on %s', async (_label, output, echoed) => {
+    const result = await runCustomChecker(makeContext(await makeWorktree()), 'custom_x', makeRouter(output).router);
+    expect(result).toMatchObject({ checker: 'custom_x', result: 'FAIL' });
+    expect(result.details).toMatch(/malformed verdict/);
+    expect(result.details).toContain(echoed);
   });
 
   it('fails when the router fails', async () => {
-    const worktree = await makeWorktree();
     const stub = new StubModelExecutor({ scripts: { check_custom: [{ fail: 'error' }] } });
     const router = new ModelRouter(models, routes, false, stub);
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
+    const result = await runCustomChecker(makeContext(await makeWorktree()), 'custom_x', router);
     expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/^checker agent failed: /);
-    expect(result.details).toContain('error');
+    expect(result.details).toMatch(/^checker agent failed: .*error/);
   });
 
-  it('fails closed on a lowercase result value', async () => {
+  it('forwards ctx.env and ctx.onPgid to the router', async () => {
     const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"pass","details":"ok"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.checker).toBe('custom_x');
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/malformed verdict/);
-    expect(result.details).toContain('"result":"pass"');
-  });
-
-  it('fails closed on an invalid result value', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASSED","details":"ok"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.checker).toBe('custom_x');
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/malformed verdict/);
-    expect(result.details).toContain('"result":"PASSED"');
-  });
-
-  it('fails closed on a mismatched checker name', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_other","result":"PASS","details":"ok"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.checker).toBe('custom_x');
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/malformed verdict/);
-    expect(result.details).toContain('"checker":"custom_other"');
-  });
-
-  it('fails closed on a non-string checker name', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":42,"result":"PASS","details":"ok"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.checker).toBe('custom_x');
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/malformed verdict/);
-    expect(result.details).toContain('"checker":42');
-  });
-
-  it('fails closed when a custom checker returns SKIP', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"SKIP","details":"ok"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.checker).toBe('custom_x');
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/malformed verdict/);
-    expect(result.details).toContain('"result":"SKIP"');
-  });
-
-  it('fails closed on non-string details', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":42}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.checker).toBe('custom_x');
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/malformed verdict/);
-    expect(result.details).toContain('"details":42');
-  });
-
-  it('falls through to the no-valid-JSON path when the checker key is missing', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"result":"PASS","details":"ok"}');
-
-    const result = await runCustomChecker(makeContext(worktree), 'custom_x', router);
-
-    expect(result.result).toBe('FAIL');
-    expect(result.details).toMatch(/^checker produced no valid JSON/);
-  });
-
-  it('forwards ctx.env to the router', async () => {
-    const worktree = await makeWorktree();
-    const captured: { options: any }[] = [];
+    const captured: { env?: unknown; onPgid?: unknown }[] = [];
     const fakeRouter = {
-      run: async (_task: string, _prompt: string, options: any) => {
-        captured.push({ options });
-        return { model: 'fake-model', output: '{"checker":"custom_x","result":"PASS","details":"ok"}', attempts: [] };
-      },
-    } as any;
-
-    await runCustomChecker({ ...makeContext(worktree), env: LANE_ENV }, 'custom_x', fakeRouter);
-    await runCustomChecker(makeContext(worktree), 'custom_x', fakeRouter);
-
-    expect(captured[0].options.env).toEqual(LANE_ENV);
-    expect(captured[1].options.env).toBeUndefined();
-  });
-
-  it('forwards ctx.onPgid to the router', async () => {
-    const worktree = await makeWorktree();
-    const captured: { options: any }[] = [];
-    const fakeRouter = {
-      run: async (_task: string, _prompt: string, options: any) => {
-        captured.push({ options });
-        return { model: 'fake-model', output: '{"checker":"custom_x","result":"PASS","details":"ok"}', attempts: [] };
+      run: async (_task: string, _prompt: string, options: { env?: unknown; onPgid?: unknown }) => {
+        captured.push(options);
+        return { model: 'fake-model', output: PASS_VERDICT, attempts: [] };
       },
     } as any;
     const onPgid = () => {};
 
-    await runCustomChecker({ ...makeContext(worktree), onPgid }, 'custom_x', fakeRouter);
+    await runCustomChecker({ ...makeContext(worktree), env: LANE_ENV, onPgid }, 'custom_x', fakeRouter);
+    await runCustomChecker(makeContext(worktree), 'custom_x', fakeRouter);
 
-    expect(captured[0].options.onPgid).toBe(onPgid);
+    expect(captured[0].env).toEqual(LANE_ENV);
+    expect(captured[0].onPgid).toBe(onPgid);
+    expect(captured[1].env).toBeUndefined();
   });
 });
 
@@ -1249,7 +792,26 @@ function malformedConstitution(checkers: unknown): Constitution {
   return Object.assign(base, { checkers });
 }
 
-describe('isConfigCheckerOutput (#2582)', () => {
+function inlineConstitution(checkers: string[], extra: Partial<Constitution> = {}): Constitution {
+  return {
+    product: 'myproduct',
+    version: 1,
+    checkers,
+    body: 'Body standard text',
+    path: '/c.md',
+    source: 'bundled',
+    ...extra,
+  };
+}
+
+async function loadedConstitution(worktree: string, checkers: string[]): Promise<Constitution | null> {
+  const dir = await makeWorktree({
+    'myproduct.md': `---\nproduct: myproduct\ncheckers:\n${checkers.map((c) => `  - ${c}\n`).join('')}---\nBody standard text\n`,
+  });
+  return new ConstitutionLoader(dir).resolve(worktree, 'myproduct');
+}
+
+describe('isConfigCheckerOutput (#2582) and isUnknownCheckerOutput (#2581)', () => {
   it('matches unknown-checker, schema-error and placeholder FAILs only', () => {
     expect(isConfigCheckerOutput(unknownCheckerOutput('x'))).toBe(true);
     expect(isConfigCheckerOutput(schemaErrorCheckerOutput('checkers', 'is a string, not a list'))).toBe(true);
@@ -1260,64 +822,55 @@ describe('isConfigCheckerOutput (#2582)', () => {
     );
     expect(isConfigCheckerOutput({ ...unfilledPlaceholderCheckerOutput('<a>'), result: 'SKIP' })).toBe(false);
   });
+
+  it('isUnknownCheckerOutput matches unknownCheckerOutput and nothing else', () => {
+    expect(isUnknownCheckerOutput(unknownCheckerOutput('x'))).toBe(true);
+    expect(isUnknownCheckerOutput({ checker: 'lint', result: 'FAIL', details: 'boom' })).toBe(false);
+  });
 });
 
-describe('runAllCheckers', () => {
-  it(
-    'runs worker_output plus declared custom checkers, drops undeclared built-ins and fails closed on unknown checker names',
-    { timeout: 60000 },
-    async () => {
-      const constitutionDir = await mkdtemp(join(tmpdir(), 'checker-test-constitution-'));
-      tempDirs.add(constitutionDir);
-      await writeFile(
-        join(constitutionDir, 'myproduct.md'),
-        '---\nproduct: myproduct\ncheckers:\n  - custom_style\n  - not_a_real_checker\n---\nBody standard text\n',
-      );
-      const worktree = await makeWorktree();
-      const stub = new StubModelExecutor({
-        scripts: { check_custom: [{ output: '{"checker":"custom_style","result":"PASS","details":"ok"}' }] },
-      });
-      const router = new ModelRouter(models, routes, false, stub);
-      const constitution = new ConstitutionLoader(constitutionDir).resolve(worktree, 'myproduct');
+const ALL_BUILT_INS = ['worker_output', 'compile', 'tests', 'lint', 'links', 'accessibility', 'design_smells'];
 
-      const summary = await runAllCheckers(makeContext(worktree), router, constitution);
-
-      expect(summary.total).toBe(3);
-      expect(summary.passes + summary.failures + summary.skips).toBe(summary.total);
-      expect(summary.results.map((result) => result.checker)).toContain('custom_style');
-      const unknown = summary.results.find((result) => result.checker === 'not_a_real_checker');
-      expect(unknown?.result).toBe('FAIL');
-      expect(unknown?.details).toContain('unknown checker');
-      expect(summary.failures).toBeGreaterThanOrEqual(1);
-    },
-  );
-
-  it(
-    'turns a non-array or non-string checkers value into a schema-error FAIL (#2582)',
-    { timeout: 60000 },
-    async () => {
-      const worktree = await makeWorktree();
-      const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-      const withCheckers = (checkers: unknown): Constitution => malformedConstitution(checkers);
-
-      for (const value of ['lint', 5]) {
-        const summary = await runAllCheckers(makeContext(worktree), router, withCheckers(value));
-        const bad = summary.results.filter(isConfigCheckerOutput);
-        expect(bad.map((r) => r.checker)).toEqual(['checkers']);
-        expect(bad[0]?.details).toContain('config schema error');
-        expect(summary.results.every((r) => r.checker.length > 1)).toBe(true);
-      }
-
-      const mixed = await runAllCheckers(makeContext(worktree), router, withCheckers(['worker_output', 7, { a: 1 }]));
-      expect(mixed.results.filter(isConfigCheckerOutput).map((r) => r.checker)).toEqual(['checkers[1]', 'checkers[2]']);
-    },
-  );
-
-  it('turns a placeholder checkers entry into an unfilled-placeholder FAIL (#2582)', { timeout: 60000 }, async () => {
+describe('runAllCheckers', { timeout: 60000 }, () => {
+  it('runs worker_output plus declared custom checkers, drops undeclared built-ins and fails closed on unknown checker names', async () => {
     const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-    const constitution = malformedConstitution(['<checker-name>']);
+    const { router } = makeRouter('{"checker":"custom_style","result":"PASS","details":"ok"}');
+    const constitution = await loadedConstitution(worktree, ['custom_style', 'not_a_real_checker']);
+
     const summary = await runAllCheckers(makeContext(worktree), router, constitution);
+
+    expect(summary.results.map((r) => r.checker)).toEqual(['worker_output', 'custom_style', 'not_a_real_checker']);
+    expect(summary.passes + summary.failures + summary.skips).toBe(3);
+    const unknown = summary.results.find((result) => result.checker === 'not_a_real_checker');
+    expect(unknown?.result).toBe('FAIL');
+    expect(unknown?.details).toContain('unknown checker');
+  });
+
+  it('turns a non-array or non-string checkers value into a schema-error FAIL (#2582)', async () => {
+    const worktree = await makeWorktree();
+    const { router } = makeRouter();
+    for (const value of ['lint', 5]) {
+      const summary = await runAllCheckers(makeContext(worktree), router, malformedConstitution(value));
+      const bad = summary.results.filter(isConfigCheckerOutput);
+      expect(bad.map((r) => r.checker)).toEqual(['checkers']);
+      expect(bad[0]?.details).toContain('config schema error');
+      expect(summary.results.every((r) => r.checker.length > 1)).toBe(true);
+    }
+    const mixed = await runAllCheckers(
+      makeContext(worktree),
+      router,
+      malformedConstitution(['worker_output', 7, { a: 1 }]),
+    );
+    expect(mixed.results.filter(isConfigCheckerOutput).map((r) => r.checker)).toEqual(['checkers[1]', 'checkers[2]']);
+  });
+
+  it('turns a placeholder checkers entry into an unfilled-placeholder FAIL (#2582)', async () => {
+    const worktree = await makeWorktree();
+    const summary = await runAllCheckers(
+      makeContext(worktree),
+      makeRouter().router,
+      malformedConstitution(['<checker-name>']),
+    );
     const fails = summary.results.filter((r) => r.checker === '<checker-name>');
     expect(fails).toHaveLength(1);
     expect(fails[0]?.result).toBe('FAIL');
@@ -1326,285 +879,138 @@ describe('runAllCheckers', () => {
     expect(isConfigCheckerOutput(fails[0]!)).toBe(true);
   });
 
-  it(
-    'fails closed on an unknown checker alone, blocking a clean pass, without routing it to the custom-checker agent',
-    { timeout: 60000 },
-    async () => {
-      const constitutionDir = await mkdtemp(join(tmpdir(), 'checker-test-constitution-'));
-      tempDirs.add(constitutionDir);
-      await writeFile(
-        join(constitutionDir, 'myproduct.md'),
-        '---\nproduct: myproduct\ncheckers:\n  - ghost_checker\n---\nBody standard text\n',
-      );
-      const worktree = await makeWorktree();
-      const { router, stub } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-      const constitution = new ConstitutionLoader(constitutionDir).resolve(worktree, 'myproduct');
-
-      const summary = await runAllCheckers(makeContext(worktree), router, constitution);
-
-      expect(summary.failures).toBeGreaterThanOrEqual(1);
-      expect(summary.results.some((r) => r.checker === 'ghost_checker' && r.result === 'FAIL')).toBe(true);
-      expect(stub.calls).toHaveLength(0);
-    },
-  );
-
-  it("runs exactly the default-code constitution's declared checkers (#2455)", { timeout: 60000 }, async () => {
+  it('fails closed on an unknown checker alone without routing it to the custom-checker agent, emitting timed events for every checker', async () => {
     const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-    const constitution = new ConstitutionLoader().load('default-code');
-
-    const summary = await runAllCheckers(makeContext(worktree), router, constitution);
-
-    const names = summary.results.map((r) => r.checker);
-    expect(names).toEqual(['worker_output', 'compile', 'tests', 'lint', 'design_smells']);
-    expect(summary.total).toBe(5);
-    expect(names).not.toContain('links');
-    expect(names).not.toContain('accessibility');
-  });
-
-  it('runs a declared links checker and drops undeclared built-ins (#2455)', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-    const constitution: Constitution = {
-      product: 'myproduct',
-      version: 1,
-      checkers: ['compile', 'links'],
-      body: 'Body standard text',
-      path: worktree,
-      source: 'bundled',
-    };
-
-    const summary = await runAllCheckers(makeContext(worktree), router, constitution);
-
-    expect(summary.results.map((r) => r.checker)).toEqual(['worker_output', 'compile', 'links']);
-  });
-
-  it('runs every built-in when the constitution declares no checkers', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-    const constitution: Constitution = {
-      product: 'myproduct',
-      version: 1,
-      checkers: [],
-      body: 'Body standard text',
-      path: worktree,
-      source: 'bundled',
-    };
-
-    const summary = await runAllCheckers(makeContext(worktree), router, constitution);
-
-    expect(summary.results.map((r) => r.checker)).toEqual([
-      'worker_output',
-      'compile',
-      'tests',
-      'lint',
-      'links',
-      'accessibility',
-      'design_smells',
-    ]);
-  });
-
-  it('runs only built-ins when no constitution is resolved', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree();
-    const stub = new StubModelExecutor({
-      scripts: { check_custom: [{ output: '{"checker":"custom_style","result":"PASS","details":"ok"}' }] },
-    });
-    const router = new ModelRouter(models, routes, false, stub);
-
-    const summary = await runAllCheckers(makeContext(worktree), router, null);
-
-    expect(summary.total).toBe(7);
-    expect(summary.results.map((r) => r.checker)).toEqual([
-      'worker_output',
-      'compile',
-      'tests',
-      'lint',
-      'links',
-      'accessibility',
-      'design_smells',
-    ]);
-    expect(stub.calls).toHaveLength(0);
-  });
-
-  it(
-    'fails the tests checker when constitution.requireTests is true and no test command exists',
-    { timeout: 60000 },
-    async () => {
-      const worktree = await makeWorktree();
-      const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-      const constitution: Constitution = {
-        product: 'myproduct',
-        version: 1,
-        checkers: [],
-        requireTests: true,
-        body: 'Body standard text',
-        path: worktree,
-        source: 'bundled',
-      };
-
-      const summary = await runAllCheckers(makeContext(worktree), router, constitution);
-
-      const tests = summary.results.find((r) => r.checker === 'tests');
-      expect(tests?.result).toBe('FAIL');
-      expect(summary.failures).toBeGreaterThanOrEqual(1);
-    },
-  );
-
-  it(
-    'skips the tests checker and counts it in summary.skips when requireTests is not set',
-    { timeout: 60000 },
-    async () => {
-      const worktree = await makeWorktree();
-      const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-
-      const summary = await runAllCheckers(makeContext(worktree), router, null);
-
-      const tests = summary.results.find((r) => r.checker === 'tests');
-      expect(tests?.result).toBe('SKIP');
-      expect(summary.skips).toBeGreaterThanOrEqual(1);
-      expect(summary.total).toBe(7);
-      expect(summary.failures + summary.passes + summary.skips).toBe(summary.total);
-    },
-  );
-
-  it('restricts the run to the `only` names and runs everything when it is undefined (#1925)', async () => {
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-
-    const subset = await runAllCheckers(makeContext(worktree), router, null, undefined, ['lint']);
-    expect(subset.results.map((r) => r.checker)).toEqual(['lint']);
-
-    const none = await runAllCheckers(makeContext(worktree), router, null, undefined, []);
-    expect(none.total).toBe(0);
-
-    const all = await runAllCheckers(makeContext(worktree), router, null, undefined, undefined);
-    expect(all.total).toBe(7);
-  });
-
-  it('does not throw and fails closed when package.json is unreadable', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree();
-    await mkdir(join(worktree, 'package.json'));
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-
-    const summary = await runAllCheckers(makeContext(worktree), router, null);
-
-    expect(summary.failures).toBeGreaterThanOrEqual(3);
-    for (const name of ['compile', 'tests', 'lint']) {
-      const output = summary.results.find((r) => r.checker === name);
-      expect(output?.result).toBe('FAIL');
-    }
-  });
-
-  it('emits one checker_started/checker_completed pair with a durationMs around every checker, PASS or FAIL, including the fail-closed unknown checker', async () => {
-    const constitutionDir = await mkdtemp(join(tmpdir(), 'checker-test-constitution-'));
-    tempDirs.add(constitutionDir);
-    await writeFile(
-      join(constitutionDir, 'myproduct.md'),
-      '---\nproduct: myproduct\ncheckers:\n  - not_a_real_checker\n---\nBody standard text\n',
-    );
-    const worktree = await makeWorktree();
-    const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-    const constitution = new ConstitutionLoader(constitutionDir).resolve(worktree, 'myproduct');
+    const { router, stub } = makeRouter();
+    const constitution = await loadedConstitution(worktree, ['not_a_real_checker']);
     const events: LoggedEvent[] = [];
-    const log = recordingLog(events);
 
-    const summary = await runAllCheckers({ ...makeContext(worktree), log }, router, constitution);
+    const summary = await runAllCheckers({ ...makeContext(worktree), log: recordingLog(events) }, router, constitution);
 
+    expect(summary.failures).toBeGreaterThanOrEqual(1);
+    expect(summary.results.some((r) => r.checker === 'not_a_real_checker' && r.result === 'FAIL')).toBe(true);
+    expect(stub.calls).toHaveLength(0);
     const started = events.filter((e) => e.type === 'checker_started');
     const completed = events.filter((e) => e.type === 'checker_completed');
     expect(started.length).toBe(summary.total);
     expect(completed.length).toBe(summary.total);
-    for (const event of completed) {
-      expect(event.data?.durationMs).toEqual(expect.any(Number));
-    }
+    for (const event of completed) expect(event.data?.durationMs).toEqual(expect.any(Number));
     expect(completed.some((e) => typeof e.msg === 'string' && e.msg.includes('not_a_real_checker'))).toBe(true);
   });
 
-  it(
-    'calls onActivity twice per checker, bracketing checker_started/checker_completed (#1326)',
-    { timeout: 60000 },
-    async () => {
-      const worktree = await makeWorktree();
-      const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-      let touches = 0;
-      const onActivity = async () => void touches++;
+  it.each<[string, Constitution, string[]]>([
+    [
+      "the default-code constitution's declared checkers (#2455)",
+      new ConstitutionLoader().load('default-code')!,
+      ['worker_output', 'compile', 'tests', 'lint', 'design_smells'],
+    ],
+    [
+      'a declared links checker, dropping undeclared built-ins (#2455)',
+      inlineConstitution(['compile', 'links']),
+      ['worker_output', 'compile', 'links'],
+    ],
+    ['every built-in when the constitution declares none', inlineConstitution([]), ALL_BUILT_INS],
+  ])('runs %s', async (_label, constitution, names) => {
+    const worktree = await makeWorktree();
+    const summary = await runAllCheckers(makeContext(worktree), makeRouter().router, constitution);
+    expect(summary.results.map((r) => r.checker)).toEqual(names);
+  });
 
-      const summary = await runAllCheckers({ ...makeContext(worktree), onActivity }, router, null);
+  it('runs only built-ins when no constitution is resolved, skipping tests, and listBuiltInCheckers names them', async () => {
+    const worktree = await makeWorktree();
+    const { router, stub } = makeRouter();
 
-      expect(summary.total).toBeGreaterThan(0);
-      expect(touches).toBe(summary.total * 2);
-    },
-  );
+    const summary = await runAllCheckers(makeContext(worktree), router, null);
 
-  it(
-    'logs activity_touch_failed and swallows a rejecting onActivity without failing checkers',
-    { timeout: 60000 },
-    async () => {
-      const worktree = await makeWorktree();
-      const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
-      const events: LoggedEvent[] = [];
-      const log = recordingLog(events);
-      const onActivity = async () => Promise.reject(new Error('disk full'));
+    expect(summary.results.map((r) => r.checker)).toEqual(ALL_BUILT_INS);
+    expect(stub.calls).toHaveLength(0);
+    expect(summary.results.find((r) => r.checker === 'tests')?.result).toBe('SKIP');
+    expect(summary.skips).toBeGreaterThanOrEqual(1);
+    expect(summary.failures + summary.passes + summary.skips).toBe(summary.total);
+    expect(listBuiltInCheckers().map((c) => c.name)).toEqual([...ALL_BUILT_INS, 'app_smoke']);
+  });
 
-      const summary = await runAllCheckers({ ...makeContext(worktree), log, onActivity }, router, null);
+  it('fails the tests checker when constitution.requireTests is true and no test command exists', async () => {
+    const worktree = await makeWorktree();
+    const constitution = inlineConstitution([], { requireTests: true });
+    const summary = await runAllCheckers(makeContext(worktree), makeRouter().router, constitution);
+    expect(summary.results.find((r) => r.checker === 'tests')?.result).toBe('FAIL');
+  });
 
-      const failures = events.filter((e) => e.type === 'activity_touch_failed');
-      expect(summary.total).toBeGreaterThan(0);
-      expect(failures.length).toBe(summary.total * 2);
-      expect(failures[0].msg).toContain('disk full');
-    },
-  );
+  it('restricts the run to the `only` names (#1925)', async () => {
+    const ctx = makeContext(await makeWorktree());
+    const { router } = makeRouter();
+    expect((await runAllCheckers(ctx, router, null, undefined, ['lint'])).results.map((r) => r.checker)).toEqual([
+      'lint',
+    ]);
+    expect((await runAllCheckers(ctx, router, null, undefined, [])).total).toBe(0);
+  });
 
-  it(
-    'probes the worktree exactly once per round and checkers read probe.htmlFiles instead of walking the disk',
-    { timeout: 60000 },
-    async () => {
-      const worktree = await makeWorktree({
-        'a.html': '<a href="https://example.com">ok</a>',
-        'b.html': '<a href="https://example.com/b">ok</a>',
-        'c.html': '<a href="https://example.com/c">ok</a>',
-      });
-      const probe: WorktreeProbe = {
-        packageJson: { status: 'loaded', value: { scripts: {} } },
-        htmlFiles: ['a.html'],
-        playwrightConfigFiles: [],
-        playwrightConfigContents: {},
-        scripts: {},
-        pythonTestSurface: { present: false, sources: [] },
-        lintConfig: null,
-      };
-      let probes = 0;
-      const probeWorktree = async () => {
+  it('does not throw and fails closed when package.json is unreadable', async () => {
+    const worktree = await makeWorktree();
+    await mkdir(join(worktree, 'package.json'));
+    const summary = await runAllCheckers(makeContext(worktree), makeRouter().router, null);
+    for (const name of ['compile', 'tests', 'lint']) {
+      expect(summary.results.find((r) => r.checker === name)?.result).toBe('FAIL');
+    }
+  });
+
+  it('calls onActivity twice per checker (#1326)', async () => {
+    let touches = 0;
+    const ctx = { ...makeContext(await makeWorktree()), onActivity: async () => void touches++ };
+    const summary = await runAllCheckers(ctx, makeRouter().router, null);
+    expect(summary.total).toBeGreaterThan(0);
+    expect(touches).toBe(summary.total * 2);
+  });
+
+  it('logs activity_touch_failed and swallows a rejecting onActivity without failing checkers', async () => {
+    const events: LoggedEvent[] = [];
+    const ctx = {
+      ...makeContext(await makeWorktree()),
+      log: recordingLog(events),
+      onActivity: async () => Promise.reject(new Error('disk full')),
+    };
+    const summary = await runAllCheckers(ctx, makeRouter().router, null);
+    const failures = events.filter((e) => e.type === 'activity_touch_failed');
+    expect(failures.length).toBe(summary.total * 2);
+    expect(failures[0].msg).toContain('disk full');
+  });
+
+  it('probes the worktree exactly once per round and checkers read probe.htmlFiles instead of walking the disk', async () => {
+    const worktree = await makeWorktree({
+      'a.html': '<a href="https://example.com">ok</a>',
+      'b.html': '<a href="https://example.com/b">ok</a>',
+      'c.html': '<a href="https://example.com/c">ok</a>',
+    });
+    const probe: WorktreeProbe = {
+      packageJson: { status: 'loaded', value: { scripts: {} } },
+      htmlFiles: ['a.html'],
+      playwrightConfigFiles: [],
+      playwrightConfigContents: {},
+      scripts: {},
+      pythonTestSurface: { present: false, sources: [] },
+      lintConfig: null,
+    };
+    let probes = 0;
+    const ctx = {
+      ...makeContext(worktree),
+      probeWorktree: async () => {
         probes++;
         return probe;
-      };
-      const { router } = makeRouter('{"checker":"custom_x","result":"PASS","details":"ok"}');
+      },
+    };
 
-      const summary = await runAllCheckers({ ...makeContext(worktree), probeWorktree }, router, null);
+    const summary = await runAllCheckers(ctx, makeRouter().router, null);
 
-      expect(probes).toBe(1);
-      const links = summary.results.find((r) => r.checker === 'links');
-      const accessibility = summary.results.find((r) => r.checker === 'accessibility');
-      expect(links?.result).toBe('PASS');
-      expect(links?.linksChecked).toBe(1);
-      expect(accessibility?.result).toBe('PASS');
-    },
-  );
+    expect(probes).toBe(1);
+    expect(summary.results.find((r) => r.checker === 'links')).toMatchObject({ result: 'PASS', linksChecked: 1 });
+    expect(summary.results.find((r) => r.checker === 'accessibility')?.result).toBe('PASS');
+  });
 });
 
 describe('listBuiltInCheckers', () => {
-  it('names exactly the checkers runAllCheckers runs for a null constitution', { timeout: 60000 }, async () => {
-    const worktree = await makeWorktree();
-    const router = new ModelRouter(models, routes, false, new StubModelExecutor({ scripts: {} }));
-    const summary = await runAllCheckers(makeContext(worktree), router, null);
-    expect(listBuiltInCheckers().map((c) => c.name)).toEqual([...summary.results.map((r) => r.checker), 'app_smoke']);
-  });
-
   it('gives every checker a non-empty single-line description', () => {
-    for (const c of listBuiltInCheckers()) {
-      expect(c.description.length).toBeGreaterThan(0);
-      expect(c.description).not.toContain('\n');
-    }
+    for (const c of listBuiltInCheckers()) expect(c.description).toMatch(/^[^\n]+$/);
   });
 });
 
@@ -1627,11 +1033,8 @@ describe('regression_hunt output (#1839)', () => {
     expect(summary.results[1]?.findings).toEqual([finding]);
   });
 
-  it('renders no findings for an empty list', () => {
+  it('renders no findings for an empty list, and a reproduced finding truncating only evidence', () => {
     expect(renderCheckerFindings([])).toEqual(['- no findings']);
-  });
-
-  it('renders a reproduced finding in full, truncating only evidence and collapsing newlines', () => {
     const longAfter = 'a'.repeat(400);
     const [line] = renderCheckerFindings([
       { ...finding, input: 'line1\nline2', after: longAfter, evidence: 'e'.repeat(400) },
@@ -1645,15 +1048,8 @@ describe('regression_hunt output (#1839)', () => {
 });
 
 describe('requireRunnableChecker (#2493)', () => {
-  const constitution = (optional: string[] = []) => ({
-    product: 'default-code',
-    version: 1,
-    checkers: ['design_smells'],
-    optionalCheckers: optional,
-    body: '',
-    path: '/c.md',
-    source: 'bundled' as const,
-  });
+  const constitution = (optional: string[] = []) =>
+    inlineConstitution(['design_smells'], { optionalCheckers: optional });
   const unavailable = {
     checker: 'design_smells',
     result: 'SKIP' as const,
@@ -1661,7 +1057,7 @@ describe('requireRunnableChecker (#2493)', () => {
     details: "design critic unavailable: All models failed for task 'check_design'",
   };
 
-  it('fails a required check that no model could run, so no PR is marked ready without it, and warns about the environment', () => {
+  it('fails a required check that no model could run, and warns about the environment', () => {
     const logs: Array<[string, string]> = [];
     const out = requireRunnableChecker(unavailable, constitution(), (type, msg) => logs.push([type, msg]));
     expect(out.result).toBe('FAIL');
@@ -1671,20 +1067,12 @@ describe('requireRunnableChecker (#2493)', () => {
     ]);
   });
 
-  it('lets an optional check skip', () => {
+  it('lets optional checks, checks outside the constitution, ordinary skips and passes alone', () => {
     expect(requireRunnableChecker(unavailable, constitution(['design_smells'])).result).toBe('SKIP');
-  });
-  it('leaves checks outside the constitution, ordinary skips and passes alone', () => {
     expect(requireRunnableChecker(unavailable, null).result).toBe('SKIP');
     expect(requireRunnableChecker({ ...unavailable, unavailable: undefined }, constitution()).result).toBe('SKIP');
     expect(
       requireRunnableChecker({ checker: 'design_smells', result: 'PASS', details: '' }, constitution()).result,
     ).toBe('PASS');
-  });
-});
-describe('isUnknownCheckerOutput (#2581)', () => {
-  it('matches unknownCheckerOutput and nothing else', () => {
-    expect(isUnknownCheckerOutput(unknownCheckerOutput('x'))).toBe(true);
-    expect(isUnknownCheckerOutput({ checker: 'lint', result: 'FAIL', details: 'boom' })).toBe(false);
   });
 });

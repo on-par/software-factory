@@ -1,9 +1,8 @@
 import { workKeyFromIssue } from '../work/work-key.js';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { createTempDirs } from '@on-par/factory-core/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { DIFF_EXCLUDES } from '../checkers/design-smells.js';
@@ -19,13 +18,10 @@ import {
 
 const EXCLUDE = `-- . ${DIFF_EXCLUDES.map((p) => `'${p}'`).join(' ')}`;
 
-let tmpDir: string | undefined;
+const tempDirs = createTempDirs();
 
 afterEach(async () => {
-  if (tmpDir) {
-    await rm(tmpDir, { recursive: true, force: true });
-    tmpDir = undefined;
-  }
+  await tempDirs.cleanup();
 });
 
 const checkSummary: CheckSummary = {
@@ -98,8 +94,7 @@ const costs: CostEntry[] = [
 
 describe('resolveArtifactsDir', () => {
   it('creates a missing nested directory and returns the absolute path', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-artifacts-'));
-    const nested = join(tmpDir, 'nested', 'dir');
+    const nested = join(await tempDirs.make('factory-artifacts-'), 'nested', 'dir');
 
     const resolved = resolveArtifactsDir(nested);
 
@@ -113,8 +108,7 @@ describe('resolveArtifactsDir', () => {
   });
 
   it('throws InvalidArtifactsDirError when the path exists as a regular file', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-artifacts-'));
-    const filePath = join(tmpDir, 'not-a-dir');
+    const filePath = join(await tempDirs.make('factory-artifacts-'), 'not-a-dir');
     writeFileSync(filePath, 'hello');
 
     expect(() => resolveArtifactsDir(filePath)).toThrow(InvalidArtifactsDirError);
@@ -220,8 +214,13 @@ describe('buildBenchmarkManifest', () => {
 });
 
 describe('writeBenchmarkArtifacts', () => {
+  const SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const line = (o: Record<string, unknown>) => JSON.stringify(o);
+  const cost = (ts: string, issue: string, c: number) =>
+    line({ ts, issue, task: 'plan', model: 'x', inputTokens: 10, outputTokens: 5, cost: c });
+
   async function setup() {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-artifacts-'));
+    const tmpDir = await tempDirs.make('factory-artifacts-');
     const eventsFile = join(tmpDir, 'events.ndjson');
     const costsFile = join(tmpDir, 'costs.jsonl');
     const artifactsDir = join(tmpDir, 'artifacts');
@@ -231,294 +230,147 @@ describe('writeBenchmarkArtifacts', () => {
     writeFileSync(
       eventsFile,
       [
-        JSON.stringify({
+        line({
           ts: '2026-07-28T02:27:23.000Z',
           issue: '137',
           type: 'router',
           msg: 'Trying model for plan (attempt 1)',
         }),
-        JSON.stringify({
-          ts: '2026-07-28T02:28:11.000Z',
-          issue: '137',
-          type: 'ready',
-          msg: 'PR #200 ready for review',
-        }),
-        JSON.stringify({ ts: '2026-07-28T02:28:11.000Z', issue: '999', type: 'ready', msg: 'other issue event' }),
+        line({ ts: '2026-07-28T02:28:11.000Z', issue: '137', type: 'ready', msg: 'PR #200 ready for review' }),
+        line({ ts: '2026-07-28T02:28:11.000Z', issue: '999', type: 'ready', msg: 'other issue event' }),
       ].join('\n'),
     );
     writeFileSync(
       costsFile,
       [
-        JSON.stringify({
-          ts: '2026-07-28T02:00:00.000Z',
-          issue: '137',
-          task: 'plan',
-          model: 'x',
-          inputTokens: 1,
-          outputTokens: 1,
-          cost: 100,
-        }),
-        JSON.stringify({
-          ts: '2026-07-28T02:28:00.000Z',
-          issue: '137',
-          task: 'plan',
-          model: 'x',
-          inputTokens: 10,
-          outputTokens: 5,
-          cost: 0.01,
-        }),
-        JSON.stringify({
-          ts: '2026-07-28T02:28:30.000Z',
-          issue: '999',
-          task: 'plan',
-          model: 'x',
-          inputTokens: 10,
-          outputTokens: 5,
-          cost: 0.5,
-        }),
+        cost('2026-07-28T02:00:00.000Z', '137', 100),
+        cost('2026-07-28T02:28:00.000Z', '137', 0.01),
+        cost('2026-07-28T02:28:30.000Z', '999', 0.5),
       ].join('\n'),
     );
     return { eventsFile, costsFile, artifactsDir, workspace };
   }
 
-  it('writes manifest.json, request.json, events.ndjson, and diff.patch with fixed names', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
+  type Git = Partial<Record<'status' | 'stat' | 'patch' | 'names' | 'worktree', string>>;
+  const gitRun = (base: string, git: Git) => async (command: string) => {
+    const table: Record<string, string | undefined> = {
+      [`git status --short ${EXCLUDE}`]: git.status,
+      [`git diff --stat ${base} ${EXCLUDE}`]: git.stat,
+      [`git diff ${base} ${EXCLUDE}`]: git.patch,
+      [`git diff --name-status ${base} ${EXCLUDE}`]: git.names,
+      [`git diff ${EXCLUDE}`]: git.worktree,
+    };
+    if (!(command in table)) throw new Error(`unexpected command: ${command}`);
+    return { stdout: table[command] ?? '', stderr: '' };
+  };
 
+  async function write(
+    extra: Partial<Parameters<typeof writeBenchmarkArtifacts>[0]>,
+    run: (command: string) => Promise<{ stdout: string; stderr: string }>,
+  ) {
+    const paths = await setup();
     const result = await writeBenchmarkArtifacts(
       {
         issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
+        ...paths,
         startedAt: '2026-07-28T02:27:00.000Z',
         outcome: 'ready',
-        workspace,
-        request: workRequest,
+        ...extra,
       },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async (command) => {
-          if (command === `git status --short ${EXCLUDE}`) return { stdout: 'M widget.ts\n', stderr: '' };
-          if (command === `git diff --stat origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'widget.ts | 2 ++\n', stderr: '' };
-          if (command === `git diff origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'diff --git a/widget.ts b/widget.ts\n', stderr: '' };
-          if (command === `git diff --name-status origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'M\twidget.ts\n', stderr: '' };
-          if (command === `git diff ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          throw new Error(`unexpected command: ${command}`);
-        },
-      },
+      { now: () => new Date('2026-07-28T02:30:00.000Z'), run },
+    );
+    const read = (name: string) => readFileSync(join(paths.artifactsDir, name), 'utf-8');
+    return { result, read, artifactsDir: paths.artifactsDir };
+  }
+
+  it('writes manifest.json, request.json, events.ndjson, and diff.patch with fixed names', async () => {
+    const { result, read, artifactsDir } = await write(
+      { request: workRequest },
+      gitRun('origin/main...HEAD', {
+        status: 'M widget.ts\n',
+        stat: 'widget.ts | 2 ++\n',
+        patch: 'diff --git a/widget.ts b/widget.ts\n',
+        names: 'M\twidget.ts\n',
+      }),
     );
 
-    expect(existsSync(join(artifactsDir, 'manifest.json'))).toBe(true);
-    expect(existsSync(join(artifactsDir, 'request.json'))).toBe(true);
-    expect(existsSync(join(artifactsDir, 'events.ndjson'))).toBe(true);
-    expect(existsSync(join(artifactsDir, 'diff.patch'))).toBe(true);
-
+    for (const name of ['manifest.json', 'request.json', 'events.ndjson', 'diff.patch']) {
+      expect(existsSync(join(artifactsDir, name))).toBe(true);
+    }
     const manifestOnDisk = JSON.parse(readFileSync(result.manifestPath, 'utf-8'));
     expect(manifestOnDisk).toEqual(result.manifest);
     expect(manifestOnDisk.manifestVersion).toBe(1);
     expect(manifestOnDisk.cost.totalUsd).toBeCloseTo(0.01);
 
-    const eventsOnDisk = readFileSync(join(artifactsDir, 'events.ndjson'), 'utf-8')
+    const eventsOnDisk = read('events.ndjson')
       .trim()
       .split('\n')
-      .map((line) => JSON.parse(line));
+      .map((l) => JSON.parse(l));
     expect(eventsOnDisk).toHaveLength(2);
     expect(eventsOnDisk.every((e: any) => e.issue === '137')).toBe(true);
-
-    const requestOnDisk = JSON.parse(readFileSync(join(artifactsDir, 'request.json'), 'utf-8'));
-    expect(requestOnDisk).toEqual(workRequest);
-
-    const diffOnDisk = readFileSync(join(artifactsDir, 'diff.patch'), 'utf-8');
-    expect(diffOnDisk).toContain('diff --git a/widget.ts b/widget.ts');
+    expect(JSON.parse(read('request.json'))).toEqual(workRequest);
+    expect(read('diff.patch')).toContain('diff --git a/widget.ts b/widget.ts');
   });
 
   it('writes an empty request.json object when no request is provided', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
-
-    await writeBenchmarkArtifacts(
-      {
-        issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
-        startedAt: '2026-07-28T02:27:00.000Z',
-        outcome: 'failed',
-        workspace,
-        failure: { phase: 'check', reason: 'fail', message: 'boom' },
-      },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async () => ({ stdout: '', stderr: '' }),
-      },
+    const { read } = await write(
+      { outcome: 'failed', failure: { phase: 'check', reason: 'fail', message: 'boom' } },
+      async () => ({ stdout: '', stderr: '' }),
     );
-
-    expect(JSON.parse(readFileSync(join(artifactsDir, 'request.json'), 'utf-8'))).toEqual({});
+    expect(JSON.parse(read('request.json'))).toEqual({});
   });
 
   it('uses the captured diffBase SHA when origin/main cannot be resolved', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
-    const sha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const fallback = gitRun(`${SHA}..HEAD`, {
+      stat: 'app.py | 1 +\n',
+      patch: 'diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\ndiff --git a/README.md b/README.md\n',
+      names: 'M\tapp.py\n',
+    });
+    const { result, read } = await write({ diffBase: SHA }, async (command) => {
+      if (command.includes('origin/main')) throw new Error('unknown revision origin/main');
+      return fallback(command);
+    });
 
-    const result = await writeBenchmarkArtifacts(
-      {
-        issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
-        startedAt: '2026-07-28T02:27:00.000Z',
-        outcome: 'ready',
-        workspace,
-        diffBase: sha,
-      },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async (command) => {
-          if (command.includes('origin/main')) throw new Error('unknown revision origin/main');
-          if (command === `git status --short ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff --stat ${sha}..HEAD ${EXCLUDE}`) return { stdout: 'app.py | 1 +\n', stderr: '' };
-          if (command === `git diff ${sha}..HEAD ${EXCLUDE}`)
-            return {
-              stdout: 'diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\ndiff --git a/README.md b/README.md\n',
-              stderr: '',
-            };
-          if (command === `git diff --name-status ${sha}..HEAD ${EXCLUDE}`)
-            return { stdout: 'M\tapp.py\n', stderr: '' };
-          if (command === `git diff ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          throw new Error(`unexpected command: ${command}`);
-        },
-      },
-    );
-
-    expect(result.manifest.git.diffBase).toBe(sha);
+    expect(result.manifest.git.diffBase).toBe(SHA);
     expect(result.manifest.git.diffStat).toBe('app.py | 1 +');
-    const diffOnDisk = readFileSync(join(artifactsDir, 'diff.patch'), 'utf-8');
-    expect(diffOnDisk).toContain('app.py');
-    expect(diffOnDisk).toContain('README.md');
+    expect(read('diff.patch')).toContain('app.py');
+    expect(read('diff.patch')).toContain('README.md');
   });
 
   it('keeps origin/main as the diffBase precedent over a captured SHA', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
-    const sha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
-
-    const result = await writeBenchmarkArtifacts(
-      {
-        issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
-        startedAt: '2026-07-28T02:27:00.000Z',
-        outcome: 'ready',
-        workspace,
-        diffBase: sha,
-      },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async (command) => {
-          if (command === `git status --short ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff --stat origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'widget.ts | 2 ++\n', stderr: '' };
-          if (command === `git diff origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'diff --git a/widget.ts b/widget.ts\n', stderr: '' };
-          if (command === `git diff --name-status origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'M\twidget.ts\n', stderr: '' };
-          if (command === `git diff ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          throw new Error(`unexpected command: ${command}`);
-        },
-      },
+    const { result } = await write(
+      { diffBase: SHA },
+      gitRun('origin/main...HEAD', { stat: 'widget.ts | 2 ++\n', names: 'M\twidget.ts\n' }),
     );
-
     expect(result.manifest.git.diffBase).toBe('origin/main...HEAD');
   });
 
   it('falls back to diffBase none and empty git fields when all git commands throw', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
-
-    const result = await writeBenchmarkArtifacts(
-      {
-        issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
-        startedAt: '2026-07-28T02:27:00.000Z',
-        outcome: 'ready',
-        workspace,
-        diffBase: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
-      },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async () => {
-          throw new Error('git not available');
-        },
-      },
-    );
-
+    const { result } = await write({ diffBase: SHA }, async () => {
+      throw new Error('git not available');
+    });
     expect(result.manifest.git).toEqual({ changedFiles: [], diffStat: '', diffBase: 'none' });
   });
 
   it('merges uncommitted working-tree hunks into diff.patch after the committed range', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
-
-    await writeBenchmarkArtifacts(
-      {
-        issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
-        startedAt: '2026-07-28T02:27:00.000Z',
-        outcome: 'ready',
-        workspace,
-      },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async (command) => {
-          if (command === `git status --short ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff --stat origin/main...HEAD ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff --name-status origin/main...HEAD ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'diff --git a/README.md b/README.md\n+committed hunk\n', stderr: '' };
-          if (command === `git diff ${EXCLUDE}`)
-            return { stdout: 'diff --git a/app.py b/app.py\n+uncommitted hunk\n', stderr: '' };
-          throw new Error(`unexpected command: ${command}`);
-        },
-      },
+    const { read } = await write(
+      {},
+      gitRun('origin/main...HEAD', {
+        patch: 'diff --git a/README.md b/README.md\n+committed hunk\n',
+        worktree: 'diff --git a/app.py b/app.py\n+uncommitted hunk\n',
+      }),
     );
-
-    const diffOnDisk = readFileSync(join(artifactsDir, 'diff.patch'), 'utf-8');
-    expect(diffOnDisk).toContain('+committed hunk');
+    const diffOnDisk = read('diff.patch');
     expect(diffOnDisk).toContain('+uncommitted hunk');
+    expect(diffOnDisk.indexOf('+committed hunk')).toBeGreaterThanOrEqual(0);
     expect(diffOnDisk.indexOf('+committed hunk')).toBeLessThan(diffOnDisk.indexOf('+uncommitted hunk'));
   });
 
   it('merges uncommitted changed-file paths into manifest.git.changedFiles without duplicating committed paths', async () => {
-    const { eventsFile, costsFile, artifactsDir, workspace } = await setup();
-
-    const result = await writeBenchmarkArtifacts(
-      {
-        issue: workKeyFromIssue(137),
-        artifactsDir,
-        eventsFile,
-        costsFile,
-        startedAt: '2026-07-28T02:27:00.000Z',
-        outcome: 'ready',
-        workspace,
-      },
-      {
-        now: () => new Date('2026-07-28T02:30:00.000Z'),
-        run: async (command) => {
-          if (command === `git status --short ${EXCLUDE}`) return { stdout: 'M app.py\n', stderr: '' };
-          if (command === `git diff --stat origin/main...HEAD ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff --name-status origin/main...HEAD ${EXCLUDE}`)
-            return { stdout: 'M\tREADME.md\nM\tapp.py\n', stderr: '' };
-          if (command === `git diff origin/main...HEAD ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          if (command === `git diff ${EXCLUDE}`) return { stdout: '', stderr: '' };
-          throw new Error(`unexpected command: ${command}`);
-        },
-      },
+    const { result } = await write(
+      {},
+      gitRun('origin/main...HEAD', { status: 'M app.py\n', names: 'M\tREADME.md\nM\tapp.py\n' }),
     );
-
     expect(result.manifest.git.changedFiles.slice().sort()).toEqual(['README.md', 'app.py']);
   });
 });

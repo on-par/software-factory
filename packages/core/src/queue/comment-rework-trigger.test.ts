@@ -1,5 +1,3 @@
-// packages/core/src/queue/comment-rework-trigger.test.ts — a trusted `/factory rework` PR comment queues one review rework per comment id (#3882).
-
 import { join } from 'node:path';
 
 import type { Octokit } from '@octokit/rest';
@@ -8,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTempDirs } from '../harness/temp-dir.js';
 import { createOctokitCollaboratorPermissionClient } from './approval.js';
 import { parseReworkCommand, pollCommentRework } from './comment-rework-trigger.js';
-import { fakeIssueComments } from './fake-issue-comments.js';
-import { IN_PROGRESS_LABEL, laneLabel, PARKED_LABEL, QUEUED_LABEL, type QueueGitHubClient } from './github-queue.js';
+import { createFakeStore } from '../test-support/fake-queue-store.js';
+import { IN_PROGRESS_LABEL, laneLabel, PARKED_LABEL, QUEUED_LABEL } from './github-queue.js';
 import type { IterateComment, IterateCommandGitHub, IteratePull } from './iterate-command.js';
 import { claimReviewRework, createFileReviewReworkStore } from './review-rework-trigger.js';
 
@@ -33,30 +31,10 @@ function setup(opts: {
   permissions?: Record<string, string>;
   failList?: number;
 }) {
-  const state = new Map<number, Set<string>>(Object.entries(opts.issues).map(([n, l]) => [Number(n), new Set(l)]));
+  const store = createFakeStore(Object.entries(opts.issues).map(([n, labels]) => ({ number: Number(n), labels })));
+  const { state } = store;
+  const queue = store.client;
   const posted: { pr: number; body: string }[] = [];
-  const queue: QueueGitHubClient = {
-    async listOpenIssuesWithLabels({ labels }) {
-      return [...state]
-        .filter(([, set]) => labels.every((l) => set.has(l)))
-        .map(([number, set]) => ({ number, labels: [...set] }));
-    },
-    async getIssueLabels({ issue_number }) {
-      return [...(state.get(issue_number) ?? new Set<string>())];
-    },
-    async addLabels({ issue_number, labels }) {
-      const set = state.get(issue_number) ?? new Set<string>();
-      for (const label of labels) set.add(label);
-      state.set(issue_number, set);
-    },
-    async removeLabel({ issue_number, name }) {
-      state.get(issue_number)?.delete(name);
-    },
-    ...fakeIssueComments(),
-    async ensureLabel() {
-      return false;
-    },
-  };
   const github: IterateCommandGitHub = {
     listOpenPulls: async () => opts.pulls,
     async listComments(n) {

@@ -1,38 +1,20 @@
 import { workKeyFromIssue } from '../work/work-key.js';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { CliModelExecutor, ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import type { SandboxPolicy } from '../sandbox/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { buildPhase } from './build.js';
 
 const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'my-model': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'my-agent',
-    },
-  },
-  tiers: { worker: ['my-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
+  ...stubModelsConfig({ 'my-model': stubModel({ tier: 'worker', harness: 'my-agent' }) }, { worker: ['my-model'] }),
   harnesses: {
     'my-agent': { command: 'my-agent {model}', prompt: 'stdin', output: 'stdout', agentic: true, usage: 'none' },
   },
@@ -47,16 +29,15 @@ const routes: RoutesConfig = {
   },
 };
 
-const tempDirs = new Set<string>();
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
-
-async function run(stub: StubModelExecutor, issue: number, logs: string[] = []) {
-  const worktree = await mkdtemp(join(tmpdir(), 'build-phase-test-'));
-  tempDirs.add(worktree);
+async function run(
+  router: ModelRouter,
+  issue: number,
+  opts: { worktree?: string; model?: string; sandbox?: SandboxPolicy; logs?: string[] } = {},
+) {
+  const worktree = opts.worktree ?? (await tempDirs.make('build-phase-test-'));
   return buildPhase({
     issue: workKeyFromIssue(issue),
     repo: 'on-par/software-factory',
@@ -64,13 +45,36 @@ async function run(stub: StubModelExecutor, issue: number, logs: string[] = []) 
     specPath: join(worktree, `issue-${issue}.md`),
     branch: `ship-it/${issue}-command`,
     route: 'command',
-    router: new ModelRouter(models, routes, false, stub),
+    router,
     constitution: null,
     log: (type) => {
-      logs.push(type);
+      opts.logs?.push(type);
     },
-    modelOverride: 'my-model',
+    modelOverride: opts.model ?? 'my-model',
+    sandbox: opts.sandbox,
   });
+}
+
+async function gitWorktree() {
+  const worktree = await tempDirs.make('build-phase-git-');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: worktree, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'commit.gpgsign', 'false');
+  await writeFile(join(worktree, 'README.md'), 'hi\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'init');
+  const calls: string[] = [];
+  const committingExec = (stdout: string) => async (cmd: string, opts: { cwd?: string }) => {
+    calls.push(cmd);
+    const cwd = opts.cwd ?? worktree;
+    await writeFile(join(cwd, 'feature.txt'), 'feature\n');
+    execFileSync('git', ['add', '.'], { cwd });
+    execFileSync('git', ['commit', '-q', '-m', 'feat: add feature'], { cwd });
+    return { stdout, stderr: '' };
+  };
+  return { worktree, git, calls, committingExec };
 }
 
 describe('buildPhase command route (#2872)', () => {
@@ -78,7 +82,7 @@ describe('buildPhase command route (#2872)', () => {
     const stub = new StubModelExecutor({ scripts: { build_command: [{ output: 'command output' }] } });
     const logs: string[] = [];
 
-    const result = await run(stub, 2872, logs);
+    const result = await run(new ModelRouter(models, routes, false, stub), 2872, { logs });
 
     expect(result.ok).toBe(true);
     expect(stub.calls).toHaveLength(1);
@@ -89,80 +93,36 @@ describe('buildPhase command route (#2872)', () => {
   });
 
   it('a Pi build pin runs PiHarness on the command route and leaves a local commit (#2909)', async () => {
-    const worktree = await mkdtemp(join(tmpdir(), 'build-phase-pi-'));
-    tempDirs.add(worktree);
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: worktree, encoding: 'utf8' }).trim();
-    git('init', '-q');
-    git('config', 'user.name', 'Test');
-    git('config', 'user.email', 'test@example.com');
-    git('config', 'commit.gpgsign', 'false');
-    await writeFile(join(worktree, 'README.md'), 'hi\n');
-    git('add', '.');
-    git('commit', '-q', '-m', 'init');
-    expect(git('rev-list', '--count', 'HEAD')).toBe('1');
-
-    const piStdout =
-      '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}\n{"type":"agent_settled","aborted":false}\n';
-    const stubExec = async (cmd: string, opts: { cwd?: string }) => {
-      expect(cmd.startsWith('pi -p --mode json')).toBe(true);
-      const cwd = opts.cwd ?? worktree;
-      await writeFile(join(cwd, 'feature.txt'), 'feature\n');
-      execFileSync('git', ['add', '.'], { cwd });
-      execFileSync('git', ['commit', '-q', '-m', 'feat: add feature'], { cwd });
-      return { stdout: piStdout, stderr: '' };
-    };
+    const { worktree, git, calls, committingExec } = await gitWorktree();
     const piModels: ModelsConfig = {
       ...models,
       models: {
-        'pi-model': {
-          provider: 'custom',
+        'pi-model': stubModel({
           tier: 'worker',
-          costPerMtokInput: 0,
-          costPerMtokOutput: 0,
-          contextWindow: 1000,
-          capabilities: [],
-          envKey: null,
           harness: 'pi',
           providerModel: 'openrouter/deepseek/deepseek-v4-flash',
-        },
+        }),
       },
       tiers: { worker: ['pi-model'] },
       harnesses: undefined,
     };
+    const exec = committingExec(
+      '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}\n{"type":"agent_settled","aborted":false}\n',
+    );
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(2909),
-      repo: 'on-par/software-factory',
+    const result = await run(new ModelRouter(piModels, routes, false, new CliModelExecutor(exec)), 2909, {
       worktree,
-      specPath: join(worktree, 'issue-2909.md'),
-      branch: 'ship-it/2909-pi',
-      route: 'command',
-      router: new ModelRouter(piModels, routes, false, new CliModelExecutor(stubExec)),
-      constitution: null,
-      log: () => {},
-      modelOverride: 'pi-model',
+      model: 'pi-model',
     });
 
-    expect(result.ok).toBe(true);
-    expect(result.route).toBe('command');
-    expect(result.model).toBe('pi-model');
+    expect(result).toMatchObject({ ok: true, route: 'command', model: 'pi-model' });
+    expect(calls[0]?.startsWith('pi -p --mode json')).toBe(true);
     expect(git('rev-list', '--count', 'HEAD')).toBe('2');
   });
 
   it('a declared agentic harness build pin runs the sandboxed declared command and leaves a local commit (#3064)', async () => {
-    const worktree = await mkdtemp(join(tmpdir(), 'build-phase-declared-'));
-    tempDirs.add(worktree);
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: worktree, encoding: 'utf8' }).trim();
-    git('init', '-q');
-    git('config', 'user.name', 'Test');
-    git('config', 'user.email', 'test@example.com');
-    git('config', 'commit.gpgsign', 'false');
-    await writeFile(join(worktree, 'README.md'), 'hi\n');
-    git('add', '.');
-    git('commit', '-q', '-m', 'init');
-    expect(git('rev-list', '--count', 'HEAD')).toBe('1');
-
-    const policy: SandboxPolicy = {
+    const { worktree, git, calls, committingExec } = await gitWorktree();
+    const sandbox: SandboxPolicy = {
       runtime: 'sandbox-exec',
       worktree,
       writablePaths: [worktree],
@@ -171,33 +131,17 @@ describe('buildPhase command route (#2872)', () => {
       cpuMs: 300_000,
       memMb: 4096,
     };
-    const calls: string[] = [];
-    const stubExec = async (cmd: string, opts: { cwd?: string }) => {
-      calls.push(cmd);
-      const cwd = opts.cwd ?? worktree;
-      await writeFile(join(cwd, 'feature.txt'), 'feature\n');
-      execFileSync('git', ['add', '.'], { cwd });
-      execFileSync('git', ['commit', '-q', '-m', 'feat: add feature'], { cwd });
-      return { stdout: 'done', stderr: '' };
-    };
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(3064),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath: join(worktree, 'issue-3064.md'),
-      branch: 'ship-it/3064-declared',
-      route: 'command',
-      router: new ModelRouter(models, routes, false, new CliModelExecutor(stubExec)),
-      constitution: null,
-      log: () => {},
-      modelOverride: 'my-model',
-      sandbox: policy,
-    });
+    const result = await run(
+      new ModelRouter(models, routes, false, new CliModelExecutor(committingExec('done'))),
+      3064,
+      {
+        worktree,
+        sandbox,
+      },
+    );
 
-    expect(result.ok).toBe(true);
-    expect(result.route).toBe('command');
-    expect(result.model).toBe('my-model');
+    expect(result).toMatchObject({ ok: true, route: 'command', model: 'my-model' });
     expect(calls).toHaveLength(1);
     expect(calls[0].startsWith('sandbox-exec -p ')).toBe(true);
     expect(calls[0]).toContain('my-agent');
@@ -212,7 +156,7 @@ describe('buildPhase command route (#2872)', () => {
   it('rethrows a usage_cap failure with no claude/codex cross-harness failover', async () => {
     const stub = new StubModelExecutor({ scripts: { build_command: [{ fail: 'usage_cap' }] } });
 
-    await expect(run(stub, 2873)).rejects.toThrow();
+    await expect(run(new ModelRouter(models, routes, false, stub), 2873)).rejects.toThrow();
     expect(stub.calls.every((c) => c.task === 'build_command')).toBe(true);
   });
 });

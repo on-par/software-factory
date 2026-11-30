@@ -56,8 +56,6 @@ export const h = {
   gcReport: { removed: [], kept: 0, dryRun: false } as any,
   shipReap: { outcome: 'removed', branch: 'factory/5-fix-the-bug', branchDeleted: true } as any,
   costSinkCallback: undefined as ((entry: any) => void) | undefined,
-  trailingSpend: 10,
-  subscriptionUsage: null as { fiveHourUtilization: number; fiveHourResetsAt: string | null } | null,
   routerResolve: (_route: string): string | undefined => 'claude-model',
   factoryConfig: {
     merge: { auto: false, comment: '' },
@@ -111,7 +109,6 @@ export function paths() {
     reports: join(state, 'reports'),
     runs: join(state, 'runs'),
     steering: join(state, 'steering'),
-    kpiHistory: join(state, 'kpi-history.jsonl'),
     classifierOutcomes: join(state, 'classifier-outcomes.jsonl'),
     breaker: join(state, 'breaker.json'),
     baseHold: join(state, 'base-hold.json'),
@@ -268,11 +265,6 @@ function makeCoreFakes() {
         getModelsInTier: () => ['claude-model'],
       };
     }) as any,
-    // Usage / reports.
-    estimateTrailingSpend: vi.fn(() => h.trailingSpend) as any,
-    formatUsageReport: vi.fn(() => 'USAGE REPORT'),
-    watchUsage: vi.fn(async () => {}) as any,
-    fetchSubscriptionUsage: vi.fn(async () => h.subscriptionUsage) as any,
     diagnoseModels: vi.fn(() => h.diagnoses) as any,
     probeDeclaredHarnesses: vi.fn(() => h.harnessProbes) as any,
     writeLocalRunReport: vi.fn(async () => ({ path: '/tmp/report.md' })) as any,
@@ -284,10 +276,6 @@ function makeCoreFakes() {
     | 'isCommandAvailable'
     | 'defaultFindPortListeners'
     | 'reapOrphanProcesses'
-    | 'estimateTrailingSpend'
-    | 'formatUsageReport'
-    | 'watchUsage'
-    | 'fetchSubscriptionUsage'
     | 'diagnoseModels'
     | 'probeDeclaredHarnesses'
     | 'writeLocalRunReport'
@@ -398,8 +386,6 @@ export function installShipHarness(): void {
     h.costs = [];
     h.gcReport = { removed: [], kept: 0, dryRun: false };
     h.shipReap = { outcome: 'removed', branch: 'factory/5-fix-the-bug', branchDeleted: true };
-    h.trailingSpend = 10;
-    h.subscriptionUsage = null;
     h.routerResolve = () => 'claude-model';
     h.factoryConfig = {
       merge: { auto: false, comment: '' },
@@ -429,12 +415,6 @@ export function installShipHarness(): void {
       'FACTORY_MERGE',
       'FACTORY_MERGE_ADMIN',
       'FACTORY_SKIP_CI',
-      'FACTORY_USAGE_CAP',
-      'FACTORY_STOP_AT',
-      'FACTORY_RESUME_AT',
-      'FACTORY_USAGE_POLL',
-      'FACTORY_USAGE_WATCH',
-      'FACTORY_USAGE_ESTIMATOR',
       'FACTORY_SANDBOX',
       'FACTORY_SANDBOX_RUNTIME',
       'FACTORY_SANDBOX_NETWORK',
@@ -467,7 +447,6 @@ export function installShipHarness(): void {
     delete process.env.FACTORY_SANDBOX;
     delete process.env.FACTORY_SANDBOX_RUNTIME;
     delete process.env.FACTORY_SANDBOX_NETWORK;
-    delete process.env.FACTORY_USAGE_WATCH;
     delete process.env.FACTORY_PLAN_MODEL;
     delete process.env.FACTORY_BUILD_MODEL;
     delete process.env.FACTORY_AUTO_FAILOVER;

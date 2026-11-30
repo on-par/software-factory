@@ -235,19 +235,6 @@ export function registerRunWorkCommands(program: Command, handlers: ProgramHandl
       'Never run the PR classifier gate, overriding the repo config (.factory/config.yaml) and FACTORY_PR_CLASSIFIER',
     )
     .option(
-      '--usage-watch',
-      'Enforce the usage gate for this run, overriding .factory/config.yaml and FACTORY_USAGE_WATCH',
-    )
-    .option(
-      '--no-usage-watch',
-      'Skip the usage gate for this run, overriding .factory/config.yaml and FACTORY_USAGE_WATCH',
-    )
-    .option(
-      '--usage-threshold <fraction>',
-      "Override .factory/config.yaml and FACTORY_STOP_AT for this run's usage threshold",
-    )
-    .option('--usage-poll <seconds>', "Override .factory/config.yaml and FACTORY_USAGE_POLL for this run's usage poll")
-    .option(
       '--notify <cmd>',
       'Shell command spawned once per park and once when the queue drains, with a JSON summary on stdin; overrides FACTORY_NOTIFY_CMD',
     )
@@ -297,24 +284,10 @@ export function registerRunWorkCommands(program: Command, handlers: ProgramHandl
 
   program
     .command('supervise')
-    .description('Unattended loop: wait for usage headroom, run the queue, repeat until it is empty')
-    .option('--now', 'Skip the initial headroom wait')
+    .description('Unattended loop: run the queue, repeat until it is empty')
     .option('--local-queue', 'Read .factory/queue instead of claiming issues from GitHub Issues')
     .option('--auto-merge', 'Merge eligible PRs autonomously, overriding .factory/config.yaml and FACTORY_MERGE')
     .option('--no-auto-merge', 'Never merge autonomously, overriding .factory/config.yaml and FACTORY_MERGE')
-    .option(
-      '--usage-watch',
-      'Enforce the usage gate for this run, overriding .factory/config.yaml and FACTORY_USAGE_WATCH',
-    )
-    .option(
-      '--no-usage-watch',
-      'Skip the usage gate for this run, overriding .factory/config.yaml and FACTORY_USAGE_WATCH',
-    )
-    .option(
-      '--usage-threshold <fraction>',
-      "Override .factory/config.yaml and FACTORY_RESUME_AT for this run's usage threshold",
-    )
-    .option('--usage-poll <seconds>', "Override .factory/config.yaml and FACTORY_USAGE_POLL for this run's usage poll")
     .option(
       '--notify <cmd>',
       'Shell command spawned once per park and once when the queue drains, with a JSON summary on stdin; overrides FACTORY_NOTIFY_CMD',

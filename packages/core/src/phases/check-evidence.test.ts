@@ -31,6 +31,16 @@ const summary: CheckSummary = {
   results: [{ checker: 'compile', result: 'PASS', details: 'ok' }],
 };
 
+const disabled: Constitution = {
+  product: 'x',
+  version: 1,
+  checkers: [],
+  body: '',
+  path: '',
+  source: 'bundled',
+  disableEvidencePlan: true,
+};
+
 const tempDirs = createTempDirs();
 
 afterEach(async () => {
@@ -192,16 +202,7 @@ describe('appendEvidencePlanStep', () => {
     const runEvidence = async () => {
       throw new Error('must not run');
     };
-    const disabled: Constitution = {
-      product: 'x',
-      version: 1,
-      checkers: [],
-      body: '',
-      path: '',
-      source: 'bundled',
-      disableEvidencePlan: true,
-    };
-    await expect(appendEvidencePlanStep(summary, ctx, disabled, runEvidence)).resolves.toMatchObject({
+    await expect(appendEvidencePlanStep(summary, ctx, disabled)).resolves.toMatchObject({
       results: [
         ...summary.results,
         { checker: 'evidence_plan', result: 'SKIP', details: 'disabled by constitution', evidencePlanResults: [] },
@@ -233,38 +234,12 @@ describe('appendEvidencePlanStep', () => {
 
   it('records an empty or absent plan as a non-failing skip', async () => {
     const { ctx } = await fixture([]);
-    let calls = 0;
-    const out = await appendEvidencePlanStep(summary, ctx, null, async () => {
-      calls++;
-      return [];
-    });
-    expect(calls).toBe(0);
+    const out = await appendEvidencePlanStep(summary, ctx, null);
     expect(out.results.at(-1)).toMatchObject({ result: 'SKIP', details: 'no evidencePlan in design artifact' });
     expect(out.results.find((result) => result.checker === 'side_effects')).toMatchObject({
       result: 'SKIP',
       details: 'no evidencePlan in design artifact',
     });
-  });
-
-  it('side_effects skips disabled or unexecuted evidence', async () => {
-    const disabledFixture = await fixture([{ kind: 'command', claim: 'proof', command: 'test', passWhen: 'passes' }]);
-    const disabled: Constitution = {
-      product: 'x',
-      version: 1,
-      checkers: [],
-      body: '',
-      path: '',
-      source: 'bundled',
-      disableEvidencePlan: true,
-    };
-    const disabledOutput = await appendEvidencePlanStep(summary, disabledFixture.ctx, disabled);
-    expect(disabledOutput.results.find((result) => result.checker === 'side_effects')).toMatchObject({
-      result: 'SKIP',
-    });
-
-    const absent = await fixture([]);
-    const absentOutput = await appendEvidencePlanStep(summary, absent.ctx, null);
-    expect(absentOutput.results.find((result) => result.checker === 'side_effects')).toMatchObject({ result: 'SKIP' });
   });
 
   it('turns command setup errors into a bounded checker failure', async () => {

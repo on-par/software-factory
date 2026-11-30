@@ -7,14 +7,6 @@ export type { RegressionIssue } from './regression-report.js';
 export { formatRegressionIssue, REGRESSION_ISSUE_MARKER, REGRESSION_ISSUE_TITLE } from './regression-report.js';
 export type { RunEvalOpts } from './runner.js';
 export { runEval } from './runner.js';
-export type {
-  LocalSmallRuntime,
-  LocalSmallScoreboardInput,
-  LocalSmallScoreboardReport,
-  LocalSmallScoreboardRow,
-  LocalSmallScoreboardRun,
-} from './scoreboard.js';
-export { buildLocalSmallScoreboard, renderLocalSmallScoreboardMarkdown } from './scoreboard.js';
 export type { HistoryRecord } from './trend.js';
 export { appendHistoryLine, parseHistory, renderTrend, summaryToHistoryRecord } from './trend.js';
 export type { CaseResult, DeterministicCheck, EvalSummary, ExpectedRoute, GoldenCase } from './types.js';

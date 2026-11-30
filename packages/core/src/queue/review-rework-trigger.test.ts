@@ -1,5 +1,3 @@
-// packages/core/src/queue/review-rework-trigger.test.ts — a trusted changes-requested review queues its issue once per review id (#3563).
-
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -10,7 +8,7 @@ import { createTempDirs } from '../harness/temp-dir.js';
 import { countReviewReworkRuns } from '../run/review-rework-cap.js';
 import { workKeyFromIssue } from '../work/work-key.js';
 import { createOctokitCollaboratorPermissionClient } from './approval.js';
-import { fakeIssueComments } from './fake-issue-comments.js';
+import { createFakeStore } from '../test-support/fake-queue-store.js';
 import { IN_PROGRESS_LABEL, laneLabel, PARKED_LABEL, QUEUED_LABEL, type QueueGitHubClient } from './github-queue.js';
 import {
   claimReviewRework,
@@ -39,32 +37,17 @@ function setup(opts: {
   permissions?: Record<string, string>;
   failAdd?: boolean;
 }) {
-  const state = new Map<number, Set<string>>(Object.entries(opts.issues).map(([n, l]) => [Number(n), new Set(l)]));
-  let addCalls = 0;
-  const queue: QueueGitHubClient = {
-    async listOpenIssuesWithLabels({ labels }) {
-      return [...state]
-        .filter(([, set]) => labels.every((l) => set.has(l)))
-        .map(([number, set]) => ({ number, labels: [...set] }));
-    },
-    async getIssueLabels({ issue_number }) {
-      return [...(state.get(issue_number) ?? new Set<string>())];
-    },
-    async addLabels({ issue_number, labels }) {
-      addCalls++;
-      if (opts.failAdd) throw new Error('add boom');
-      const set = state.get(issue_number) ?? new Set<string>();
-      for (const label of labels) set.add(label);
-      state.set(issue_number, set);
-    },
-    async removeLabel({ issue_number, name }) {
-      state.get(issue_number)?.delete(name);
-    },
-    ...fakeIssueComments(),
-    async ensureLabel() {
-      return false;
-    },
-  };
+  const store = createFakeStore(Object.entries(opts.issues).map(([n, labels]) => ({ number: Number(n), labels })));
+  const { state } = store;
+  const queue: QueueGitHubClient = opts.failAdd
+    ? {
+        ...store.client,
+        addLabels: async () => {
+          store.calls.push('addLabels');
+          throw new Error('add boom');
+        },
+      }
+    : store.client;
   const octokit: Octokit = {
     rest: {
       pulls: {
@@ -79,7 +62,7 @@ function setup(opts: {
     },
     paginate: async (fn: (p: unknown) => Promise<{ data: unknown[] }>, params: unknown) => (await fn(params)).data,
   } as never;
-  return { state, queue, octokit, addCalls: () => addCalls };
+  return { state, queue, octokit, addCalls: () => store.calls.filter((c) => c === 'addLabels').length };
 }
 
 const pull = (number: number, ref: string, repo: string | null = 'o/r'): FakePull => ({
@@ -166,7 +149,6 @@ describe('pollReviewRework', () => {
       if (l === QUEUED_LABEL || l.startsWith('factory:order:')) env.state.get(42)?.delete(l);
     expect(await run(env, ['alice'], store)).toEqual([]);
     expect(env.addCalls()).toBe(adds);
-    // a fresh store instance reads the persisted file
     expect(createFileReviewReworkStore(join(dir, 's.json')).has(3)).toBe(true);
   });
 
@@ -254,19 +236,17 @@ describe('pollReviewRework', () => {
 
 describe('latestDecisiveReviews', () => {
   const r = (id: number, state: string, login = 'A'): ReviewReworkReview => ({ id, state, login });
-  it('lets a later approval supersede a changes request', () => {
-    expect(latestDecisiveReviews([r(1, 'CHANGES_REQUESTED'), r(2, 'APPROVED', 'a')]).map((x) => x.id)).toEqual([2]);
-  });
-  it('keeps a changes request across a later comment', () => {
-    expect(latestDecisiveReviews([r(1, 'CHANGES_REQUESTED'), r(2, 'COMMENTED')]).map((x) => x.id)).toEqual([1]);
-  });
-  it('lets a dismissal supersede', () => {
-    expect(latestDecisiveReviews([r(1, 'CHANGES_REQUESTED'), r(2, 'DISMISSED')]).map((x) => x.state)).toEqual([
-      'DISMISSED',
-    ]);
-  });
-  it('ignores PENDING, unknown states and empty logins', () => {
-    expect(latestDecisiveReviews([r(1, 'PENDING'), r(2, 'WEIRD'), r(3, ''), r(4, 'APPROVED', '')])).toEqual([]);
+  it.each([
+    ['a later approval supersedes a changes request', [r(1, 'CHANGES_REQUESTED'), r(2, 'APPROVED', 'a')], [2]],
+    ['a changes request survives a later comment', [r(1, 'CHANGES_REQUESTED'), r(2, 'COMMENTED')], [1]],
+    ['a dismissal supersedes', [r(1, 'CHANGES_REQUESTED'), r(2, 'DISMISSED')], [2]],
+    [
+      'PENDING, unknown states and empty logins are ignored',
+      [r(1, 'PENDING'), r(2, 'WEIRD'), r(3, ''), r(4, 'APPROVED', '')],
+      [],
+    ],
+  ])('%s', (_name, reviews, ids) => {
+    expect(latestDecisiveReviews(reviews).map((x) => x.id)).toEqual(ids);
   });
 });
 
@@ -306,16 +286,11 @@ describe('claimReviewRework (#3564)', () => {
     expect(claimReviewRework(store, 42)?.reviewId).toBe(3);
   });
 
-  it('never claims a record the cap parked (#3565)', () => {
+  it('returns undefined when nothing is pending and never claims a record the cap parked (#3565)', () => {
     const store = createFileReviewReworkStore(join(dirs.makeSync('claim-'), 'cap.json'));
+    expect(claimReviewRework(store, 42)).toBeUndefined();
     store.record({ ...rec(1, 42, '2026-01-01T00:00:00.000Z'), cappedAt: '2026-01-01T00:00:00.000Z' });
     expect(claimReviewRework(store, 42)).toBeUndefined();
-  });
-
-  it('returns undefined when nothing is pending', () => {
-    expect(
-      claimReviewRework(createFileReviewReworkStore(join(dirs.makeSync('claim-'), 'none.json')), 42),
-    ).toBeUndefined();
   });
 });
 

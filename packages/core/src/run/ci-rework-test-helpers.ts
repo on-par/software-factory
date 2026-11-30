@@ -2,19 +2,18 @@ import { join } from 'node:path';
 
 import { vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
+import type { buildPhase as realBuildPhase } from '../phases/build.js';
+import type { checkPhase as realCheckPhase } from '../phases/check.js';
+import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import type { shipPhase as realShipPhase } from '../phases/ship.js';
 import { createFakeGitHub } from '../fakes/fake-github.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { createTempDirs } from '../harness/temp-dir.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
 import type { RunPolicy } from './policy.js';
 import type { reworkWorker as realReworkWorker } from '../phases/check.js';
 import type { RunPorts, RunRequest } from './run-issue.js';
+import { BUILD_OK, CHECK_OK, MODELS, PLAN_OK, ROUTES, runPolicy, runRequest, WORK } from './run-test-helpers.js';
 
 export const planPhase = vi.fn<typeof realPlanPhase>();
 export const buildPhase = vi.fn<typeof realBuildPhase>();
@@ -29,67 +28,13 @@ export const listPrChangedFiles = vi.fn<NonNullable<RunPorts['listPrChangedFiles
 export const listBaseFailingChecks = vi.fn<NonNullable<RunPorts['listBaseFailingChecks']>>();
 export const listBaseCodeqlAlerts = vi.fn<NonNullable<RunPorts['listBaseCodeqlAlerts']>>();
 
-export const PLAN_OK: PlanResult = {
-  ok: true,
-  route: 'codex',
-  specPath: '/tmp/wt/spec.md',
-  model: 'm',
-  designArtifact: null,
-};
-export const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-export const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
-};
+export { BUILD_OK, CHECK_OK, PLAN_OK, WORK };
 
-export const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+export const request: RunRequest = runRequest();
 
-export const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
-
-export const ROUTES: RoutesConfig = { version: 1, routes: {} };
-export const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-
-export const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
+export const policy: RunPolicy = runPolicy({
   effective: { localOnly: false, allowExperimental: false, codexDisabled: false, branchPrefix: 'issue-' },
-};
+});
 
 export const tmp = createTempDirs();
 export const breakerDir = tmp.makeSync('run-issue-ci-rework-');

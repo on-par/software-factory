@@ -81,7 +81,7 @@ comments.
 Status: Resolved. Steers in every phase count, including PLAN clarification. A PLAN clarification
 is still a human intervention, and excluding it would reward moving steering earlier instead of
 removing it. Every event records `phase`, so a per-phase breakdown can be added later without
-losing data. This matches `collectMergedPrSteers` (`packages/core/src/kpis/steerability.ts`),
+losing data. This matches `collectMergedPrSteers` (`packages/core/src/trust/steerability.ts`),
 which counts every steer in a PR's merge window regardless of phase.
 
 ### Trust-tier demotion on high steer count

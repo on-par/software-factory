@@ -33,24 +33,39 @@ function remoteHead(command: string): { stdout: string } | undefined {
   return match ? { stdout: `${headSha}\trefs/heads/${match[1]}\n` } : undefined;
 }
 
+const diffFound = async (): Promise<{ stdout: string }> => {
+  throw Object.assign(new Error('diff found'), { code: 1 });
+};
+const fail = (error: Error) => async (): Promise<{ stdout: string }> => {
+  throw error;
+};
+
 function makeRunner(options: {
   status?: (count: number) => string;
   probe?: () => Promise<{ stdout: string }>;
   add?: () => Promise<{ stdout: string }>;
   commit?: () => Promise<{ stdout: string }>;
+  dirtyUntilCommit?: string;
 }) {
   const commands: string[] = [];
   let statusCount = 0;
+  let committed = false;
+  const status =
+    options.dirtyUntilCommit === undefined ? options.status : () => (committed ? '' : options.dirtyUntilCommit!);
   const run = async (command: string) => {
     commands.push(command);
     const remote = remoteHead(command);
     if (remote) return remote;
-    if (command === 'git status --porcelain') return { stdout: options.status?.(++statusCount) ?? '' };
+    if (command === 'git status --porcelain') return { stdout: status?.(++statusCount) ?? '' };
     if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
     if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
     if (command === 'git diff --cached --quiet') return options.probe ? options.probe() : { stdout: '' };
     if (command === 'git add -A') return options.add ? options.add() : { stdout: '' };
-    if (command.startsWith('git commit')) return options.commit ? options.commit() : { stdout: '' };
+    if (command.startsWith('git commit')) {
+      if (options.commit) return options.commit();
+      committed = true;
+      return { stdout: '' };
+    }
     if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 1 +\n' };
     return { stdout: '' };
   };
@@ -74,19 +89,22 @@ async function ship(
   });
 }
 
+async function shipParks(options: Parameters<typeof makeRunner>[0]) {
+  const { octokit, calls } = octokitFixture();
+  const { run, commands } = makeRunner(options);
+  const result = await ship(octokit, run);
+  expect(result.ok).toBe(false);
+  expect(commands.some((command) => /^git (commit|push)/.test(command))).toBe(false);
+  expect(calls).not.toContain('pulls.create');
+  return { result, commands };
+}
+
 describe('SHIP leftover-output recovery', () => {
   it('commits leftover output for a brief run without a made-up issue reference', async () => {
     const { octokit } = octokitFixture();
-    let committed = false;
     const { run, commands } = makeRunner({
-      status: () => (committed ? '' : ' M packages/core/src/phases/ship.ts\n'),
-      probe: async () => {
-        throw Object.assign(new Error('diff found'), { code: 1 });
-      },
-      commit: async () => {
-        committed = true;
-        return { stdout: '' };
-      },
+      dirtyUntilCommit: ' M packages/core/src/phases/ship.ts\n',
+      probe: diffFound,
     });
     await shipPhase({
       issue: workKeyFromIssue(9000123),
@@ -107,16 +125,9 @@ describe('SHIP leftover-output recovery', () => {
   it('commits modified and untracked build output after a green check and proceeds to the PR', async () => {
     const { octokit, calls } = octokitFixture();
     const logs: Array<[string, string]> = [];
-    let committed = false;
     const { run, commands } = makeRunner({
-      status: () => (committed ? '' : ' M packages/core/src/phases/ship.ts\n?? new.test.ts\n'),
-      probe: async () => {
-        throw Object.assign(new Error('diff found'), { code: 1 });
-      },
-      commit: async () => {
-        committed = true;
-        return { stdout: '' };
-      },
+      dirtyUntilCommit: ' M packages/core/src/phases/ship.ts\n?? new.test.ts\n',
+      probe: diffFound,
     });
     const result = await ship(octokit, run, logs);
     const addIndex = commands.indexOf('git add -A');
@@ -131,31 +142,28 @@ describe('SHIP leftover-output recovery', () => {
   });
 
   it('parks without staging when the worktree has unmerged entries', async () => {
-    const { octokit, calls } = octokitFixture();
-    const { run, commands } = makeRunner({
+    const { result, commands } = await shipParks({
       status: () => 'UU packages/core/src/phases/ship.ts\nM  packages/core/src/other.ts\n',
     });
-    const result = await ship(octokit, run);
     expect(result).toEqual({ ok: false, reason: 'worktree has merge conflicts in packages/core/src/phases/ship.ts' });
-    expect(commands.some((command) => /^(git add|git commit|git push)/.test(command))).toBe(false);
-    expect(calls).not.toContain('pulls.create');
+    expect(commands.some((command) => command.startsWith('git add'))).toBe(false);
   });
 
-  it('reports commit stderr and parks without pushing', async () => {
+  it.each([
+    ['stderr', { stderr: 'fatal: cannot commit\n' }, 'fatal: cannot commit'],
+    ['stdout when stderr is empty', { stdout: 'nothing added to commit\n', stderr: '' }, 'nothing added to commit'],
+  ])('reports commit %s and parks without pushing', async (_label, output, expected) => {
     const { octokit, calls } = octokitFixture();
     const { run, commands } = makeRunner({
       status: () => '?? scratch.txt\n',
-      probe: async () => {
-        throw Object.assign(new Error('diff found'), { code: 1 });
-      },
-      commit: async () => {
-        throw Object.assign(new Error('commit failed'), { stderr: 'fatal: cannot commit\n' });
-      },
+      probe: diffFound,
+      commit: fail(Object.assign(new Error('command failed'), output)),
     });
     const result = await ship(octokit, run);
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/^could not commit leftover build output:/);
-    expect(result.reason).toContain('fatal: cannot commit');
+    expect(result.reason).toContain(expected);
+    expect(result.reason).not.toContain('command failed');
     expect(commands.some((command) => command.startsWith('git push'))).toBe(false);
     expect(calls).not.toContain('pulls.create');
   });
@@ -165,64 +173,21 @@ describe('SHIP leftover-output recovery', () => {
     ['missing', new Error('probe failed')],
     ['string', Object.assign(new Error('probe failed'), { code: '1' })],
   ])('fails closed when staged diff probe has %s code', async (_label, error) => {
-    const { octokit, calls } = octokitFixture();
-    const { run, commands } = makeRunner({
-      status: () => ' M file.ts\n',
-      probe: async () => {
-        throw error;
-      },
-    });
-    const result = await ship(octokit, run);
-    expect(result.ok).toBe(false);
-    expect(commands.some((command) => command.startsWith('git commit'))).toBe(false);
-    expect(commands.some((command) => command.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContain('pulls.create');
+    await shipParks({ status: () => ' M file.ts\n', probe: fail(error) });
   });
 
   it('preserves the worktree when staging fails', async () => {
-    const { octokit, calls } = octokitFixture();
-    const { run, commands } = makeRunner({
+    const { result, commands } = await shipParks({
       status: () => ' M file.ts\n',
-      add: async () => {
-        throw Object.assign(new Error('index locked'), { stderr: 'fatal: index.lock exists' });
-      },
+      add: fail(Object.assign(new Error('index locked'), { stderr: 'fatal: index.lock exists' })),
     });
-    const result = await ship(octokit, run);
-    expect(result.ok).toBe(false);
     expect(result.reason).toContain('fatal: index.lock exists');
     expect(commands).not.toContain('git diff --cached --quiet');
-    expect(commands.some((command) => command.startsWith('git commit'))).toBe(false);
-    expect(commands.some((command) => command.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContain('pulls.create');
   });
 
   it('preserves a dirty worktree after a successful empty-stage skip', async () => {
-    const { octokit, calls } = octokitFixture();
-    const { run, commands } = makeRunner({ status: () => ' M remains.ts\n' });
-    const result = await ship(octokit, run);
+    const { result } = await shipParks({ status: () => ' M remains.ts\n' });
     expect(result).toEqual({ ok: false, reason: 'worktree still dirty after committing leftover build output' });
-    expect(commands.some((command) => command.startsWith('git commit'))).toBe(false);
-    expect(commands.some((command) => command.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContain('pulls.create');
-  });
-
-  it('uses stdout in the SHIP reason when a commit failure has empty stderr', async () => {
-    const { octokit } = octokitFixture();
-    const { run } = makeRunner({
-      status: () => '?? scratch.txt\n',
-      probe: async () => {
-        throw Object.assign(new Error('diff found'), { code: 1 });
-      },
-      commit: async () => {
-        throw Object.assign(new Error('command failed'), {
-          stdout: 'nothing added to commit\n',
-          stderr: '',
-        });
-      },
-    });
-    const result = await ship(octokit, run);
-    expect(result.reason).toContain('nothing added to commit');
-    expect(result.reason).not.toContain('command failed');
   });
 
   it('logs exactly five paths without a suffix at the boundary', async () => {

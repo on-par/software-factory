@@ -2,6 +2,8 @@
 
 import { z } from 'zod';
 
+export const LINEAR_API_KEY_ENV = 'LINEAR_API_KEY';
+
 const LINEAR_GRAPHQL_ENDPOINT = 'https://api.linear.app/graphql';
 
 const ISSUE_QUERY = `query FactoryIssue($id: String!) {

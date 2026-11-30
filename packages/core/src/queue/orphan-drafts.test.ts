@@ -1,56 +1,12 @@
-// packages/core/src/queue/orphan-drafts.test.ts — the hourly sweep closes stale orphan factory drafts and requeues their issues (#3552).
-
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createTempDirs } from '../harness/temp-dir.js';
 import type { EventKind } from '../events/kinds.js';
-import { fakeIssueComments } from './fake-issue-comments.js';
-import {
-  IN_PROGRESS_LABEL,
-  laneLabel,
-  PARKED_LABEL,
-  QUEUED_LABEL,
-  queueOrderLabel,
-  type QueueGitHubClient,
-} from './github-queue.js';
+import { createFakeStore } from '../test-support/fake-queue-store.js';
+import { IN_PROGRESS_LABEL, laneLabel, PARKED_LABEL, QUEUED_LABEL, queueOrderLabel } from './github-queue.js';
 import { renderOrphanDraftComment, selectStaleFactoryDrafts, sweepOrphanDrafts } from './orphan-drafts.js';
-
-function createStore(
-  issues: Array<{ number: number; labels: string[] }>,
-  fail: { add?: (issue: number, labels: string[]) => boolean; remove?: boolean } = {},
-  writes: string[] = [],
-) {
-  const state = new Map<number, Set<string>>(issues.map((i) => [i.number, new Set(i.labels)]));
-  const client: QueueGitHubClient = {
-    async listOpenIssuesWithLabels({ labels }) {
-      return [...state]
-        .filter(([, set]) => labels.every((l) => set.has(l)))
-        .map(([number, set]) => ({ number, labels: [...set] }));
-    },
-    async getIssueLabels({ issue_number }) {
-      return [...(state.get(issue_number) ?? new Set<string>())];
-    },
-    async addLabels({ issue_number, labels }) {
-      writes.push(`add #${issue_number}`);
-      if (fail.add?.(issue_number, labels)) throw new Error(`boom on #${issue_number}`);
-      const set = state.get(issue_number) ?? new Set<string>();
-      for (const label of labels) set.add(label);
-      state.set(issue_number, set);
-    },
-    async removeLabel({ issue_number, name }) {
-      writes.push(`remove #${issue_number}`);
-      if (fail.remove) throw new Error('remove boom');
-      state.get(issue_number)?.delete(name);
-    },
-    ...fakeIssueComments(),
-    async ensureLabel() {
-      return false;
-    },
-  };
-  return { client, state };
-}
 
 const HOUR = 3_600_000;
 const NOW = Date.parse('2026-10-23T12:00:00Z');
@@ -69,8 +25,8 @@ function setup(
   issues: Array<{ number: number; labels: string[]; state?: string }>,
   opts: { closeFails?: boolean } = {},
 ) {
-  const writes: string[] = [];
-  const store = createStore(issues, {}, writes);
+  const store = createFakeStore(issues);
+  const { writes } = store;
   const gh = {
     lists: 0,
     issueReads: [] as number[],

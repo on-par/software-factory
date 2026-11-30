@@ -235,16 +235,16 @@ describe('rewriteRepoConfigFile', () => {
   it('edits YAML in place: keeps comments, deletes removed keys, updates and appends keys', () => {
     const path = file(
       'config.yaml',
-      '# head\nversion: 1 # ver\nusage:\n  capUsd: 5\nmerge:\n  auto: true # human-free\n',
+      '# head\nversion: 1 # ver\nefficiency:\n  fastPath: true\nmerge:\n  auto: true # human-free\n',
     );
-    rewriteRepoConfigFile(path, { version: 2, merge: { auto: true }, budget: { capUsd: 5 } });
+    rewriteRepoConfigFile(path, { version: 2, merge: { auto: true }, budget: { fastPath: true } });
     const text = readFileSync(path, 'utf-8');
     expect(text).toContain('# head');
     expect(text).toContain('# human-free');
-    expect(text).not.toContain('usage');
+    expect(text).not.toContain('efficiency');
     expect(text.indexOf('version: 2')).toBeLessThan(text.indexOf('merge:'));
     expect(text.indexOf('budget:')).toBeGreaterThan(text.indexOf('merge:'));
-    expect(readRepoConfigFile(path)).toEqual({ version: 2, merge: { auto: true }, budget: { capUsd: 5 } });
+    expect(readRepoConfigFile(path)).toEqual({ version: 2, merge: { auto: true }, budget: { fastPath: true } });
   });
 
   it('writes two-space JSON plus a newline', () => {

@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { createTempDirs } from '../harness/temp-dir.js';
 import { createStackSliceBranch } from './stack-slice-branch.js';
 
 describe('createStackSliceBranch', () => {
+  const temp = createTempDirs();
   let dir: string;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   const commit = (name: string) => {
@@ -18,13 +19,13 @@ describe('createStackSliceBranch', () => {
   };
 
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'stack-branch-'));
+    dir = temp.makeSync('stack-branch-');
     git('init', '-b', 'main');
     git('config', 'user.name', 'T');
     git('config', 'user.email', 't@example.com');
     git('config', 'commit.gpgsign', 'false');
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => temp.cleanup());
 
   it('creates the branch at the start point and checks it out', async () => {
     const base = commit('a');

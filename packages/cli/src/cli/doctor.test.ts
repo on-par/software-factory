@@ -179,7 +179,6 @@ describe('runDoctorChecks', () => {
     expect(byName('git repository').detail).toBe('/repo');
     expect(byName('git auth')).toMatchObject({ ok: true });
     expect(byName('git auth').detail).not.toContain('github.com');
-    expect(byName('codex installed').detail).toContain('codex runs without its own sandbox');
     expect(byName('git worktree clean').detail).toBe('clean');
     expect(byName('.factory initialized').detail).toBe('.factory/ present');
     expect(byName('git identity').detail).toBe('Test User <test@example.com>');
@@ -380,16 +379,11 @@ describe('runDoctorChecks', () => {
     expect(both.find((c) => c.name === 'git identity')!.next).toBe('git config --global user.name "Your Name"');
   });
 
-  it('no sandbox runtime reports the codex preflight result and mode', () => {
+  it('no sandbox runtime warns without failing', () => {
     const checks = runDoctorChecks(probes({ platform: 'linux', commandAvailable: (c) => c !== 'firejail' }));
     const rt = checks.find((c) => c.name === 'sandbox runtime')!;
     expect([rt.ok, rt.optional]).toEqual([false, true]);
     expect(`${rt.detail} ${rt.fix}`).toMatch(/uncontained.*firejail/);
-    const d = checks.find((c) => c.name === 'codex installed')!.detail;
-    expect(d).toContain('preflight: no OS sandbox runtime (sandbox-exec/firejail) on PATH');
-    expect(d).toContain('codex runs without its own sandbox (--sandbox danger-full-access) by default');
-    expect(d).toContain('set sandbox.codexSandbox: workspace-write');
-    expect(d).not.toContain('sandboxed builds available');
     expect(doctorFailed(checks)).toBe(false);
   });
 

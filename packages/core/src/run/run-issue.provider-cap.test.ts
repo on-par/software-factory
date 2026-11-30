@@ -1,30 +1,14 @@
-import { join } from 'node:path';
-
-import type { Octokit } from '@octokit/rest';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { HarnessError } from '../harness/index.js';
-import { createTempDirs } from '../harness/temp-dir.js';
 import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
+import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouterError } from '../router/executor-error.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+import { breakerPath, PLAN_OK, runPolicy, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue, type RunRequest } from './run-issue.js';
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -54,41 +38,8 @@ function modelsConfig(): ModelsConfig {
   };
 }
 
-const tempDirs = createTempDirs();
-const dir = tempDirs.makeSync('run-issue-provider-cap-');
-afterAll(() => tempDirs.cleanup());
-let counter = 0;
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
-
-const policy: RunPolicy = {
-  models: { version: 1, models: {}, tiers: {}, failover: request.failover as never, routingRules: {} } as never,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const request = runRequest({ failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' } });
+const policy = runPolicy();
 
 interface Setup {
   open?: Record<string, number>;
@@ -99,8 +50,7 @@ interface Setup {
 }
 
 async function run(setup: Setup = {}) {
-  counter += 1;
-  const breaker = new ProviderBreaker(join(dir, `breaker-${counter}.json`));
+  const breaker = new ProviderBreaker(breakerPath());
   for (const [provider, cooldownMs] of Object.entries(setup.open ?? {})) {
     await breaker.open(provider, 'usage_cap', cooldownMs);
   }
@@ -125,36 +75,21 @@ async function run(setup: Setup = {}) {
       onProviderFailure: opts.onProviderFailure,
       onLog: (msg) => opts.log('router', msg),
     });
-    return {
-      ok: true,
-      route: 'claude',
-      specPath: '/tmp/wt/spec.md',
-      model: result.model,
-      designArtifact: null,
-    } satisfies PlanResult;
+    return { ...PLAN_OK, route: 'claude', model: result.model };
   });
   const buildPhase = vi
     .fn<typeof realBuildPhase>()
     .mockResolvedValue({ ok: true, model: 'm', route: 'claude' } satisfies BuildResult);
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router,
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
     events: () => (type: string, msg: string, extra?: { allProvidersDown?: unknown }) => {
       events.push([type, msg]);
       if (extra?.allProvidersDown) extras.push([type, extra.allProvidersDown]);
     },
     breaker,
-    resolveConstitution: () => null,
     planPhase,
     buildPhase,
-    checkPhase: vi.fn<typeof realCheckPhase>().mockResolvedValue({
-      passed: true,
-      summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-      reworkRounds: 0,
-    } satisfies CheckPhaseResult),
-    shipPhase: vi.fn<typeof realShipPhase>().mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult),
-  };
+  });
   const before = Date.now();
   const outcome = await runIssue({ ...request, ...setup.request }, policy, ports);
   return { outcome, called, events, extras, planPhase, buildPhase, before, after: Date.now() };
@@ -205,22 +140,13 @@ describe('runIssue — stage-boundary provider gate (#3226)', () => {
     expect(types(events)).not.toContain('fail');
   });
 
-  it('a plan pin with no configured secondary releases provider-cap without calling a secondary', async () => {
+  it.each([
+    ['no configured secondary', true],
+    ['failover disabled', false],
+  ])('a plan pin with %s releases provider-cap without calling another provider', async (_name, enabled) => {
     const { outcome, called } = await run({
       failClaude: new HarnessError('You have hit your usage limit', 'usage_cap'),
-      request: { modelPins: { sources: {}, plan: 'claude-plan' } },
-    });
-    expect(called).toEqual(['claude-plan']);
-    expect(outcome).toMatchObject({ state: 'released', reason: 'provider-cap' });
-  });
-
-  it('a plan pin with failover disabled releases provider-cap without failing over to an unconfigured provider', async () => {
-    const { outcome, called } = await run({
-      failClaude: new HarnessError('You have hit your usage limit', 'usage_cap'),
-      request: {
-        modelPins: { sources: {}, plan: 'claude-plan' },
-        failover: { ...request.failover, enabled: false },
-      },
+      request: { modelPins: { sources: {}, plan: 'claude-plan' }, failover: { ...request.failover, enabled } },
     });
     expect(called).toEqual(['claude-plan']);
     expect(outcome).toMatchObject({ state: 'released', reason: 'provider-cap' });
@@ -281,8 +207,7 @@ describe('runIssue — stage-boundary provider gate (#3226)', () => {
   });
 
   it('a blocked BUILD releases before buildPhase when every build candidate is timed-open', async () => {
-    counter += 1;
-    const breaker = new ProviderBreaker(join(dir, `breaker-${counter}.json`));
+    const breaker = new ProviderBreaker(breakerPath());
     const router = new ModelRouter(
       { ...modelsConfig(), tiers: { planners: ['claude-plan', 'gpt-plan'], worker: ['claude-plan'] } },
       {
@@ -298,19 +223,15 @@ describe('runIssue — stage-boundary provider gate (#3226)', () => {
     const buildPhase: typeof realBuildPhase = async () => {
       throw new Error('build must not run');
     };
-    const ports: RunPorts = {
+    const ports = stubPorts({
       router,
-      octokit: {} as Octokit,
-      workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
-      events: () => () => {},
       breaker,
-      resolveConstitution: () => null,
-      planPhase: vi.fn<typeof realPlanPhase>(async () => {
+      planPhase: async () => {
         await breaker.open('anthropic', 'usage_cap', HOUR);
-        return { ok: true, route: 'claude', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-      }),
+        return { ...PLAN_OK, route: 'claude' };
+      },
       buildPhase,
-    };
+    });
     const outcome = await runIssue({ ...request, failover: { ...request.failover, enabled: false } }, policy, ports);
     expect(outcome).toMatchObject({
       state: 'released',

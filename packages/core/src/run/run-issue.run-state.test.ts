@@ -1,36 +1,11 @@
-import { join } from 'node:path';
-
-import type { Octokit } from '@octokit/rest';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import { createTempDirs } from '../harness/temp-dir.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import { recordArgs } from '../test-support/recorders.js';
-import type { CheckSummary } from '../types/index.js';
-import type { WorkRequest } from '../work/index.js';
 import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
+import { CHECK_OK, phaseMocks, stubPorts, WORK } from './run-issue-test-helpers.js';
 import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-const CHECK_SUMMARY: CheckSummary = { failures: 0, passes: 1, skips: 0, total: 1, results: [] };
-const CHECK_OK: CheckPhaseResult = { passed: true, summary: CHECK_SUMMARY, reworkRounds: 0 };
-const SHIP_OK: ShipResult = { ok: true, prNumber: 42 };
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -45,14 +20,8 @@ const MODELS: ModelsConfig = {
   routingRules: {},
 };
 
-const tempDirs = createTempDirs();
-const breakerDir = tempDirs.makeSync('run-issue-run-state-');
-afterAll(() => tempDirs.cleanup());
-
-const planPhase = vi.fn<typeof realPlanPhase>();
-const buildPhase = vi.fn<typeof realBuildPhase>();
-const checkPhase = vi.fn<typeof realCheckPhase>();
-const shipPhase = vi.fn<typeof realShipPhase>();
+const { phases, reset } = phaseMocks();
+const { checkPhase } = phases;
 
 function baseRequest(): RunRequest {
   return {
@@ -82,37 +51,21 @@ function basePolicy(): RunPolicy {
       runtime: 'auto',
       network: { allow: [] },
       resources: { cpuMs: 0, memMb: 0 },
-      docker: { rolloutPercent: 0 },
     },
     budget: {},
     effective: {} as RunPolicy['effective'],
   };
 }
 
-let breakerFileCounter = 0;
-
 function basePorts(overrides: Partial<RunPorts> = {}): RunPorts {
-  return {
+  return stubPorts({
     router: new ModelRouter(MODELS, ROUTES),
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
-    events: () => () => {},
-    breaker: new ProviderBreaker(join(breakerDir, `breaker-${breakerFileCounter++}.json`)),
-    resolveConstitution: () => null,
-    planPhase,
-    buildPhase,
-    checkPhase,
-    shipPhase,
+    ...phases,
     ...overrides,
-  };
+  });
 }
 
-beforeEach(() => {
-  planPhase.mockReset().mockResolvedValue(PLAN_OK);
-  buildPhase.mockReset().mockResolvedValue(BUILD_OK);
-  checkPhase.mockReset().mockResolvedValue(CHECK_OK);
-  shipPhase.mockReset().mockResolvedValue(SHIP_OK);
-});
+beforeEach(reset);
 
 const recordState = () => recordArgs<NonNullable<RunPorts['recordRunState']>>(async () => {});
 
@@ -130,7 +83,7 @@ describe('runIssue — #3194: persisted run state', () => {
   it('records parked with the failing checker outputs when CHECK parks', async () => {
     checkPhase.mockResolvedValue({
       passed: false,
-      summary: { ...CHECK_SUMMARY, results: [{ checker: 'tests', result: 'FAIL', details: 'nope' }] },
+      summary: { ...CHECK_OK.summary, results: [{ checker: 'tests', result: 'FAIL', details: 'nope' }] },
       reworkRounds: 1,
       failureSignature: 'sig-1',
     });

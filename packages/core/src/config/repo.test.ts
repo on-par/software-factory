@@ -24,9 +24,7 @@ import {
   resolveLaneBreakerThreshold,
   resolveReviewFloorRules,
   resolveTrustTier,
-  resolveUsageCap,
   RepoFactoryConfigV2Schema,
-  resolveWatchdogPolicy,
   routeForBuildModel,
 } from './repo.js';
 
@@ -120,7 +118,6 @@ describe('loadRepoConfig', () => {
         checker: 'checker-model',
         triage: 'triage-model',
       },
-      usage: { capUsd: 50 },
       efficiency: { fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
       providers: { anthropic: false, openai: true, ollama: false },
       tiers: { worker: ['gpt-model-a'] },
@@ -141,7 +138,7 @@ describe('loadRepoConfig', () => {
         },
       },
       policy: { mode: 'pinned' },
-      budget: { capUsd: 50, fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
+      budget: { fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
       providers: { anthropic: false, openai: true, ollama: false },
       tiers: { worker: ['gpt-model-a'] },
       route: 'opencode',
@@ -228,10 +225,22 @@ describe('loadRepoConfig', () => {
     expect(() => loadRepoConfig(repoRoot)).toThrow(/\.factory[/\\]config\.json/);
   });
 
-  it('rejects a non-positive usage.capUsd in a v1 file', async () => {
-    const repoRoot = await tempRepoRoot();
-    await writeRepoConfig(repoRoot, { usage: { capUsd: -5 } });
-    expect(() => loadRepoConfig(repoRoot)).toThrow();
+  it('ignores the removed usage-watchdog keys with one warning per key', async () => {
+    const lines: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation((...args) => void lines.push(args.join(' ')));
+    const v1Root = await tempRepoRoot();
+    await writeRepoConfig(v1Root, { usage: { capUsd: -5 }, efficiency: { fastPath: true } });
+    expect(loadRepoConfig(v1Root)).toEqual({ version: 2, budget: { fastPath: true } });
+    const v2Root = await tempRepoRoot();
+    await writeRepoConfig(v2Root, { version: 2, budget: { capUsd: 50, watchdog: { stopAt: 0.5 }, fastPath: true } });
+    expect(loadRepoConfig(v2Root)).toEqual({ version: 2, budget: { fastPath: true } });
+    loadRepoConfig(v2Root);
+    const removed = lines.filter((line) => line.includes('usage watchdog was removed'));
+    expect(removed).toEqual([
+      expect.stringContaining('usage is ignored'),
+      expect.stringContaining('budget.capUsd is ignored'),
+      expect.stringContaining('budget.watchdog is ignored'),
+    ]);
   });
 
   it('parses bounded fast-path and per-issue budget controls', async () => {
@@ -324,7 +333,6 @@ describe('adaptV1ToV2', () => {
         checker: 'checker-model',
         triage: 'triage-model',
       },
-      usage: { capUsd: 50 },
       efficiency: { fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
       providers: { openai: false },
       tiers: { worker: ['ollama-model'] },
@@ -343,7 +351,7 @@ describe('adaptV1ToV2', () => {
         },
       },
       policy: { mode: 'pinned' as const },
-      budget: { capUsd: 50, fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
+      budget: { fastPath: true, maxReworkRounds: 2, perIssueCapUsd: 8 },
       providers: { openai: false },
       tiers: { worker: ['ollama-model'] },
       route: 'opencode' as const,
@@ -352,7 +360,6 @@ describe('adaptV1ToV2', () => {
     const registry = new ModelRegistry(models);
 
     expect(resolveEffectiveModelPins(registry, adapted, {})).toEqual(resolveEffectiveModelPins(registry, v2, {}));
-    expect(resolveUsageCap(adapted, {})).toEqual(resolveUsageCap(v2, {}));
     expect(resolveEfficiencyPolicy(adapted)).toEqual(resolveEfficiencyPolicy(v2));
     expect(resolveCodexDisabled(adapted, {})).toEqual(resolveCodexDisabled(v2, {}));
     expect(applyRepoConfig(models, adapted)).toEqual(applyRepoConfig(models, v2));
@@ -636,125 +643,6 @@ describe('resolveEffectiveConfig', () => {
   });
 });
 
-describe('resolveUsageCap', () => {
-  it('rejects a non-positive env cap', () => {
-    expect(() => resolveUsageCap(null, { FACTORY_USAGE_CAP: '-1' })).toThrow(/FACTORY_USAGE_CAP/);
-  });
-});
-
-describe('resolveWatchdogPolicy', () => {
-  it('uses the packaged defaults when neither repo nor env set anything', () => {
-    expect(resolveWatchdogPolicy(null, {})).toEqual({
-      stopAt: 0.75,
-      resumeAt: 0.65,
-      pollMs: 180_000,
-      watch: true,
-      estimator: false,
-      sources: { stopAt: 'default', resumeAt: 'default', pollMs: 'default', watch: 'default', estimator: 'default' },
-    });
-  });
-
-  it('falls back to the legacy FACTORY_* env vars when no repo config is passed', () => {
-    expect(
-      resolveWatchdogPolicy(null, {
-        FACTORY_STOP_AT: '0.5',
-        FACTORY_RESUME_AT: '0.4',
-        FACTORY_USAGE_POLL: '60',
-        FACTORY_USAGE_WATCH: '0',
-        FACTORY_USAGE_ESTIMATOR: '1',
-      }),
-    ).toEqual({
-      stopAt: 0.5,
-      resumeAt: 0.4,
-      pollMs: 60_000,
-      watch: false,
-      estimator: true,
-      sources: { stopAt: 'env', resumeAt: 'env', pollMs: 'env', watch: 'env', estimator: 'env' },
-    });
-  });
-
-  it('takes the repo budget.watchdog.* over the matching env var, field by field', () => {
-    const repo = {
-      version: 2 as const,
-      budget: { watchdog: { stopAt: 0.9, resumeAt: 0.8, pollSeconds: 30, watch: false, estimator: true } },
-    };
-    expect(
-      resolveWatchdogPolicy(repo, {
-        FACTORY_STOP_AT: '0.5',
-        FACTORY_RESUME_AT: '0.4',
-        FACTORY_USAGE_POLL: '60',
-        FACTORY_USAGE_WATCH: '1',
-        FACTORY_USAGE_ESTIMATOR: '0',
-      }),
-    ).toEqual({
-      stopAt: 0.9,
-      resumeAt: 0.8,
-      pollMs: 30_000,
-      watch: false,
-      estimator: true,
-      sources: { stopAt: 'repo', resumeAt: 'repo', pollMs: 'repo', watch: 'repo', estimator: 'repo' },
-    });
-  });
-
-  it('resolves each field independently when the repo only pins one of them', () => {
-    const result = resolveWatchdogPolicy({ version: 2, budget: { watchdog: { pollSeconds: 45 } } }, {});
-    expect(result.pollMs).toBe(45_000);
-    expect(result.sources.pollMs).toBe('repo');
-    expect(result.stopAt).toBe(0.75);
-    expect(result.sources.stopAt).toBe('default');
-  });
-
-  it('usage-watch flag: an explicit watch override beats budget.watchdog.watch', () => {
-    expect(
-      resolveWatchdogPolicy({ version: 2, budget: { watchdog: { watch: true } } }, {}, { watch: false }),
-    ).toMatchObject({
-      watch: false,
-      sources: { watch: 'flag' },
-    });
-  });
-
-  it('usage-watch flag: an explicit watch override beats FACTORY_USAGE_WATCH', () => {
-    const result = resolveWatchdogPolicy(null, { FACTORY_USAGE_WATCH: '0' }, { watch: true });
-    expect(result.watch).toBe(true);
-    expect(result.sources.watch).toBe('flag');
-  });
-
-  it('usage-watch flag: an undefined override leaves repo/env/default precedence untouched', () => {
-    const result = resolveWatchdogPolicy(null, { FACTORY_USAGE_WATCH: '0' }, { watch: undefined });
-    expect(result.watch).toBe(false);
-    expect(result.sources.watch).toBe('env');
-  });
-
-  it('usage threshold and poll flags override each field independently and retain flag provenance', () => {
-    const repo = { version: 2 as const, budget: { watchdog: { stopAt: 0.9, resumeAt: 0.8, pollSeconds: 30 } } };
-    const result = resolveWatchdogPolicy(
-      repo,
-      { FACTORY_STOP_AT: '0.5', FACTORY_RESUME_AT: '0.4', FACTORY_USAGE_POLL: '60' },
-      { stopAt: 0.7, resumeAt: 0.6, pollSeconds: 15 },
-    );
-    expect(result).toMatchObject({
-      stopAt: 0.7,
-      resumeAt: 0.6,
-      pollMs: 15_000,
-      sources: { stopAt: 'flag', resumeAt: 'flag', pollMs: 'flag' },
-    });
-    expect(resolveWatchdogPolicy(null, { FACTORY_STOP_AT: '0.5', FACTORY_USAGE_POLL: '60' }, {})).toMatchObject({
-      stopAt: 0.5,
-      pollMs: 60_000,
-      sources: { stopAt: 'env', pollMs: 'env' },
-    });
-    expect(() => resolveWatchdogPolicy(null, {}, { stopAt: 0 })).toThrow(/--usage-threshold/);
-    expect(() => resolveWatchdogPolicy(null, {}, { resumeAt: Number.NaN })).toThrow(/--usage-threshold/);
-    expect(() => resolveWatchdogPolicy(null, {}, { pollSeconds: 0 })).toThrow(/--usage-poll/);
-  });
-
-  it('rejects invalid env values with the offending env var name', () => {
-    expect(() => resolveWatchdogPolicy(null, { FACTORY_STOP_AT: '1.5' })).toThrow(/FACTORY_STOP_AT/);
-    expect(() => resolveWatchdogPolicy(null, { FACTORY_RESUME_AT: '1.5' })).toThrow(/FACTORY_RESUME_AT/);
-    expect(() => resolveWatchdogPolicy(null, { FACTORY_USAGE_POLL: 'abc' })).toThrow(/FACTORY_USAGE_POLL/);
-  });
-});
-
 describe('build route from a pinned build model (#1367)', () => {
   const registry = new ModelRegistry(models);
 
@@ -815,7 +703,6 @@ describe('describeEffectiveConfig', () => {
       version: 2 as const,
       models: { pins: { checker: 'checker-model' } },
       providers: { ollama: false },
-      budget: { capUsd: 42 },
     };
     const lines = describeEffectiveConfig({
       router,
@@ -828,7 +715,6 @@ describe('describeEffectiveConfig', () => {
     expect(lines).toContainEqual(expect.stringContaining('Checker model: checker-model (.factory/config.json)'));
     expect(lines).toContainEqual(expect.stringContaining('Provider ollama: off (.factory/config.json)'));
     expect(lines).toContainEqual(expect.stringContaining('Provider anthropic: on (default)'));
-    expect(lines).toContainEqual(expect.stringContaining('Usage cap: $42 (.factory/config.json)'));
   });
 
   it('lists tier-order overrides from the repo file', () => {
@@ -850,7 +736,6 @@ describe('describeEffectiveConfig', () => {
     const lines = describeEffectiveConfig({ router, repo: null, env: {}, repoConfigPath: '.factory/config.json' });
 
     expect(lines).toContainEqual(expect.stringContaining('Plan model: claude-model (default)'));
-    expect(lines).toContainEqual(expect.stringContaining('Usage cap: $227 (default)'));
     expect(lines).toContainEqual(expect.stringContaining('Provider openai: on (default)'));
   });
 
@@ -954,21 +839,6 @@ describe('describeEffectiveConfig', () => {
     });
 
     expect(lines).toContainEqual('Merge auto: off (flag: --no-auto-merge)');
-  });
-
-  it('shows usage-watchdog knobs sourced from the repo budget.watchdog namespace', () => {
-    const stub = new StubModelExecutor({ scripts: {} });
-    const router = new ModelRouter(models, routes, false, stub);
-    const lines = describeEffectiveConfig({
-      router,
-      repo: { version: 2, budget: { watchdog: { pollSeconds: 30 } } },
-      env: { FACTORY_STOP_AT: '0.5' },
-      repoConfigPath: '.factory/config.json',
-    });
-
-    expect(lines).toContainEqual('Usage watchdog poll: 30s (.factory/config.json)');
-    expect(lines).toContainEqual('Usage watchdog stop-at: 0.5 (env: FACTORY_STOP_AT)');
-    expect(lines).toContainEqual('Usage watchdog resume-at: 0.65 (default)');
   });
 });
 

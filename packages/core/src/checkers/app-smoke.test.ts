@@ -47,17 +47,16 @@ function result(over: Partial<CommandResult>): CommandResult {
   return { command: ['x'], stdout: '', stderr: '', exitCode: 0, killed: false, timedOut: false, ok: true, ...over };
 }
 
+function killRecorder() {
+  const killed: number[] = [];
+  return { killed, killGroup: async (pgid: number) => void killed.push(pgid) };
+}
+
 describe('appSmokeChecker', () => {
   it('app_smoke fails when the built app never becomes ready on the lane port', async () => {
-    const killed: number[] = [];
-    const killGroup = async (pgid: number) => {
-      killed.push(pgid);
-    };
+    const { killed, killGroup } = killRecorder();
     const pgids: number[] = [];
-    const onPgid = (pgid: number) => {
-      pgids.push(pgid);
-    };
-    const out = await appSmokeChecker(ctxOf({ onPgid }), {
+    const out = await appSmokeChecker(ctxOf({ onPgid: (pgid) => void pgids.push(pgid) }), {
       startApp: fakeApp(1),
       probeReady: async () => null,
       killGroup,
@@ -89,10 +88,7 @@ describe('appSmokeChecker', () => {
 
   it('fails with "not ready after Ns" when nothing answers below 500', async () => {
     let t = 0;
-    const killed: number[] = [];
-    const killGroup = async (pgid: number) => {
-      killed.push(pgid);
-    };
+    const { killed, killGroup } = killRecorder();
     const out = await appSmokeChecker(ctxOf(), {
       startApp: fakeApp(null),
       probeReady: async () => 503,
@@ -120,10 +116,7 @@ describe('appSmokeChecker', () => {
   });
 
   it('passes and kills the group when smoke succeeds', async () => {
-    const killed: number[] = [];
-    const killGroup = async (pgid: number) => {
-      killed.push(pgid);
-    };
+    const { killed, killGroup } = killRecorder();
     const out = await appSmokeChecker(ctxOf({ runCommand: async () => result({}) }), {
       startApp: fakeApp(null),
       probeReady: async () => 404,
@@ -134,10 +127,7 @@ describe('appSmokeChecker', () => {
   });
 
   it('still kills the group when the probe throws', async () => {
-    const killed: number[] = [];
-    const killGroup = async (pgid: number) => {
-      killed.push(pgid);
-    };
+    const { killed, killGroup } = killRecorder();
     await expect(
       appSmokeChecker(ctxOf(), {
         startApp: fakeApp(null),

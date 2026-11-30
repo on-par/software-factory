@@ -1,14 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import type { Octokit } from '@octokit/rest';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
+import type { buildPhase as realBuildPhase } from '../phases/build.js';
 import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
+import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import type { shipPhase as realShipPhase } from '../phases/ship.js';
 import {
   overCapReason,
@@ -18,87 +13,14 @@ import {
   withSliceState,
   type SlicePlan,
 } from '../readiness/slice-plan.js';
-import { ProviderBreaker } from '../router/breaker.js';
-import { ModelRouter } from '../router/index.js';
-import type { CheckSummary } from '../types/index.js';
-import type { WorkRequest } from '../work/index.js';
 import { recordArgs } from '../test-support/recorders.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
+import { CHECK_OK, PLAN_OK, phaseMocks, runPolicy, runRequest, stubPorts } from './run-issue-test-helpers.js';
 import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
 
-const planPhase = vi.fn<typeof realPlanPhase>();
-const buildPhase = vi.fn<typeof realBuildPhase>();
-const checkPhase = vi.fn<typeof realCheckPhase>();
-const shipPhase = vi.fn<typeof realShipPhase>();
-
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-const CHECK_SUMMARY: CheckSummary = { failures: 0, passes: 1, skips: 0, total: 1, results: [] };
-const CHECK_OK: CheckPhaseResult = { passed: true, summary: CHECK_SUMMARY, reworkRounds: 0 };
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-
-const ROUTES: RoutesConfig = {
-  version: 1,
-  routes: {
-    build_claude: { tier: 'worker', description: 'stub', requires: 'claude' },
-    build_codex: { tier: 'worker', description: 'stub', requires: 'codex' },
-  },
-};
-
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-
-const breakerDir = mkdtempSync(join(tmpdir(), 'run-issue-stack-'));
-afterAll(() => rmSync(breakerDir, { recursive: true, force: true }));
-let breakerCounter = 0;
-
-function baseRequest(overrides: Partial<RunRequest> = {}): RunRequest {
-  return {
-    issue: 1,
-    repo: 'o/r',
-    branch: 'issue-1-fix-the-thing',
-    specPath: '/tmp/wt/spec.md',
-    work: WORK,
-    startedAt: '2026-01-01T00:00:00.000Z',
-    options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-    timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-    modelPins: { sources: {} },
-    codexDisabled: false,
-    skipCI: false,
-    failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-    efficiency: { maxReworkRounds: 1, fastPath: false },
-    processGroupGraceMs: 50,
-    sizeGateMode: 'stack',
-    ...overrides,
-  };
-}
-
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const { phases, reset } = phaseMocks();
+const { planPhase, buildPhase, checkPhase, shipPhase } = phases;
+const baseRequest = (overrides: Partial<RunRequest> = {}) => runRequest({ sizeGateMode: 'stack', ...overrides });
+const policy = runPolicy();
 
 const story = (n: number) => ({
   schemaVersion: 1 as const,
@@ -175,28 +97,21 @@ function stackSetup(opts: StackOpts = {}) {
   const createSliceBranch = recordArgs(async (_o: { worktree: string; branch: string; startPoint: string }) => {
     if (opts.branchError) throw opts.branchError;
   });
-  breakerCounter += 1;
-  const ports: RunPorts = {
-    router: new ModelRouter(MODELS, ROUTES),
+  const ports = stubPorts({
     octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
-    events: () => vi.fn(),
-    breaker: new ProviderBreaker(join(breakerDir, `breaker-${breakerCounter}.json`)),
-    resolveConstitution: () => null,
     planPhase: (o) => (rec.planned.push(o), planPhase(o)),
     buildPhase: (o) => (rec.built.push(o), timeline.push({ kind: 'build', branch: o.branch }), buildPhase(o)),
     checkPhase: (o) => (rec.checked.push(o), checkPhase(o)),
     shipPhase: (o) => (rec.shipped.push(o), shipPhase(o)),
     createSliceBranch: createSliceBranch.fn,
     readWorktreeHead: async () => `wt-head-${++head}`,
-  };
+  });
   return { ports, branches: createSliceBranch.calls, bodies, timeline, ...rec };
 }
 
 beforeEach(() => {
+  reset();
   planPhase.mockReset();
-  buildPhase.mockReset().mockResolvedValue(BUILD_OK);
-  checkPhase.mockReset().mockResolvedValue(CHECK_OK);
   shipPhase.mockReset();
 });
 
@@ -217,8 +132,8 @@ describe('runIssue — stack mode builds one slice per run (ADR-0161)', () => {
     expect(built).toHaveLength(1);
   });
 
-  it('builds three slices across three runs, branching each from its parent', async () => {
-    const { ports, branches, built } = stackSetup();
+  it('builds three slices across three runs, branching, basing and recording each from its parent', async () => {
+    const { ports, branches, built, checked, shipped, timeline } = stackSetup();
     const outcomes = await runSlices(ports, 3);
 
     expect(branches.map(([o]) => [o.branch, o.startPoint])).toEqual([
@@ -228,6 +143,20 @@ describe('runIssue — stack mode builds one slice per run (ADR-0161)', () => {
     ]);
     expect(built.map((o) => o.branch)).toEqual([branch(1), branch(2), branch(3)]);
     expect(outcomes.map((o) => (o.state === 'ready' ? o.slice?.index : undefined))).toEqual([1, 2, 3]);
+    expect(checked.map((o) => o.parentBaseRef)).toEqual([undefined, branch(1), branch(2)]);
+    expect(built.map((o) => o.parentBaseRef)).toEqual([undefined, branch(1), branch(2)]);
+    expect(shipped.map((o) => o.stack?.base)).toEqual(['main', branch(1), branch(2)]);
+    expect(shipped[1]!.stack).toMatchObject({ index: 2, count: 3 });
+    for (const k of [1, 2, 3]) {
+      const writeIdx = timeline.findIndex((e) => {
+        if (e.kind !== 'write') return false;
+        const parsed = parseSlicePlanComment(e.body);
+        return parsed?.ok === true && parsed.plan.slices[k - 1]?.branch === branch(k);
+      });
+      const buildIdx = timeline.findIndex((e) => e.kind === 'build' && e.branch === branch(k));
+      expect(writeIdx).toBeGreaterThanOrEqual(0);
+      expect(writeIdx).toBeLessThan(buildIdx);
+    }
   });
 
   it('branches slice 2 from origin/main and opens it on main after slice 1 merged (#3367)', async () => {
@@ -255,30 +184,6 @@ describe('runIssue — stack mode builds one slice per run (ADR-0161)', () => {
     expect(outcome.state).toBe('escalated');
     expect(planned).toHaveLength(1);
     expect(built).toEqual([]);
-  });
-
-  it('passes the parent slice branch to checkPhase as parentBaseRef', async () => {
-    const { ports, checked, built } = stackSetup();
-    await runSlices(ports, 3);
-
-    expect(checked.map((o) => o.parentBaseRef)).toEqual([undefined, branch(1), branch(2)]);
-    expect(built.map((o) => o.parentBaseRef)).toEqual([undefined, branch(1), branch(2)]);
-  });
-
-  it('records each slice branch in the plan comment before BUILD', async () => {
-    const { ports, timeline } = stackSetup();
-    await runSlices(ports, 3);
-
-    for (const k of [1, 2, 3]) {
-      const writeIdx = timeline.findIndex((e) => {
-        if (e.kind !== 'write') return false;
-        const parsed = parseSlicePlanComment(e.body);
-        return parsed?.ok === true && parsed.plan.slices[k - 1]?.branch === branch(k);
-      });
-      const buildIdx = timeline.findIndex((e) => e.kind === 'build' && e.branch === branch(k));
-      expect(writeIdx).toBeGreaterThanOrEqual(0);
-      expect(writeIdx).toBeLessThan(buildIdx);
-    }
   });
 
   it('branches slice 1 from parentBaseRef when set', async () => {
@@ -310,7 +215,7 @@ describe('runIssue — stack mode builds one slice per run (ADR-0161)', () => {
     checkPhase
       .mockReset()
       .mockResolvedValueOnce(CHECK_OK)
-      .mockResolvedValue({ passed: false, summary: { ...CHECK_SUMMARY, failures: 1 }, reworkRounds: 0 });
+      .mockResolvedValue({ passed: false, summary: { ...CHECK_OK.summary, failures: 1 }, reworkRounds: 0 });
     const outcomes = await runSlices(ports, 2);
 
     expect(planned).toHaveLength(2);
@@ -362,16 +267,11 @@ describe('runIssue — stack mode builds one slice per run (ADR-0161)', () => {
     expect(built).toEqual([]);
   });
 
-  it('parks fail when the slice branch cannot be created', async () => {
-    const { ports, built } = stackSetup({ branchError: new Error('bad ref') });
-    const outcome = await runIssue(baseRequest(), policy, ports);
-
-    expect(outcome).toMatchObject({ state: 'parked', reason: 'fail' });
-    expect(built).toEqual([]);
-  });
-
-  it('parks fail when recording the branch in the plan comment fails', async () => {
-    const { ports, built } = stackSetup({ recordError: new Error('boom') });
+  it.each([
+    ['the slice branch cannot be created', { branchError: new Error('bad ref') }],
+    ['recording the branch in the plan comment fails', { recordError: new Error('boom') }],
+  ])('parks fail when %s', async (_name, opts) => {
+    const { ports, built } = stackSetup(opts);
     const outcome = await runIssue(baseRequest(), policy, ports);
 
     expect(outcome).toMatchObject({ state: 'parked', reason: 'fail' });
@@ -384,25 +284,6 @@ describe('runIssue — stack mode builds one slice per run (ADR-0161)', () => {
 
     expect(planned).toHaveLength(1);
     expect(branches).toEqual([]);
-  });
-
-  it("opens slice 2 on slice 1's branch (#3348)", async () => {
-    const { ports, shipped } = stackSetup();
-    await runSlices(ports, 3);
-
-    expect(shipped.map((o) => o.stack?.base)).toEqual(['main', branch(1), branch(2)]);
-    expect(shipped[1]!.stack).toMatchObject({ index: 2, count: 3 });
-  });
-
-  it('never ships a branch created from a parent slice on main (#3348)', async () => {
-    const { ports, branches, shipped } = stackSetup();
-    await runSlices(ports, 3);
-
-    for (const [o] of branches) {
-      if (o.startPoint === 'origin/main') continue;
-      const match = shipped.find((s) => s.branch === o.branch);
-      expect(match?.stack?.base).toBe(o.startPoint);
-    }
   });
 
   it("rewrites slice 1's PR when slice 2 opens (#3348)", async () => {

@@ -60,8 +60,6 @@ export const h = {
   harnessProbes: [] as any[],
   costs: [] as any[],
   costSinkCallback: undefined as ((entry: any) => void) | undefined,
-  trailingSpend: 10,
-  subscriptionUsage: null as { fiveHourUtilization: number; fiveHourResetsAt: string | null } | null,
   routerResolve: (_route: string): string | undefined => 'claude-model',
   factoryConfig: {
     merge: { auto: false, comment: '' },
@@ -123,7 +121,6 @@ export function paths() {
     reports: join(state, 'reports'),
     runs: join(state, 'runs'),
     steering: join(state, 'steering'),
-    kpiHistory: join(state, 'kpi-history.jsonl'),
     classifierOutcomes: join(state, 'classifier-outcomes.jsonl'),
     breaker: join(state, 'breaker.json'),
     baseHold: join(state, 'base-hold.json'),
@@ -234,7 +231,6 @@ export const inertGitOps: Pick<
 export function makeInternalFakes() {
   return {
     watchChecks: vi.fn(async () => 'success') as any,
-    createLocalSmallDryRun: vi.fn(async () => ({ planPath: '/tmp/plan.md', contextPath: '/tmp/ctx.md' })) as any,
     readCosts: vi.fn(() => h.costs) as any,
     sweepWorktrees: vi.fn(async () => h.gcReport) as any,
     releaseStaleClaims: vi.fn(async () => h.staleClaims) as any,
@@ -256,7 +252,6 @@ export function makeInternalFakes() {
   } satisfies Pick<
     CliDeps,
     | 'watchChecks'
-    | 'createLocalSmallDryRun'
     | 'readCosts'
     | 'sweepWorktrees'
     | 'releaseStaleClaims'
@@ -327,11 +322,6 @@ export function makeCoreFakes() {
         getModelsInTier: () => ['claude-model'],
       };
     }) as any,
-    // Usage / reports.
-    estimateTrailingSpend: vi.fn(() => h.trailingSpend) as any,
-    formatUsageReport: vi.fn(() => 'USAGE REPORT'),
-    watchUsage: vi.fn(async () => {}) as any,
-    fetchSubscriptionUsage: vi.fn(async () => h.subscriptionUsage) as any,
     diagnoseModels: vi.fn(() => h.diagnoses) as any,
     probeDeclaredHarnesses: vi.fn(() => h.harnessProbes) as any,
     writeLocalRunReport: vi.fn(async () => ({ path: '/tmp/report.md' })) as any,
@@ -343,10 +333,6 @@ export function makeCoreFakes() {
     | 'isCommandAvailable'
     | 'defaultFindPortListeners'
     | 'reapOrphanProcesses'
-    | 'estimateTrailingSpend'
-    | 'formatUsageReport'
-    | 'watchUsage'
-    | 'fetchSubscriptionUsage'
     | 'diagnoseModels'
     | 'probeDeclaredHarnesses'
     | 'writeLocalRunReport'

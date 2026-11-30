@@ -40,22 +40,11 @@ export const HELP_GROUPS: readonly HelpGroup[] = [
   { heading: 'Queue:', commands: ['queue', 'unpark', 'triage', 'check', 'draft', 'feedback', 'filing'] },
   {
     heading: 'Observe:',
-    commands: ['status', 'runs', 'logs', 'tui', 'cost', 'usage', 'kpis', 'classifier', 'report', 'risk', 'garden'],
+    commands: ['status', 'runs', 'logs', 'tui', 'cost', 'classifier', 'report', 'risk', 'garden'],
   },
   {
     heading: 'Advanced / experimental:',
-    commands: [
-      'worktree',
-      'breaker',
-      'baseline',
-      'reset',
-      'daemon',
-      'self-update',
-      'proxy',
-      'agent-job',
-      'local-small-dry-run',
-      'local-small-overnight',
-    ],
+    commands: ['worktree', 'breaker', 'baseline', 'reset', 'daemon', 'self-update', 'proxy', 'agent-job'],
   },
 ];
 

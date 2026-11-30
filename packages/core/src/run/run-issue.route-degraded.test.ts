@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Octokit } from '@octokit/rest';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
@@ -15,18 +14,9 @@ import { ModelRouter } from '../router/index.js';
 import { scoreSpec } from '../eval/score.js';
 import { parseSpec, writeSpec } from '../spec/index.js';
 import { recordArgs } from '../test-support/recorders.js';
-import type { WorkRequest } from '../work/index.js';
 import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+import { breakerPath, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue } from './run-issue.js';
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -75,22 +65,7 @@ afterAll(() => tempDirs.cleanup());
 let counter = 0;
 const specPath = (n: number) => join(dir, `spec-${n}.md`);
 
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
+const request = runRequest({ failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' } });
 
 const policy: RunPolicy = {
   models: { version: 1, models: {}, tiers: {}, failover: request.failover as never, routingRules: {} } as never,
@@ -100,7 +75,6 @@ const policy: RunPolicy = {
     runtime: 'auto',
     network: { allow: [] },
     resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
   },
   budget: {},
   effective: {} as RunPolicy['effective'],
@@ -109,7 +83,7 @@ const policy: RunPolicy = {
 async function run(opts: { openDuringPlan: boolean }) {
   counter += 1;
   const spec = specPath(counter);
-  const breaker = new ProviderBreaker(join(dir, `breaker-${counter}.json`));
+  const breaker = new ProviderBreaker(breakerPath());
   const events: Array<[string, string]> = [];
   let specAtBuild: string | undefined;
   const { calls: planned, fn: planPhase } = recordArgs<typeof realPlanPhase>(async () => {
@@ -121,13 +95,10 @@ async function run(opts: { openDuringPlan: boolean }) {
     specAtBuild = readFileSync(spec, 'utf8');
     return { ok: true, model: 'm', route: o.route } satisfies BuildResult;
   });
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router: routerWith({ 'codex-build': CODEX, 'claude-build': CLAUDE }),
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
     events: () => (type: string, msg: string) => events.push([type, msg]),
     breaker,
-    resolveConstitution: () => null,
     planPhase,
     buildPhase,
     checkPhase: vi.fn<typeof realCheckPhase>().mockResolvedValue({
@@ -136,7 +107,7 @@ async function run(opts: { openDuringPlan: boolean }) {
       reworkRounds: 0,
     } satisfies CheckPhaseResult),
     shipPhase: vi.fn<typeof realShipPhase>().mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult),
-  };
+  });
   await runIssue({ ...request, specPath: spec }, policy, ports);
   return { events, planned, built, spec, specAtBuild, call: built[0]?.[0] };
 }

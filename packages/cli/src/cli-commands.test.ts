@@ -20,7 +20,6 @@ import { FACTORYD_LABEL, factorydFiles } from './cli/daemon.js';
 import { HELP_GROUPS, OTHER_GROUP } from './cli/help-groups.js';
 import { CliExitError, cmdConstitution, LaneParkError, ghRepoViewFailureMessage } from './cli/index.js';
 import {
-  cmdUsage,
   coreFakes,
   errored,
   exitSpy,
@@ -28,7 +27,6 @@ import {
   installCliCommandsHarness,
   checkResumeBaseDrift,
   logged,
-  logSpy,
   ops,
   paths,
   phases,
@@ -689,119 +687,6 @@ describe('cli commands (via main dispatch)', () => {
     it('exits 2 when --branch-prefix has no letters or digits', async () => {
       const res = await runMain('reset', '5', '--branch-prefix', '!!!');
       expect(res).toEqual({ exited: true, code: 2 });
-    });
-  });
-
-  describe('local-small-dry-run', () => {
-    it('creates the dry-run plan and context and prints their paths', async () => {
-      const res = await runMain('local-small-dry-run', '5');
-      expect(res.exited).toBe(false);
-      const out = logged();
-      expect(out).toContain('/tmp/plan.md');
-      expect(out).toContain('/tmp/ctx.md');
-    });
-  });
-
-  describe('local-small-overnight', () => {
-    it('exits 2 mentioning the expected path when the queue file is missing', async () => {
-      const res = await runMain('local-small-overnight');
-      expect(res).toEqual({ exited: true, code: 2 });
-      expect(errored()).toContain(join(paths().state, 'local-small', 'overnight-queue'));
-    });
-
-    it('exits 2 when the queue file has only malformed lines', async () => {
-      const queueDir = join(paths().state, 'local-small');
-      mkdirSync(queueDir, { recursive: true });
-      writeFileSync(join(queueDir, 'overnight-queue'), 'not a valid line\n');
-      const res = await runMain('local-small-overnight');
-      expect(res).toEqual({ exited: true, code: 2 });
-      expect(errored()).toContain('malformed');
-    });
-
-    it('runs the happy path: ships the queued issue and records it as ready', async () => {
-      h.diagnoses = [
-        { model: 'w', provider: 'openai', tiers: ['worker'], reachable: true, experimental: false, reason: 'ok' },
-      ];
-      const queueDir = join(paths().state, 'local-small');
-      mkdirSync(queueDir, { recursive: true });
-      writeFileSync(join(queueDir, 'overnight-queue'), 'overnight 5\n');
-
-      const res = await runMain('local-small-overnight');
-
-      expect(res.exited).toBe(false);
-      expect(logged()).toContain('overnight ready: 1');
-
-      const state = JSON.parse(readFileSync(join(queueDir, 'overnight-state.json'), 'utf-8'));
-      expect(state.items).toEqual([expect.objectContaining({ issue: 5, status: 'ready' })]);
-    });
-
-    it('exits 4 mentioning halted when preflight fails', async () => {
-      h.claudeAvailable = false;
-      const queueDir = join(paths().state, 'local-small');
-      mkdirSync(queueDir, { recursive: true });
-      writeFileSync(join(queueDir, 'overnight-queue'), 'overnight 5\n');
-
-      const res = await runMain('local-small-overnight');
-
-      expect(res).toEqual({ exited: true, code: 4 });
-      expect(errored()).toContain('halted');
-    });
-
-    it('exits 4 mentioning no reachable local worker when no worker-tier model is reachable', async () => {
-      h.diagnoses = [
-        { model: 'w', provider: 'openai', tiers: ['worker'], reachable: false, experimental: false, reason: 'no key' },
-      ];
-      const queueDir = join(paths().state, 'local-small');
-      mkdirSync(queueDir, { recursive: true });
-      writeFileSync(join(queueDir, 'overnight-queue'), 'overnight 5\n');
-
-      const res = await runMain('local-small-overnight');
-
-      expect(res).toEqual({ exited: true, code: 4 });
-      expect(errored()).toContain('no reachable local worker model');
-    });
-
-    it('parks an item, reports it, and logs overnight-park when shipIssue escalates', async () => {
-      h.diagnoses = [
-        { model: 'w', provider: 'openai', tiers: ['worker'], reachable: true, experimental: false, reason: 'ok' },
-      ];
-      h.planResult = { ok: false, route: 'claude', escalate: 'needs human' };
-      const queueDir = join(paths().state, 'local-small');
-      mkdirSync(queueDir, { recursive: true });
-      writeFileSync(join(queueDir, 'overnight-queue'), 'overnight 5\n');
-
-      const res = await runMain('local-small-overnight');
-
-      expect(res.exited).toBe(false);
-      expect(logged()).toContain('overnight parked: 1');
-      expect(logged()).toContain('parked');
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('overnight-park');
-
-      const state = JSON.parse(readFileSync(join(queueDir, 'overnight-state.json'), 'utf-8'));
-      expect(state.items).toEqual([expect.objectContaining({ issue: 5, status: 'parked' })]);
-    });
-
-    // Regression (#681): the curated overnight queue needs a human to prune it —
-    // a closed issue maps to 'parked', not 'ready' or 'failed'.
-    it('parks a closed issue for a human, reports it, and logs overnight-park', async () => {
-      h.diagnoses = [
-        { model: 'w', provider: 'openai', tiers: ['worker'], reachable: true, experimental: false, reason: 'ok' },
-      ];
-      h.octokit.rest.issues.get = vi.fn(async () => ({ data: { title: 'Fix the bug', state: 'closed' } }));
-      const queueDir = join(paths().state, 'local-small');
-      mkdirSync(queueDir, { recursive: true });
-      writeFileSync(join(queueDir, 'overnight-queue'), 'overnight 5\n');
-
-      const res = await runMain('local-small-overnight');
-
-      expect(res.exited).toBe(false);
-      expect(logged()).toContain('overnight parked: 1');
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('skipped-already-closed');
-
-      const state = JSON.parse(readFileSync(join(queueDir, 'overnight-state.json'), 'utf-8'));
-      expect(state.items).toEqual([expect.objectContaining({ issue: 5, status: 'parked' })]);
     });
   });
 
@@ -1823,33 +1708,6 @@ describe('CliExitError (direct command invocation)', () => {
     });
     expect(exitSpy).not.toHaveBeenCalled();
   });
-
-  it('cmdUsage() rejects with code 2 when FACTORY_USAGE_CAP is invalid', async () => {
-    trackEnv('FACTORY_USAGE_CAP');
-    process.env.FACTORY_USAGE_CAP = '-5';
-    await expect(cmdUsage(coreFakes)).rejects.toMatchObject({
-      name: 'CliExitError',
-      code: 2,
-      message: expect.stringContaining('FACTORY_USAGE_CAP'),
-    });
-    expect(exitSpy).not.toHaveBeenCalled();
-  });
-
-  it('cmdUsage() prints the real subscription usage plus the heuristic comparison when the subscription signal is available', async () => {
-    h.subscriptionUsage = { fiveHourUtilization: 42, fiveHourResetsAt: '2026-07-15T18:00:00Z' };
-    await cmdUsage(coreFakes);
-    const logged = logSpy.mock.calls.map((c: any[]) => c[0]).join('\n');
-    expect(logged).toContain('5h subscription usage: 42% of plan limit, resets 2026-07-15T18:00:00Z');
-    expect(logged).toContain('heuristic list-price estimate: USAGE REPORT');
-  });
-
-  it('cmdUsage() falls back to the heuristic with a warning when the subscription signal is unavailable', async () => {
-    h.subscriptionUsage = null;
-    await cmdUsage(coreFakes);
-    const logged = logSpy.mock.calls.map((c: any[]) => c[0]).join('\n');
-    expect(logged).toContain('real subscription usage unavailable');
-    expect(logged).toContain('USAGE REPORT');
-  });
 });
 
 // ===========================================================================
@@ -1868,17 +1726,14 @@ describe('parseIssueArg rejects unsafe integers across commands', () => {
 });
 
 // ===========================================================================
-describe('parseIssueArg wired into ship/land/local-small-dry-run', () => {
-  it.each(['ship', 'land', 'local-small-dry-run'])(
-    "'%s abc' fails before any GitHub or git work runs",
-    async (command) => {
-      const res = await runMain(command, 'abc');
-      expect(res).toEqual({ exited: true, code: 2 });
-      expect(errored()).toContain("invalid issue argument 'abc'");
-      expect(h.octokit.rest.issues.get).not.toHaveBeenCalled();
-      expect(h.octokit.rest.pulls.list).not.toHaveBeenCalled();
-    },
-  );
+describe('parseIssueArg wired into ship/land', () => {
+  it.each(['ship', 'land'])("'%s abc' fails before any GitHub or git work runs", async (command) => {
+    const res = await runMain(command, 'abc');
+    expect(res).toEqual({ exited: true, code: 2 });
+    expect(errored()).toContain("invalid issue argument 'abc'");
+    expect(h.octokit.rest.issues.get).not.toHaveBeenCalled();
+    expect(h.octokit.rest.pulls.list).not.toHaveBeenCalled();
+  });
 });
 
 // ===========================================================================

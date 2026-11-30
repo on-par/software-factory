@@ -2,8 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Octokit } from '@octokit/rest';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { ProviderOrder } from '../config/provider-order.js';
@@ -12,23 +11,12 @@ import { recordArgs } from '../test-support/recorders.js';
 import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
 import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
 import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouterError } from '../router/executor-error.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
 import { makeRepo } from '../test-support/git-repo.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+import { breakerPath, CHECK_OK, PLAN_OK, runPolicy, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue, type RunRequest } from './run-issue.js';
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -76,52 +64,22 @@ const capError = (model: string) =>
 const rateLimitError = (model: string) =>
   new ModelRouterError('cap', 'rate_limit', [{ model, reason: 'rate_limit', ok: false }]);
 
+const failover = { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' };
+const planOk = (model = 'm'): PlanResult => ({ ...PLAN_OK, route: 'claude', model });
+
+function commitPartial(repo: string): void {
+  writeFileSync(join(repo, 'partial.ts'), 'half');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'partial');
+}
+
 const tempDirs = createTempDirs();
 const dir = tempDirs.makeSync('run-issue-provider-failover-');
 afterAll(() => tempDirs.cleanup());
-let counter = 0;
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-  providerOrder: ORDER,
-};
-
-const policy: RunPolicy = {
-  models: { version: 1, models: {}, tiers: {}, failover: request.failover as never, routingRules: {} } as never,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
-
-const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
-};
 
 interface Setup {
   openProviders?: string[];
@@ -133,8 +91,7 @@ interface Setup {
 }
 
 async function run(setup: Setup = {}) {
-  counter += 1;
-  const breaker = new ProviderBreaker(join(dir, `breaker-${counter}.json`));
+  const breaker = new ProviderBreaker(breakerPath());
   for (const provider of setup.openProviders ?? []) await breaker.open(provider, 'usage_cap', 60 * 60_000);
   const events: Array<[string, string]> = [];
   const failovers: unknown[] = [];
@@ -147,16 +104,9 @@ async function run(setup: Setup = {}) {
     skipCalls.push(providers);
     original(providers);
   };
-  const { calls: plans, fn: planPhase } = recordArgs<typeof realPlanPhase>(async (opts): Promise<PlanResult> => {
-    if (setup.plan) return setup.plan(plans.length, opts);
-    return {
-      ok: true,
-      route: 'claude',
-      specPath: '/tmp/wt/spec.md',
-      model: opts.modelOverride ?? 'm',
-      designArtifact: null,
-    } satisfies PlanResult;
-  });
+  const { calls: plans, fn: planPhase } = recordArgs<typeof realPlanPhase>(async (opts): Promise<PlanResult> =>
+    setup.plan ? setup.plan(plans.length, opts) : planOk(opts.modelOverride),
+  );
   const { calls: builds, fn: buildPhase } = recordArgs<typeof realBuildPhase>(async (opts): Promise<BuildResult> => {
     if (setup.build) return setup.build(builds.length, opts);
     return { ok: true, model: opts.modelOverride ?? 'm', route: opts.route };
@@ -164,25 +114,22 @@ async function run(setup: Setup = {}) {
   const { calls: checks, fn: checkPhase } = recordArgs<typeof realCheckPhase>(async (): Promise<CheckPhaseResult> => {
     return setup.check ? setup.check(checks.length, () => stageSkip) : CHECK_OK;
   });
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router,
-    octokit: {} as Octokit,
     workspace: {
       path: setup.workspace ?? makeRepo(tempDirs, 'run-issue-repo-', { 'a.txt': 'a' }),
       dispose: async () => {},
-    } as Workspace,
+    },
     events: () => (type: string, msg: string, extra?: { providerFailover?: unknown }) => {
       events.push([type, msg]);
       if (type === 'provider_failover') failovers.push(extra?.providerFailover);
     },
     breaker,
-    resolveConstitution: () => null,
     planPhase,
     buildPhase,
     checkPhase,
-    shipPhase: vi.fn<typeof realShipPhase>().mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult),
-  };
-  const outcome = await runIssue({ ...request, ...setup.request }, policy, ports);
+  });
+  const outcome = await runIssue(runRequest({ failover, providerOrder: ORDER, ...setup.request }), runPolicy(), ports);
   return { outcome, events, failovers, plans, builds, checks, skipCalls, workspace: ports.workspace.path };
 }
 
@@ -203,9 +150,7 @@ describe('runIssue — provider failover at the phase boundary (#3338)', () => {
           route: opts.route,
         });
         if (call === 1) {
-          writeFileSync(join(repo, 'partial.ts'), 'half');
-          git(repo, 'add', '.');
-          git(repo, 'commit', '-q', '-m', 'partial');
+          commitPartial(repo);
           throw capError('claude-worker');
         }
         return { ok: true, model: opts.modelOverride ?? 'm', route: opts.route };
@@ -239,13 +184,7 @@ describe('runIssue — provider failover at the phase boundary (#3338)', () => {
       request: { modelPins: { sources: {}, plan: 'claude-boss' } },
       plan: async (call, opts) => {
         if (call === 1) throw capError('claude-boss');
-        return {
-          ok: true,
-          route: 'claude',
-          specPath: '/tmp/wt/spec.md',
-          model: opts.modelOverride ?? 'm',
-          designArtifact: null,
-        } satisfies PlanResult;
+        return planOk(opts.modelOverride);
       },
     });
     expect(outcome.state).toBe('ready');
@@ -322,9 +261,7 @@ describe('runIssue — provider failover at the phase boundary (#3338)', () => {
         heads.push(git(repo, 'rev-parse', 'HEAD'));
         skipsDuring.push(skip());
         if (call === 1) {
-          writeFileSync(join(repo, 'partial.ts'), 'half');
-          git(repo, 'add', '.');
-          git(repo, 'commit', '-q', '-m', 'partial');
+          commitPartial(repo);
           throw capError('claude-worker');
         }
         return CHECK_OK;

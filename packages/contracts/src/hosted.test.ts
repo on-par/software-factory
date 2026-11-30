@@ -46,199 +46,99 @@ const baseResult = {
   finishedAt: '2026-08-19T01:00:00.000Z',
 };
 
-describe('HostedJobRequestSchema', () => {
-  it('parses a fully-populated request', () => {
-    expect(HostedJobRequestSchema.parse(baseRequest)).toEqual(baseRequest);
+const baseArtifact = { name: 'build.log', ref: '/artifacts/job-1/build.log', kind: 'log' };
+
+const baseBundle = {
+  provider: 'codex-oauth',
+  jobId: 'job-1',
+  mountPath: '/root/.codex',
+  secrets: [{ name: 'oauth_token', handle: 'handle-1' }],
+};
+
+const schemas = {
+  request: [HostedJobRequestSchema, baseRequest],
+  lease: [RunnerLeaseSchema, baseLease],
+  event: [HostedJobEventSchema, baseEvent],
+  result: [HostedJobResultSchema, baseResult],
+  artifact: [HostedArtifactRefSchema, baseArtifact],
+  bundle: [ProviderSessionBundleSchema, baseBundle],
+} as const;
+
+type SchemaKey = keyof typeof schemas;
+
+describe('hosted contract schemas', () => {
+  it('round-trips each fixture through serde', () => {
+    expect(deserialize(HostedJobRequestSchema, serialize(HostedJobRequestSchema, baseRequest))).toEqual(baseRequest);
+    expect(deserialize(RunnerLeaseSchema, serialize(RunnerLeaseSchema, baseLease))).toEqual(baseLease);
+    expect(deserialize(HostedJobEventSchema, serialize(HostedJobEventSchema, baseEvent))).toEqual(baseEvent);
+    expect(deserialize(HostedJobResultSchema, serialize(HostedJobResultSchema, baseResult))).toEqual(baseResult);
+    expect(deserialize(ProviderSessionBundleSchema, serialize(ProviderSessionBundleSchema, baseBundle))).toEqual(
+      baseBundle,
+    );
   });
 
-  it('rejects a missing jobId', () => {
-    const { jobId: _jobId, ...withoutJobId } = baseRequest;
-    expect(() => HostedJobRequestSchema.parse(withoutJobId)).toThrow();
+  it.each(Object.keys(schemas) as SchemaKey[])('%s parses its base fixture', (key) => {
+    const [schema, base] = schemas[key];
+    expect(schema.parse(base)).toEqual(base);
   });
 
-  it('rejects a missing requiredCapabilities', () => {
-    const { requiredCapabilities: _requiredCapabilities, ...withoutCapabilities } = baseRequest;
-    expect(() => HostedJobRequestSchema.parse(withoutCapabilities)).toThrow();
+  it.each<[SchemaKey, Record<string, unknown>]>([
+    ['request', { status: 'canceled' }],
+    ['event', { type: 'cleaned' }],
+    ['event', { type: 'canceled' }],
+    ['event', { type: 'watchdog' }],
+    ['result', { outcome: 'canceled', summary: 'hosted job canceled: operator request' }],
+    [
+      'result',
+      {
+        outcome: 'failed',
+        exitCode: 1,
+        failurePhase: 'run',
+        logsTail: 'last 2000 chars of logs',
+        artifacts: [{ name: 'build.log', ref: '/artifacts/job-1/build.log', kind: 'log', sizeBytes: 128 }],
+      },
+    ],
+    ['artifact', { sizeBytes: 42, sha256: 'deadbeef' }],
+    ['bundle', { provider: 'claude-code-oauth' }],
+    ['bundle', { provider: 'opencode-go-oauth' }],
+    ['bundle', { provider: 'pi-dev' }],
+  ])('%s accepts %j', (key, patch) => {
+    const [schema, base] = schemas[key];
+    const value = { ...base, ...patch };
+    expect(schema.parse(value)).toEqual(value);
   });
 
-  it('rejects an unknown status', () => {
-    expect(() => HostedJobRequestSchema.parse({ ...baseRequest, status: 'exploded' })).toThrow();
-  });
-
-  it('parses a canceled status (#903)', () => {
-    const canceled = { ...baseRequest, status: 'canceled' };
-    expect(HostedJobRequestSchema.parse(canceled)).toEqual(canceled);
-  });
-});
-
-describe('RunnerLeaseSchema', () => {
-  it('parses a full lease', () => {
-    expect(RunnerLeaseSchema.parse(baseLease)).toEqual(baseLease);
-  });
-
-  it('rejects a missing heartbeatIntervalMs', () => {
-    const { heartbeatIntervalMs: _heartbeatIntervalMs, ...withoutHeartbeat } = baseLease;
-    expect(() => RunnerLeaseSchema.parse(withoutHeartbeat)).toThrow();
-  });
-
-  it('rejects a non-positive heartbeatIntervalMs', () => {
-    expect(() => RunnerLeaseSchema.parse({ ...baseLease, heartbeatIntervalMs: 0 })).toThrow();
-  });
-
-  it('round-trips through serialize/deserialize', () => {
-    const raw = serialize(RunnerLeaseSchema, baseLease);
-    expect(deserialize(RunnerLeaseSchema, raw)).toEqual(baseLease);
-  });
-});
-
-describe('HostedJobEventSchema', () => {
-  it('parses a full event', () => {
-    expect(HostedJobEventSchema.parse(baseEvent)).toEqual(baseEvent);
-  });
-
-  it('rejects a missing message', () => {
-    const { message: _message, ...withoutMessage } = baseEvent;
-    expect(() => HostedJobEventSchema.parse(withoutMessage)).toThrow();
-  });
-
-  it('rejects an unknown type', () => {
-    expect(() => HostedJobEventSchema.parse({ ...baseEvent, type: 'unknown' })).toThrow();
-  });
-
-  it('parses a cleaned event', () => {
-    expect(HostedJobEventSchema.parse({ ...baseEvent, type: 'cleaned' })).toEqual({ ...baseEvent, type: 'cleaned' });
-  });
-
-  it('parses a canceled event', () => {
-    expect(HostedJobEventSchema.parse({ ...baseEvent, type: 'canceled' })).toEqual({ ...baseEvent, type: 'canceled' });
-  });
-
-  it('parses a watchdog event', () => {
-    expect(HostedJobEventSchema.parse({ ...baseEvent, type: 'watchdog' })).toEqual({ ...baseEvent, type: 'watchdog' });
-  });
-
-  it('rejects an unknown severity', () => {
-    expect(() => HostedJobEventSchema.parse({ ...baseEvent, severity: 'critical' })).toThrow();
-  });
-
-  it('round-trips through serialize/deserialize', () => {
-    const raw = serialize(HostedJobEventSchema, baseEvent);
-    expect(deserialize(HostedJobEventSchema, raw)).toEqual(baseEvent);
-  });
-});
-
-describe('HostedJobResultSchema', () => {
-  it('parses a full result', () => {
-    expect(HostedJobResultSchema.parse(baseResult)).toEqual(baseResult);
-  });
-
-  it('rejects a missing summary', () => {
-    const { summary: _summary, ...withoutSummary } = baseResult;
-    expect(() => HostedJobResultSchema.parse(withoutSummary)).toThrow();
-  });
-
-  it('rejects an unknown outcome', () => {
-    expect(() => HostedJobResultSchema.parse({ ...baseResult, outcome: 'exploded' })).toThrow();
-  });
-
-  it('round-trips through serialize/deserialize', () => {
-    const raw = serialize(HostedJobResultSchema, baseResult);
-    expect(deserialize(HostedJobResultSchema, raw)).toEqual(baseResult);
-  });
-
-  it('parses a result with exitCode, failurePhase, logsTail, and artifacts (back-compat additive)', () => {
-    const richResult = {
-      ...baseResult,
-      outcome: 'failed',
-      exitCode: 1,
-      failurePhase: 'run',
-      logsTail: 'last 2000 chars of logs',
-      artifacts: [{ name: 'build.log', ref: '/artifacts/job-1/build.log', kind: 'log', sizeBytes: 128 }],
-    };
-    expect(HostedJobResultSchema.parse(richResult)).toEqual(richResult);
-  });
-
-  it('rejects an unknown failurePhase', () => {
-    expect(() => HostedJobResultSchema.parse({ ...baseResult, failurePhase: 'deploy' })).toThrow();
-  });
-
-  it('parses a canceled outcome (#903)', () => {
-    const canceledResult = { ...baseResult, outcome: 'canceled', summary: 'hosted job canceled: operator request' };
-    expect(HostedJobResultSchema.parse(canceledResult)).toEqual(canceledResult);
-  });
-});
-
-describe('HostedArtifactRefSchema', () => {
-  const baseArtifact = { name: 'build.log', ref: '/artifacts/job-1/build.log', kind: 'log' };
-
-  it('parses a minimal artifact ref', () => {
-    expect(HostedArtifactRefSchema.parse(baseArtifact)).toEqual(baseArtifact);
-  });
-
-  it('parses an artifact ref with sizeBytes and sha256', () => {
-    const full = { ...baseArtifact, sizeBytes: 42, sha256: 'deadbeef' };
-    expect(HostedArtifactRefSchema.parse(full)).toEqual(full);
-  });
-
-  it('rejects a missing ref', () => {
-    const { ref: _ref, ...withoutRef } = baseArtifact;
-    expect(() => HostedArtifactRefSchema.parse(withoutRef)).toThrow();
-  });
-
-  it('rejects a negative sizeBytes', () => {
-    expect(() => HostedArtifactRefSchema.parse({ ...baseArtifact, sizeBytes: -1 })).toThrow();
-  });
-});
-
-describe('ProviderSessionBundleSchema', () => {
-  const baseBundle = {
-    provider: 'codex-oauth',
-    jobId: 'job-1',
-    mountPath: '/root/.codex',
-    secrets: [{ name: 'oauth_token', handle: 'handle-1' }],
-  };
-
-  it.each(['codex-oauth', 'claude-code-oauth', 'opencode-go-oauth', 'pi-dev'] as const)(
-    'parses a fully-populated bundle for provider %s',
-    (provider) => {
-      const bundle = { ...baseBundle, provider };
-      expect(ProviderSessionBundleSchema.parse(bundle)).toEqual(bundle);
-    },
-  );
-
-  it('rejects an unknown provider kind', () => {
-    expect(() => ProviderSessionBundleSchema.parse({ ...baseBundle, provider: 'nope' })).toThrow();
-  });
-
-  it('rejects an empty secrets array', () => {
-    expect(() => ProviderSessionBundleSchema.parse({ ...baseBundle, secrets: [] })).toThrow();
-  });
-
-  it('rejects a secret ref missing handle', () => {
-    expect(() => ProviderSessionBundleSchema.parse({ ...baseBundle, secrets: [{ name: 'oauth_token' }] })).toThrow();
-  });
-
-  it('round-trips through serialize/deserialize', () => {
-    const raw = serialize(ProviderSessionBundleSchema, baseBundle);
-    expect(deserialize(ProviderSessionBundleSchema, raw)).toEqual(baseBundle);
+  it.each<[SchemaKey, Record<string, unknown>]>([
+    ['request', { jobId: undefined }],
+    ['request', { requiredCapabilities: undefined }],
+    ['request', { status: 'exploded' }],
+    ['lease', { heartbeatIntervalMs: undefined }],
+    ['lease', { heartbeatIntervalMs: 0 }],
+    ['event', { message: undefined }],
+    ['event', { type: 'unknown' }],
+    ['event', { severity: 'critical' }],
+    ['result', { summary: undefined }],
+    ['result', { outcome: 'exploded' }],
+    ['result', { failurePhase: 'deploy' }],
+    ['artifact', { ref: undefined }],
+    ['artifact', { sizeBytes: -1 }],
+    ['bundle', { provider: 'nope' }],
+    ['bundle', { secrets: [] }],
+    ['bundle', { secrets: [{ name: 'oauth_token' }] }],
+  ])('%s rejects %j', (key, patch) => {
+    const [schema, base] = schemas[key];
+    expect(() => schema.parse({ ...base, ...patch })).toThrow();
   });
 });
 
 describe('hostedExecEnabled', () => {
-  it('returns false for an empty env', () => {
-    expect(hostedExecEnabled({})).toBe(false);
-  });
-
-  it("returns false for FACTORY_HOSTED_EXEC='0'", () => {
-    expect(hostedExecEnabled({ [HOSTED_EXEC_FLAG]: '0' })).toBe(false);
-  });
-
-  it("returns false for FACTORY_HOSTED_EXEC='true'", () => {
-    expect(hostedExecEnabled({ [HOSTED_EXEC_FLAG]: 'true' })).toBe(false);
-  });
-
-  it("returns true only for FACTORY_HOSTED_EXEC='1'", () => {
-    expect(hostedExecEnabled({ [HOSTED_EXEC_FLAG]: '1' })).toBe(true);
+  it.each([
+    [{}, false],
+    [{ [HOSTED_EXEC_FLAG]: '0' }, false],
+    [{ [HOSTED_EXEC_FLAG]: 'true' }, false],
+    [{ [HOSTED_EXEC_FLAG]: '1' }, true],
+  ])('%j -> %s', (env, expected) => {
+    expect(hostedExecEnabled(env)).toBe(expected);
   });
 });
 

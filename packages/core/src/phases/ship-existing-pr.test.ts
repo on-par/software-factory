@@ -96,28 +96,18 @@ describe('shipPhase existing PR push (#1813)', () => {
     expect(logs.some(([type]) => type === 'ready')).toBe(true);
   });
 
-  it('fails closed before evidence when the push to the open PR is rejected', async () => {
-    const { result, events, logs } = await ship({
-      remoteBefore: STALE,
-      remoteAfterPush: STALE,
-      pushError: Object.assign(new Error('push failed'), { stderr: '! [rejected] HEAD -> x (non-fast-forward)' }),
-    });
-
+  it.each([
+    [
+      'the push to the open PR is rejected',
+      Object.assign(new Error('push failed'), { stderr: '! [rejected] HEAD -> x (non-fast-forward)' }),
+      ['non-fast-forward'],
+    ],
+    ['the remote head still differs after pushing to the open PR', undefined, [STALE, LOCAL]],
+  ])('fails closed before evidence when %s', async (_label, pushError, reasons) => {
+    const { result, events, logs } = await ship({ remoteBefore: STALE, remoteAfterPush: STALE, pushError });
     expect(result.ok).toBe(false);
     expect(result.prNumber).toBe(123);
-    expect(result.reason).toContain('non-fast-forward');
-    expect(events).not.toContain('issues.createComment');
-    expect(events).not.toContain('graphql');
-    expect(logs.some(([type]) => type === 'ready')).toBe(false);
-  });
-
-  it('fails closed when the remote head still differs after pushing to the open PR', async () => {
-    const { result, events, logs } = await ship({ remoteBefore: STALE, remoteAfterPush: STALE });
-
-    expect(result.ok).toBe(false);
-    expect(result.prNumber).toBe(123);
-    expect(result.reason).toContain(STALE);
-    expect(result.reason).toContain(LOCAL);
+    for (const reason of reasons) expect(result.reason).toContain(reason);
     expect(events).not.toContain('issues.createComment');
     expect(events).not.toContain('graphql');
     expect(logs.some(([type]) => type === 'ready')).toBe(false);
@@ -126,6 +116,7 @@ describe('shipPhase existing PR push (#1813)', () => {
 
 describe('pushAndVerifyRemoteHead (#1813)', () => {
   const SHA = 'c'.repeat(40);
+  const OTHER = 'd'.repeat(40);
   const makeRun = (opts: { push?: Error; remote?: string; head?: string | Error }) => async (command: string) => {
     if (command.startsWith('git push')) {
       if (opts.push) throw opts.push;
@@ -138,34 +129,22 @@ describe('pushAndVerifyRemoteHead (#1813)', () => {
     return { stdout: opts.remote === undefined ? '' : `${opts.remote}\trefs/heads/b\n` };
   };
 
-  it('reports pushed when the remote head matches', async () => {
-    expect(await pushAndVerifyRemoteHead(makeRun({ remote: SHA }), '/w', 'b', 'git push')).toEqual({
-      status: 'pushed',
-      localSha: SHA,
-      remoteSha: SHA,
-    });
-  });
-
-  it('reports push-failed with the classified kind', async () => {
-    const push = Object.assign(new Error('x'), { stderr: '! [rejected] (non-fast-forward)' });
-    const out = await pushAndVerifyRemoteHead(makeRun({ push }), '/w', 'b', 'git push');
-    expect(out).toMatchObject({ status: 'push-failed', kind: 'non-fast-forward' });
-  });
-
-  it('reports mismatch when the remote head differs', async () => {
-    const other = 'd'.repeat(40);
-    expect(await pushAndVerifyRemoteHead(makeRun({ remote: other }), '/w', 'b', 'git push')).toEqual({
-      status: 'mismatch',
-      localSha: SHA,
-      remoteSha: other,
-    });
-  });
-
-  it('reports unreadable when the remote head cannot be read', async () => {
-    const noRef = await pushAndVerifyRemoteHead(makeRun({}), '/w', 'b', 'git push');
-    expect(noRef).toMatchObject({ status: 'unreadable', localSha: SHA });
-    const noHead = await pushAndVerifyRemoteHead(makeRun({ head: new Error('boom') }), '/w', 'b', 'git push');
-    expect(noHead).toMatchObject({ status: 'unreadable' });
+  it.each([
+    ['pushed when the remote head matches', { remote: SHA }, { status: 'pushed', localSha: SHA, remoteSha: SHA }],
+    [
+      'push-failed with the classified kind',
+      { push: Object.assign(new Error('x'), { stderr: '! [rejected] (non-fast-forward)' }) },
+      { status: 'push-failed', kind: 'non-fast-forward' },
+    ],
+    [
+      'mismatch when the remote head differs',
+      { remote: OTHER },
+      { status: 'mismatch', localSha: SHA, remoteSha: OTHER },
+    ],
+    ['unreadable when the remote ref is missing', {}, { status: 'unreadable', localSha: SHA }],
+    ['unreadable when HEAD cannot be read', { head: new Error('boom') }, { status: 'unreadable' }],
+  ])('reports %s', async (_label, opts, expected) => {
+    expect(await pushAndVerifyRemoteHead(makeRun(opts), '/w', 'b', 'git push')).toMatchObject(expected);
   });
 });
 
@@ -181,24 +160,21 @@ describe('checkRemoteIsAncestor (#1815)', () => {
       'a'.repeat(40),
     );
 
-  it('reports ancestor when merge-base resolves', async () => {
-    expect(await check()).toEqual({ status: 'ancestor' });
-  });
-
-  it('reports diverged on exit code 1', async () => {
-    expect(await check(Object.assign(new Error('Command failed'), { code: 1 }))).toEqual({ status: 'diverged' });
-  });
-
-  it('reports diverged when the remote object is missing locally', async () => {
-    const err = Object.assign(new Error('Command failed'), { code: 128, stderr: 'fatal: Not a valid commit name x' });
-    expect(await check(err)).toEqual({ status: 'diverged' });
-  });
-
-  it('reports unreadable for any other failure', async () => {
-    expect(await check(new Error('boom'))).toMatchObject({
-      status: 'unreadable',
-      detail: expect.stringContaining('boom'),
-    });
-    expect(await check('weird')).toMatchObject({ status: 'unreadable' });
+  it.each([
+    ['ancestor when merge-base resolves', undefined, { status: 'ancestor' }],
+    ['diverged on exit code 1', Object.assign(new Error('Command failed'), { code: 1 }), { status: 'diverged' }],
+    [
+      'diverged when the remote object is missing locally',
+      Object.assign(new Error('Command failed'), { code: 128, stderr: 'fatal: Not a valid commit name x' }),
+      { status: 'diverged' },
+    ],
+    [
+      'unreadable for any other failure',
+      new Error('boom'),
+      { status: 'unreadable', detail: expect.stringContaining('boom') },
+    ],
+    ['unreadable for a non-error throw', 'weird', { status: 'unreadable', detail: expect.any(String) }],
+  ])('reports %s', async (_label, err, expected) => {
+    expect(await check(err)).toEqual(expected);
   });
 });

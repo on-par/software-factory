@@ -7,30 +7,22 @@ describe('normalizeStatus', () => {
     expect(normalizeStatus(value)).toBe(value);
   });
 
-  it('is case-insensitive', () => {
-    expect(normalizeStatus('accepted')).toBe('Accepted');
-  });
-
-  it('reads the first word of a longer raw status', () => {
-    expect(normalizeStatus('Superseded by ADR-0007')).toBe('Superseded');
-  });
-
-  it('returns undefined for an unrecognised status', () => {
-    expect(normalizeStatus('wat')).toBeUndefined();
+  it.each([
+    ['accepted', 'Accepted'],
+    ['Superseded by ADR-0007', 'Superseded'],
+    ['wat', undefined],
+  ])('normalizes %j to %s', (raw, expected) => {
+    expect(normalizeStatus(raw)).toBe(expected);
   });
 });
 
 describe('supersededBy', () => {
-  it('extracts the number from a Superseded by ADR-NNNN status', () => {
-    expect(supersededBy('Superseded by ADR-0007')).toBe(7);
-  });
-
-  it('returns undefined when Superseded has no number', () => {
-    expect(supersededBy('Superseded')).toBeUndefined();
-  });
-
-  it('returns undefined for a non-Superseded status', () => {
-    expect(supersededBy('Accepted')).toBeUndefined();
+  it.each([
+    ['Superseded by ADR-0007', 7],
+    ['Superseded', undefined],
+    ['Accepted', undefined],
+  ])('reads %j as %s', (status, expected) => {
+    expect(supersededBy(status)).toBe(expected);
   });
 });
 
@@ -52,7 +44,7 @@ describe('createAdr', () => {
   });
 
   it('honors overrides', () => {
-    const adr = createAdr({
+    const input = {
       number: 5,
       title: 'Use X',
       status: 'Accepted',
@@ -60,15 +52,9 @@ describe('createAdr', () => {
       context: 'ctx',
       decision: 'dec',
       consequences: 'cons',
-      references: [{ text: 'ref', marker: '-' }],
-    });
-    expect(adr.number).toBe(5);
-    expect(adr.status).toBe('Accepted');
-    expect(adr.date).toBe('2026-07-25');
-    expect(adr.context).toBe('ctx');
-    expect(adr.decision).toBe('dec');
-    expect(adr.consequences).toBe('cons');
-    expect(adr.references).toEqual([{ text: 'ref', marker: '-' }]);
+      references: [{ text: 'ref', marker: '-' as const }],
+    };
+    expect(createAdr(input)).toEqual({ ...input, sectionOrder: [], extraSections: [] });
   });
 });
 
@@ -87,12 +73,8 @@ describe('matchKnownField', () => {
     expect(matchKnownField(heading)).toBe(field);
   });
 
-  it('does not collide MADR Decision Drivers with Decision Outcome', () => {
-    expect(matchKnownField('Decision Drivers')).toBeUndefined();
-  });
-
-  it('returns undefined for an unrecognised heading', () => {
-    expect(matchKnownField('Alternatives Considered')).toBeUndefined();
+  it.each(['Decision Drivers', 'Alternatives Considered'])('does not map %s', (heading) => {
+    expect(matchKnownField(heading)).toBeUndefined();
   });
 });
 

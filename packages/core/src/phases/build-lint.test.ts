@@ -1,56 +1,32 @@
 import { workKeyFromIssue } from '../work/work-key.js';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { resolveLintCommands } from '../checkers/index.js';
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import type { RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import { buildClaudePrompt, buildCommitOnlyPrompt, buildPhase } from './build.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-worker': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { worker: ['stub-worker'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-worker': stubModel({ tier: 'worker' }) }, { worker: ['stub-worker'] });
 
 const routes: RoutesConfig = {
   version: 1,
   routes: { build_claude: { tier: 'worker', description: 'stub' } },
 };
 
-const tempDirs = new Set<string>();
-
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
 describe('BUILD prompt lint and tsc rule (#2829)', () => {
   const lintPkg = '{"name":"fixture","version":"1.0.0","scripts":{"lint":"eslint ."}}';
 
   async function fixture(files: Record<string, string>): Promise<string> {
-    const worktree = await mkdtemp(join(tmpdir(), 'build-lint-test-'));
-    tempDirs.add(worktree);
+    const worktree = await tempDirs.make('build-lint-test-');
     for (const [name, content] of Object.entries(files)) {
       await mkdir(join(worktree, name, '..'), { recursive: true });
       await writeFile(join(worktree, name), content);

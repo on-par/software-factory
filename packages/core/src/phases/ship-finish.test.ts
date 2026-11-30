@@ -46,8 +46,11 @@ describe('finishShip visual proof gate (#2232)', () => {
     expect(mutations).toEqual([]);
   });
 
-  it('leaves a ci-pending draft when CI is pending and proof is not required (#4047)', async () => {
-    const gate = recordingGate({ status: 'not-required' });
+  it.each([
+    ['proof is not required', { status: 'not-required' as const }, { status: 'not-required' }],
+    ['proof passes', {}, { status: 'pass', headSha: HEAD }],
+  ])('leaves a ci-pending draft when CI is pending and %s (#4047)', async (_label, patch, visualProof) => {
+    const gate = recordingGate(patch);
     const { finish, mutations } = setup(gate);
     const r = await finish({ ciOutcome: 'timeout' });
     expect(gate.calls).toEqual([[{ prNumber: 5, headSha: HEAD }]]);
@@ -57,22 +60,7 @@ describe('finishShip visual proof gate (#2232)', () => {
       ciPending: true,
       draftReason: 'ci-pending',
       ciOutcome: 'timeout',
-      visualProof: { status: 'not-required' },
-    });
-    expect(mutations).toEqual([]);
-  });
-
-  it('captures proof while CI is pending and leaves a ci-pending draft with it (#4047)', async () => {
-    const gate = recordingGate({});
-    const { finish, mutations } = setup(gate);
-    const r = await finish({ ciOutcome: 'timeout' });
-    expect(gate.calls).toHaveLength(1);
-    expect(r).toMatchObject({
-      ok: true,
-      draft: true,
-      ciPending: true,
-      draftReason: 'ci-pending',
-      visualProof: { status: 'pass', headSha: HEAD },
+      visualProof,
     });
     expect(mutations).toEqual([]);
   });
@@ -90,10 +78,14 @@ describe('finishShip visual proof gate (#2232)', () => {
     expect(r.reason).toContain('start exited');
   });
 
-  it('includes visualProof in the ok result on pass and marks ready', async () => {
-    const { finish, mutations } = setup(async () => proof({}));
+  it('includes visualProof in the ok result on pass, marks ready, and logs uncovered UI files', async () => {
+    const { finish, mutations, logged } = setup(async () => proof({ uncovered: ['web/a.css', 'web/b.css'] }));
     expect(await finish()).toMatchObject({ ok: true, visualProof: { status: 'pass' } });
     expect(mutations).toHaveLength(1);
+    expect(logged).toContainEqual([
+      'warn',
+      'visual proof coverage: UI files not covered by any visualProof route: web/a.css, web/b.css',
+    ]);
   });
 
   it('resolves the head from git when none was supplied', async () => {
@@ -117,16 +109,6 @@ describe('finishShip visual proof gate (#2232)', () => {
     expect(logged).toContainEqual([
       'warn',
       `visual proof fail for PR #5 at ${HEAD.slice(0, 12)}: blank or empty image (advisory: not blocking SHIP)`,
-    ]);
-  });
-
-  it('logs the UI files no visualProof route covers', async () => {
-    const gate = async () => proof({ status: 'pass', uncovered: ['web/a.css', 'web/b.css'] });
-    const { finish, logged } = setup(gate, { visualProofMode: 'advisory' });
-    await finish();
-    expect(logged).toContainEqual([
-      'warn',
-      'visual proof coverage: UI files not covered by any visualProof route: web/a.css, web/b.css',
     ]);
   });
 

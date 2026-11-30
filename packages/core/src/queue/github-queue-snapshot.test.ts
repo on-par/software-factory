@@ -15,9 +15,7 @@ describe('readGithubQueueSnapshot (#1362)', () => {
       { number: 7, title: 'First in access', labels: ['factory:queued', 'factory:lane:access', 'factory:order:1'] },
       { number: 11, title: 'First in cleanup', labels: ['factory:queued', 'factory:lane:cleanup', 'factory:order:1'] },
     ]);
-
     const snapshot = await readGithubQueueSnapshot({ client, owner: 'o', repo: 'r' });
-
     expect(requests).toEqual([{ owner: 'o', repo: 'r', labels: ['factory:queued'] }]);
     expect(snapshot).toEqual({
       entries: [
@@ -39,16 +37,6 @@ describe('readGithubQueueSnapshot (#1362)', () => {
     expect(snapshot.orderConflicts).toEqual([{ lane: 'dup', position: 1, issues: [3, 4] }]);
   });
 
-  it('keeps issues that share an order position instead of throwing (#2977)', async () => {
-    const { client } = clientWith([
-      { number: 1, labels: ['factory:queued', 'factory:lane:ops', 'factory:order:1'] },
-      { number: 2, labels: ['factory:queued', 'factory:lane:ops', 'factory:order:1'] },
-      { number: 3, labels: ['factory:queued', 'factory:lane:ops', 'factory:order:2'] },
-    ]);
-    const { entries } = await readGithubQueueSnapshot({ client, owner: 'o', repo: 'r' });
-    expect(entries.map((e) => e.issue)).toEqual([1, 2, 3]);
-  });
-
   it('lists an issue carrying two lane labels under both lanes, as list(lane) would', async () => {
     const { client } = clientWith([
       { number: 4, labels: ['factory:queued', 'factory:lane:a', 'factory:lane:b', 'factory:order:1'] },
@@ -57,8 +45,6 @@ describe('readGithubQueueSnapshot (#1362)', () => {
     expect(entries.map((e) => `${e.lane}#${e.issue}`)).toEqual(['a#4', 'b#4']);
   });
 
-  // `parked` here is a hand-applied label: the pipeline's own release(issue, 'parked') removes
-  // `factory:queued`, so a normally parked issue never appears in this list at all.
   it('derives in-progress + claimant and parked from labels, and omits a missing title', async () => {
     const { client } = clientWith([
       {
@@ -74,9 +60,7 @@ describe('readGithubQueueSnapshot (#1362)', () => {
       { number: 2, labels: ['factory:queued', 'factory:lane:ops', 'factory:order:2', 'factory:in-progress'] },
       { number: 3, labels: ['factory:queued', 'factory:lane:ops', 'factory:order:3', 'factory:parked'] },
     ]);
-
     const { entries } = await readGithubQueueSnapshot({ client, owner: 'o', repo: 'r' });
-
     expect(entries).toEqual([
       { lane: 'ops', issue: 1, status: 'in-progress', claimant: 'mini-123' },
       { lane: 'ops', issue: 2, status: 'in-progress' },

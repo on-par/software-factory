@@ -2,8 +2,9 @@
 import { defaultFactoryConfig } from '@on-par/factory-config';
 import { z } from 'zod';
 
-import { DEFAULT_USAGE_POLL_MS } from '../usage/constants.js';
 import type { FactoryConfig } from './index.js';
+
+const DISK_GUARD_RETRY_MS = 5 * 60_000;
 
 export const DiskConfigSchema = z
   .object({
@@ -26,5 +27,5 @@ export function resolveDiskGuard(config: FactoryConfig, env: NodeJS.ProcessEnv =
     Number.isFinite(fromEnv) && fromEnv >= 0
       ? fromEnv
       : (config.disk?.minFreeGb ?? defaultFactoryConfig.disk.minFreeGb);
-  return { enabled: minFreeGb > 0, minFreeGb, retryMs: DEFAULT_USAGE_POLL_MS };
+  return { enabled: minFreeGb > 0, minFreeGb, retryMs: DISK_GUARD_RETRY_MS };
 }

@@ -8,32 +8,21 @@ import { testsChecker } from '../checkers/index.js';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { VERIFY_SANDBOX_ENV_MARKER } from '../environment/sandbox-env.js';
 import { createTempDirs } from '../harness/temp-dir.js';
-import type { BuildResult } from '../phases/build.js';
 import { buildPhase as realBuildPhase } from '../phases/build.js';
 import { checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult } from '../phases/plan.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import type { CheckSummary } from '../types/index.js';
 import type { CommandResult } from '../utils/command-runner.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
 import { recordArgs } from '../test-support/recorders.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { runIssue, type RunPorts } from './run-issue.js';
+import { BUILD_OK, MODELS, PLAN_OK, ROUTES, runPolicy, runRequest } from './run-test-helpers.js';
 
 const tempDirs = createTempDirs();
 afterAll(() => tempDirs.cleanup());
 
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-const ROUTES: RoutesConfig = { version: 1, routes: {} };
 const BUILD_MODELS: ModelsConfig = {
   ...MODELS,
   models: {
@@ -51,48 +40,8 @@ const BUILD_MODELS: ModelsConfig = {
 };
 const BUILD_ROUTES: RoutesConfig = { version: 1, routes: { build_claude: { tier: 'worker', description: 'stub' } } };
 
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-  localOnly: true,
-};
-
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
-
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
+const request = runRequest({ localOnly: true });
+const policy = runPolicy();
 
 async function worktreeWithVerify(): Promise<string> {
   const dir = tempDirs.makeSync('sandbox-env-park-');

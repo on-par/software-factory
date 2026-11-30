@@ -85,8 +85,8 @@ export function cmdClassifierAckDemotion(deps: {
   return acknowledged;
 }
 
-/** The `factory kpis` binding: record demotions, comment on the defect issue, and print one line per demotion. */
-export async function recordKpiTierDemotions(
+/** The end-of-run binding: record demotions, comment on the defect issue, and print one line per demotion. */
+export async function recordRunTierDemotions(
   path: string,
   events: FactoryEvent[],
   now: string,

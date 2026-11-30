@@ -18,62 +18,34 @@ const baseEvent = {
   worktreePath: '/tmp/worktree',
 };
 
-describe('LaneLifecycleEventSchema', () => {
-  it('parses a fully-populated event', () => {
+describe('lane lifecycle schemas', () => {
+  it('parses a fully-populated event with every phase and status', () => {
     expect(LaneLifecycleEventSchema.parse(baseEvent)).toEqual(baseEvent);
-  });
-
-  it('parses every phase value', () => {
     for (const phase of LANE_LIFECYCLE_PHASES) {
       expect(LaneLifecycleEventSchema.parse({ ...baseEvent, phase }).phase).toBe(phase);
+      expect(LaneLifecyclePhaseSchema.parse(phase)).toBe(phase);
     }
-  });
-
-  it('parses every status value', () => {
     for (const status of ['started', 'progress', 'done', 'failed'] as const) {
       expect(LaneLifecycleEventSchema.parse({ ...baseEvent, status }).status).toBe(status);
     }
   });
 
-  it('rejects an unknown phase', () => {
-    expect(() => LaneLifecycleEventSchema.parse({ ...baseEvent, phase: 'deploy' })).toThrow();
-  });
+  it.each<Record<string, unknown>>([{ phase: 'deploy' }, { status: 'queued' }, { worktreePath: undefined }])(
+    'LaneLifecycleEventSchema rejects %j',
+    (patch) => {
+      expect(() => LaneLifecycleEventSchema.parse({ ...baseEvent, ...patch })).toThrow();
+    },
+  );
 
-  it('rejects an unknown status', () => {
-    expect(() => LaneLifecycleEventSchema.parse({ ...baseEvent, status: 'queued' })).toThrow();
-  });
-
-  it('rejects a missing worktreePath', () => {
-    const { worktreePath: _worktreePath, ...withoutWorktreePath } = baseEvent;
-    expect(() => LaneLifecycleEventSchema.parse(withoutWorktreePath)).toThrow();
-  });
-});
-
-describe('RepositoryLaneLifecycleEventSchema', () => {
-  it('parses a repo-tagged event and returns the repo', () => {
-    const event = { ...baseEvent, repo: 'on-par/software-factory' };
-    expect(RepositoryLaneLifecycleEventSchema.parse(event).repo).toBe('on-par/software-factory');
-  });
-
-  it('rejects an event missing repo', () => {
+  it('RepositoryLaneLifecycleEventSchema requires a non-empty repo', () => {
+    expect(RepositoryLaneLifecycleEventSchema.parse({ ...baseEvent, repo: 'on-par/software-factory' }).repo).toBe(
+      'on-par/software-factory',
+    );
     expect(() => RepositoryLaneLifecycleEventSchema.parse(baseEvent)).toThrow();
-  });
-
-  it('rejects an empty repo', () => {
     expect(() => RepositoryLaneLifecycleEventSchema.parse({ ...baseEvent, repo: '' })).toThrow();
   });
-});
 
-describe('LaneLifecyclePhaseSchema', () => {
-  it('round-trips each phase in LANE_LIFECYCLE_PHASES', () => {
-    for (const phase of LANE_LIFECYCLE_PHASES) {
-      expect(LaneLifecyclePhaseSchema.parse(phase)).toBe(phase);
-    }
-  });
-});
-
-describe('LaneLifecycleStatusSchema', () => {
-  it('rejects a non-string value', () => {
+  it('LaneLifecycleStatusSchema rejects a non-string value', () => {
     expect(() => LaneLifecycleStatusSchema.parse(42)).toThrow();
   });
 });

@@ -15,7 +15,6 @@ const defaultSandboxCfg: FactoryConfig['sandbox'] = {
   runtime: 'auto',
   network: { allow: ['api.anthropic.com', 'github.com'] },
   resources: { cpuMs: 300_000, memMb: 4096 },
-  docker: { rolloutPercent: 0 },
 };
 
 function worktreeWith(...files: string[]): string {

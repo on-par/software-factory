@@ -1,5 +1,3 @@
-// packages/core/src/queue/release-queued.test.ts — release(issue, 'queued') never writes a malformed queue entry (#3193).
-
 import { describe, expect, it } from 'vitest';
 
 import {

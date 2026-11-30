@@ -1,13 +1,11 @@
-// src/garden/harvest.test.ts — Tests for the read-only garden harvest (#2083)
-
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createTempDirs } from '@on-par/factory-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -22,12 +20,13 @@ import {
   renderGardenReport,
 } from './harvest.js';
 
+const tempDirs = createTempDirs();
 let dir: string;
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'garden-harvest-'));
+  dir = tempDirs.makeSync('garden-harvest-');
 });
-afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await tempDirs.cleanup();
 });
 
 const park = (
@@ -57,7 +56,7 @@ describe('garden harvest', () => {
     ]);
     const clusters = run(f);
     expect(clusters).toHaveLength(1);
-    expect(clusters[0]).toMatchObject({ key: 'sig', count: 3, issues: ['11', '12'] });
+    expect(clusters[0]).toMatchObject({ dimension: 'signature', key: 'sig', count: 3, issues: ['11', '12'] });
     expect(clusters[0].samples).toEqual([`${f}:1`, `${f}:2`, `${f}:4`]);
     for (const s of clusters[0].samples) expect(s).toMatch(/^\/.+:\d+$/);
   });
@@ -115,11 +114,8 @@ describe('garden harvest', () => {
     expect(clusters[0].samples).toEqual([`${f}:3`]);
   });
 
-  it('returns [] for a missing file', () => {
+  it('reads multiple files in order, names each in pointers, and skips a missing file', () => {
     expect(readHarvestEvents([join(dir, 'nope.ndjson')])).toEqual([]);
-  });
-
-  it('reads multiple files in order and names each in pointers', () => {
     const a = write('a.ndjson', [park('fail', '1', 'sig')]);
     const b = write('b.ndjson', [park('fail', '2', 'sig')]);
     expect(readHarvestEvents([a, b]).map((h) => h.pointer)).toEqual([`${a}:1`, `${b}:1`]);
@@ -173,10 +169,6 @@ describe('garden harvest', () => {
       expect(renderGardenReport([base]).join('\n')).not.toMatch(/- (new|tracked)/);
     });
 
-    it('prints "no clusters" for empty input', () => {
-      expect(renderGardenReport([])).toEqual(['no clusters']);
-    });
-
     it('renders the fields and pointers', () => {
       const f = write('e.ndjson', [park('fail', '1', 'sig'), park('fail', '2', 'sig'), park('fail', '1', 'sig')]);
       const out = renderGardenReport(run(f)).join('\n');
@@ -203,11 +195,6 @@ describe('garden harvest', () => {
       expect(renderGardenReport(run(f)).join('\n')).toContain('failing checkers: (none)');
     });
   });
-  it('tags signature clusters with their dimension', () => {
-    const f = write('e.ndjson', [park('fail', '1', 'sig')]);
-    expect(run(f)[0]?.dimension).toBe('signature');
-  });
-
   describe('clusterGarden', () => {
     const ev = (type: string, issue: string, extra: Record<string, unknown> = {}, ts = '2026-01-01T00:00:00Z') =>
       JSON.stringify({ ts, type, issue, msg: 'm', ...extra });
@@ -425,11 +412,6 @@ describe('garden report is read-only and handles empty input (#2088)', () => {
     expectNoNetwork();
   });
 
-  it('makes no network call on empty input', () => {
-    report([join(dir, 'missing.ndjson')]);
-    expectNoNetwork();
-  });
-
   it('harvest.ts imports only local, read-only modules', () => {
     const src = readFileSync(fileURLToPath(new URL('./harvest.ts', import.meta.url)), 'utf-8');
     const specifiers = [...src.matchAll(/^\s*import\s[^;]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
@@ -441,14 +423,7 @@ describe('garden report is read-only and handles empty input (#2088)', () => {
   describe('empty input renders no clusters and an empty JSON document', () => {
     const cases: [string, () => string][] = [
       ['a missing file', () => join(dir, 'missing.ndjson')],
-      [
-        'a zero-byte file',
-        () => {
-          const f = join(dir, 'empty.ndjson');
-          writeFileSync(f, '');
-          return f;
-        },
-      ],
+      ['a zero-byte file', () => (writeFileSync(join(dir, 'empty.ndjson'), ''), join(dir, 'empty.ndjson'))],
       ['only blank and malformed lines', () => write('junk.ndjson', ['', '   ', '{not json'])],
       ['only out-of-window events', () => write('old.ndjson', [park('fail', '1', 's', '2025-01-01T00:00:00.000Z')])],
     ];

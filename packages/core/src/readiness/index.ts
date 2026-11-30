@@ -1,7 +1,7 @@
 // src/readiness/index.ts — Pure readiness scorer for GitHub issue bodies (#421).
 // Scores an issue body against the required fields of the `.github/ISSUE_TEMPLATE/*.yml`
 // form it matches, so issue quality can be measured and correlated against factory
-// outcomes (see kpis/index.ts). No I/O — templates.test.ts keeps this coupled to the
+// outcomes. No I/O — templates.test.ts keeps this coupled to the
 // actual template files.
 
 import { checkIssueSize } from './size.js';

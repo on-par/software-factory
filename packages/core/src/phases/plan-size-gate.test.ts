@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTempDirs } from '../harness/temp-dir.js';
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+import type { RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import type { SlicePlan } from '../readiness/slice-plan.js';
 import type { SlicePlanStore } from '../readiness/slice-plan-store.js';
@@ -13,27 +14,7 @@ import { WorkSourceRegistry } from '../work/index.js';
 import { planPhase } from './plan.js';
 import { StubModelExecutor } from './plan-test-helpers.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] });
 
 const routes: RoutesConfig = {
   version: 1,
@@ -170,19 +151,16 @@ npm run test`;
     expect(filed).toEqual([]);
   });
 
-  it.each(['stack'] as const)(
-    'does not slice a many-AC issue whose plan touches three files (%s mode)',
-    async (mode) => {
-      const { result, stub, logs, posted, filed } = await run({ yaml: designYaml(3, 3), mode });
+  it('does not slice a many-AC issue whose plan touches three files (stack mode)', async () => {
+    const { result, stub, logs, posted, filed } = await run({ yaml: designYaml(3, 3), mode: 'stack' });
 
-      expect(result.ok).toBe(true);
-      expect(stub.calls.map((call) => call.task)).toEqual(['plan']);
-      expect(posted).toEqual([]);
-      expect(filed).toEqual([]);
-      expect(logs.map((l) => l.type)).toContain('size_hint');
-      expect(logs.map((l) => l.type)).not.toContain('size-gate-sliced');
-    },
-  );
+    expect(result.ok).toBe(true);
+    expect(stub.calls.map((call) => call.task)).toEqual(['plan']);
+    expect(posted).toEqual([]);
+    expect(filed).toEqual([]);
+    expect(logs.map((l) => l.type)).toContain('size_hint');
+    expect(logs.map((l) => l.type)).not.toContain('size-gate-sliced');
+  });
 
   it('splits a plan whose token estimate exceeds sizeGate.tokenBudget and logs the estimate and budget', async () => {
     const { result, stub, logs } = await run({
@@ -197,28 +175,25 @@ npm run test`;
     expect(logs.find((l) => l.type === 'size-gate-escalated')?.msg).toMatch(/tokens.*budget 10/);
   });
 
-  it.each(['stack'] as const)(
-    'keeps a cohesive over-budget issue whole and logs size_gate_cohesive (%s mode)',
-    async (mode) => {
-      const parsed = JSON.parse(decomposition);
-      const story = { ...parsed.stories[0], filesLikelyTouched: ['src/a.ts', 'src/b.ts'] };
-      parsed.stories = [story, { ...story, title: 'Story 2' }];
-      parsed.epic.children = ['Story 1', 'Story 2'];
-      const { result, stub, logs, posted, filed } = await run({
-        yaml: designYaml(4, 4),
-        mode,
-        sizeBudget: { tokenBudget: 10, maxFiles: 12 },
-        decomposition: JSON.stringify(parsed),
-      });
+  it('keeps a cohesive over-budget issue whole and logs size_gate_cohesive (stack mode)', async () => {
+    const parsed = JSON.parse(decomposition);
+    const story = { ...parsed.stories[0], filesLikelyTouched: ['src/a.ts', 'src/b.ts'] };
+    parsed.stories = [story, { ...story, title: 'Story 2' }];
+    parsed.epic.children = ['Story 1', 'Story 2'];
+    const { result, stub, logs, posted, filed } = await run({
+      yaml: designYaml(4, 4),
+      mode: 'stack',
+      sizeBudget: { tokenBudget: 10, maxFiles: 12 },
+      decomposition: JSON.stringify(parsed),
+    });
 
-      expect(result.ok).toBe(true);
-      expect(stub.calls.map((call) => call.task)).toEqual(['plan', 'decompose']);
-      expect(posted).toEqual([]);
-      expect(filed).toEqual([]);
-      expect(result.sliced).toBeUndefined();
-      expect(logs.map((l) => l.type)).toContain('size_gate_cohesive');
-    },
-  );
+    expect(result.ok).toBe(true);
+    expect(stub.calls.map((call) => call.task)).toEqual(['plan', 'decompose']);
+    expect(posted).toEqual([]);
+    expect(filed).toEqual([]);
+    expect(result.sliced).toBeUndefined();
+    expect(logs.map((l) => l.type)).toContain('size_gate_cohesive');
+  });
 
   it('does not split an under-budget plan with more than 6 target types', async () => {
     const { result, stub } = await run({ yaml: designYaml(9, 5) });

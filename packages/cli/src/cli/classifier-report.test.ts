@@ -60,7 +60,7 @@ describe('cli commands (via main dispatch)', () => {
     it('a missing file is not an error', async () => {
       const res = await runMain('classifier', 'report');
       expect(res.exited).toBe(false);
-      expect(logged()).toContain('factory kpis');
+      expect(logged()).toContain('factory run');
       expect(logged()).toContain('unknown');
     });
   });

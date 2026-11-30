@@ -1,4 +1,3 @@
-// packages/core/src/queue/iterate-command.test.ts — a trusted `/factory iterate` comment queues its issue once per comment id (#3625).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -7,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createTempDirs } from '../harness/temp-dir.js';
 import { createOctokitCollaboratorPermissionClient } from './approval.js';
-import { fakeIssueComments } from './fake-issue-comments.js';
+import { createFakeStore } from '../test-support/fake-queue-store.js';
 import { IN_PROGRESS_LABEL, laneLabel, PARKED_LABEL, type QueueGitHubClient } from './github-queue.js';
 import {
   claimIterateCommand,
@@ -42,31 +41,18 @@ function setup(opts: {
   failAdd?: boolean;
   failList?: number;
 }) {
-  const state = new Map<number, Set<string>>(Object.entries(opts.issues).map(([n, l]) => [Number(n), new Set(l)]));
+  const store = createFakeStore(Object.entries(opts.issues).map(([n, labels]) => ({ number: Number(n), labels })));
+  const { state } = store;
+  const queue: QueueGitHubClient = opts.failAdd
+    ? {
+        ...store.client,
+        addLabels: async () => {
+          store.calls.push('addLabels');
+          throw new Error('add boom');
+        },
+      }
+    : store.client;
   const posted: { pr: number; body: string }[] = [];
-  const queue: QueueGitHubClient = {
-    async listOpenIssuesWithLabels({ labels }) {
-      return [...state]
-        .filter(([, set]) => labels.every((l) => set.has(l)))
-        .map(([number, set]) => ({ number, labels: [...set] }));
-    },
-    async getIssueLabels({ issue_number }) {
-      return [...(state.get(issue_number) ?? new Set<string>())];
-    },
-    async addLabels({ issue_number, labels }) {
-      if (opts.failAdd) throw new Error('add boom');
-      const set = state.get(issue_number) ?? new Set<string>();
-      for (const label of labels) set.add(label);
-      state.set(issue_number, set);
-    },
-    async removeLabel({ issue_number, name }) {
-      state.get(issue_number)?.delete(name);
-    },
-    ...fakeIssueComments(),
-    async ensureLabel() {
-      return false;
-    },
-  };
   const github: IterateCommandGitHub = {
     listOpenPulls: async () => opts.pulls,
     async listComments(n) {

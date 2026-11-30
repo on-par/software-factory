@@ -1,5 +1,3 @@
-// packages/core/src/queue/lane-discovery-interval.test.ts — queue.discovery_interval_ms resolution (#3920).
-
 import { describe, expect, it } from 'vitest';
 
 import { loadFactoryConfig } from '../config/index.js';

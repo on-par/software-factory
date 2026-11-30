@@ -19,15 +19,9 @@ export function registerObserveCommands(program: Command, handlers: ProgramHandl
     .action((opts: { issue?: string; json?: boolean; since?: string; limit?: string }) => handlers.cmdCost(opts));
 
   program
-    .command('usage')
-    .description('Report 5-hour subscription usage (falls back to a list-price estimate)')
-    .option('--json', 'Print one JSON object (schemaVersion 1) instead of text')
-    .action((opts: { json?: boolean }) => handlers.cmdUsage({}, opts));
-
-  program
     .command('status')
     .description('Show active runs, the GitHub queue, provider health, and recent events')
-    .option('--kpis', 'Also show the full health KPIs and the effective config')
+    .option('--kpis', 'Also show the effective config')
     .option(
       '--json',
       'Print one JSON object (schemaVersion 1): repo, product, stop, breaker, active claims, update, open factory drafts; --kpis is ignored',
@@ -45,15 +39,6 @@ export function registerObserveCommands(program: Command, handlers: ProgramHandl
     )
     .action(async (opts: { json?: boolean; limit?: string; diffstat?: string }) => {
       await handlers.cmdRuns(opts);
-    });
-
-  program
-    .command('kpis')
-    .description('Compute factory health KPIs and record a trend snapshot')
-    .option('--branch-prefix <prefix>', BRANCH_PREFIX_MATCH_OPTION_DESCRIPTION)
-    .option('--json', 'Print one JSON object (schemaVersion 1): the health KPIs and openFactoryDrafts')
-    .action(async (opts) => {
-      await handlers.cmdKpis(opts);
     });
 
   const classifierCmd = program

@@ -26,8 +26,6 @@
     "adr:index": "tsx --conditions=development scripts/adr-index.ts",
     "mutation": "stryker run",
     "eval": "tsx scripts/eval.ts",
-    "local-small-scoreboard": "tsx scripts/local-small-scoreboard.ts",
-    "sandbox-ab-report": "tsx scripts/sandbox-ab-report.ts",
     "eval-history": "tsx scripts/eval-history.ts",
     "slowest-tests": "tsx scripts/slowest-tests.ts",
     "test-budget": "tsx scripts/test-budget.ts",

@@ -88,35 +88,24 @@ describe('shipPhase existing PR divergence (#1815)', () => {
     expect(r.commands.some((c) => c.includes('--force'))).toBe(false);
   }
 
-  it('fails closed naming both SHAs without pushing, evidence or ready when origin has commits local HEAD lacks', async () => {
+  it.each([
+    ['origin has commits local HEAD lacks', Object.assign(new Error('Command failed'), { code: 1 }), []],
+    [
+      'the remote SHA is missing from the local object store',
+      Object.assign(new Error('Command failed'), { stderr: `fatal: Not a valid commit name ${REMOTE}` }),
+      [],
+    ],
+    ['the ancestry check errors', new Error('boom'), ['boom']],
+  ])('fails closed naming both SHAs without pushing when %s', async (_label, mergeBase, extra) => {
+    const r = await ship({ mergeBase });
+    expectNothingShipped(r);
+    for (const part of [REMOTE, LOCAL, ...extra]) expect(r.result.reason).toContain(part);
+    expect(r.commands.some((c) => c.startsWith('git push'))).toBe(false);
+  });
+
+  it('logs both SHAs on divergence', async () => {
     const r = await ship({ mergeBase: Object.assign(new Error('Command failed'), { code: 1 }) });
-
-    expectNothingShipped(r);
-    expect(r.result.reason).toContain(REMOTE);
-    expect(r.result.reason).toContain(LOCAL);
-    expect(r.commands.some((c) => c.startsWith('git push'))).toBe(false);
     expect(r.logs.some(([type, msg]) => type === 'ship' && msg.includes(REMOTE) && msg.includes(LOCAL))).toBe(true);
-  });
-
-  it('treats a remote SHA missing from the local object store as diverged', async () => {
-    const r = await ship({
-      mergeBase: Object.assign(new Error('Command failed'), { stderr: `fatal: Not a valid commit name ${REMOTE}` }),
-    });
-
-    expectNothingShipped(r);
-    expect(r.result.reason).toContain(REMOTE);
-    expect(r.result.reason).toContain(LOCAL);
-    expect(r.commands.some((c) => c.startsWith('git push'))).toBe(false);
-  });
-
-  it('fails closed when the ancestry check errors', async () => {
-    const r = await ship({ mergeBase: new Error('boom') });
-
-    expectNothingShipped(r);
-    expect(r.result.reason).toContain(REMOTE);
-    expect(r.result.reason).toContain(LOCAL);
-    expect(r.result.reason).toContain('boom');
-    expect(r.commands.some((c) => c.startsWith('git push'))).toBe(false);
   });
 
   it('fails closed without watching CI or marking ready when the push to the open PR is rejected', async () => {

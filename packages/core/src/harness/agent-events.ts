@@ -1,6 +1,6 @@
 import { isPlainObject } from '../config/index.js';
 import { redactText } from '../filing/redact.js';
-import { phaseOfTask } from '../kpis/phase.js';
+import { phaseOfTask } from './phase.js';
 import type { HarnessRequest } from './index.js';
 
 export interface AgentEvent {

@@ -6,27 +6,15 @@ import { afterEach, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import type { SandboxPolicy } from '../sandbox/index.js';
 
 import { buildPhase } from './build.js';
 
 const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-worker': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { worker: ['stub-worker'] },
+  ...stubModelsConfig({ 'stub-worker': stubModel({ tier: 'worker' }) }, { worker: ['stub-worker'] }),
   failover: { triggers: ['error'], maxRetries: 2, cooldownMs: 0 },
-  routingRules: {},
 };
 
 const routes: RoutesConfig = { version: 1, routes: { build_claude: { tier: 'worker', description: 'stub' } } };

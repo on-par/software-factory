@@ -7,15 +7,7 @@ import { resolveBranchPrefix } from '@on-par/factory-core/internal';
 import { describe, expect, it } from 'vitest';
 
 import { createIngestHook, createSuperviseRunQueue } from './index.js';
-import {
-  coreFakes,
-  errored,
-  h,
-  installShipHarness,
-  paths,
-  runMainWith,
-  trackEnv,
-} from './test-support/ship-harness.js';
+import { errored, h, installShipHarness, paths, runMainWith } from './test-support/ship-harness.js';
 
 installShipHarness();
 
@@ -29,7 +21,7 @@ describe('cli', () => {
       h.setupWorktreeImpl = async (_r, branch) => {
         branches.push(branch);
       };
-      const res = await runMain('supervise', '--now', '--local-queue');
+      const res = await runMain('supervise', '--local-queue');
       expect(res.exited).toBe(false);
       expect(branches[0]).toEqual(expect.stringMatching(/^factory\/\d+-/));
     });
@@ -40,7 +32,7 @@ describe('cli', () => {
       h.setupWorktreeImpl = async (_r, branch, worktree) => {
         calls.push([branch, worktree]);
       };
-      const res = await runMain('supervise', '--now', '--local-queue', '--branch-prefix', 'sf');
+      const res = await runMain('supervise', '--local-queue', '--branch-prefix', 'sf');
       expect(res.exited).toBe(false);
       expect(calls[0][0]).toEqual(expect.stringMatching(/^sf\/\d+-/));
       expect(calls[0][1]).toContain('-factory-sf-');
@@ -48,36 +40,28 @@ describe('cli', () => {
     it('forwards --notify to the run it starts', async () => {
       const file = join(paths().state, 'notify.ndjson');
       writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('supervise', '--now', '--local-queue', '--notify', `cat >> ${file}`);
+      const res = await runMain('supervise', '--local-queue', '--notify', `cat >> ${file}`);
       expect(res.exited).toBe(false);
       expect(readFileSync(file, 'utf-8')).toContain('"kind":"drain"');
     });
 
     it('exits 2 when the queue is empty', async () => {
       writeFileSync(paths().queue, '# just comments\n');
-      const res = await runMain('supervise', '--now', '--local-queue');
+      const res = await runMain('supervise', '--local-queue');
       expect(res).toEqual({ exited: true, code: 2 });
-    });
-
-    it('exits 2 on invalid usage knobs', async () => {
-      writeFileSync(paths().queue, 'app 1\n');
-      process.env.FACTORY_USAGE_CAP = 'abc';
-      const res = await runMain('supervise', '--now', '--local-queue');
-      expect(res).toEqual({ exited: true, code: 2 });
-      expect(errored()).toContain('FACTORY_USAGE_CAP');
     });
 
     it('exits 2 when the queue contains only malformed lines, and warns why', async () => {
       writeFileSync(paths().queue, 'app abc\n');
-      const res = await runMain('supervise', '--now', '--local-queue');
+      const res = await runMain('supervise', '--local-queue');
       expect(res).toEqual({ exited: true, code: 2 });
       expect(errored()).toContain('malformed');
     });
 
-    it('--now runs the queue once end-to-end and finishes once the queue drains without STOP', async () => {
+    it('runs the queue once end-to-end and finishes once the queue drains without STOP', async () => {
       process.env.FACTORY_MERGE = '1';
       writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('supervise', '--now', '--local-queue');
+      const res = await runMain('supervise', '--local-queue');
       expect(res.exited).toBe(false);
       const events = readFileSync(paths().events, 'utf-8');
       expect(events).toContain('supervisor-done');
@@ -88,50 +72,17 @@ describe('cli', () => {
       rmSync(paths().queue, { force: true });
       const requests: unknown[] = [];
       h.octokit.rest.issues.listForRepo = (async (p: unknown) => (requests.push(p), { data: [] })) as never;
-      const res = await runMain('supervise', '--now');
+      const res = await runMain('supervise');
       expect(res).toEqual({ exited: true, code: 2 });
       expect(requests.length).toBeGreaterThan(0);
     });
 
     it('auto-merge flag: factory supervise --auto-merge records the override for the cycles it drives', async () => {
       writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('supervise', '--now', '--local-queue', '--auto-merge');
+      const res = await runMain('supervise', '--local-queue', '--auto-merge');
       expect(res.exited).toBe(false);
       expect(JSON.parse(readFileSync(paths().runFlags, 'utf-8'))).toEqual({ autoMerge: true });
     }, 20_000);
-
-    it('usage threshold and poll flags: factory supervise wires both gates and logs their sources', async () => {
-      trackEnv('FACTORY_STOP_AT', 'FACTORY_RESUME_AT', 'FACTORY_USAGE_POLL');
-      process.env.FACTORY_STOP_AT = '0.5';
-      process.env.FACTORY_RESUME_AT = '0.4';
-      process.env.FACTORY_USAGE_POLL = '60';
-      writeFileSync(paths().queue, 'app 1\n');
-      const usageOpts: unknown[] = [];
-      coreFakes.watchUsage = (async (o: unknown) => {
-        usageOpts.push(o);
-      }) as typeof coreFakes.watchUsage;
-      const res = await runMain(
-        'supervise',
-        '--now',
-        '--local-queue',
-        '--usage-threshold',
-        '0.7',
-        '--usage-poll',
-        '15',
-      );
-      expect(res.exited).toBe(false);
-      expect(usageOpts).toContainEqual(expect.objectContaining({ stopAt: 0.7, pollMs: 15_000 }));
-      const events = readFileSync(paths().events, 'utf-8');
-      expect(events).toContain('flag: --usage-threshold');
-      expect(events).toContain('flag: --usage-poll');
-    }, 20_000);
-
-    it('usage threshold and poll flags: invalid factory supervise values name the offending flag', async () => {
-      writeFileSync(paths().queue, 'app 1\n');
-      const res = await runMain('supervise', '--now', '--local-queue', '--usage-poll', '0');
-      expect(res).toEqual({ exited: true, code: 2 });
-      expect(errored()).toContain('--usage-poll');
-    });
   });
 
   describe('createSuperviseRunQueue', () => {

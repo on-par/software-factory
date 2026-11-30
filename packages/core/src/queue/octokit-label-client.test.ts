@@ -1,5 +1,3 @@
-// packages/core/src/queue/octokit-label-client.test.ts — Repo-label cleanup for claim leases via the Octokit client (#1623).
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { fakeOctokit } from '../test-support/index.js';
@@ -86,9 +84,9 @@ describe('heartbeat repo-label cleanup (#1623)', () => {
     expect(f.state.get(7)).toContain('factory:claim-expires:1300');
   });
 
-  it('heartbeat ignores a 404 when the replaced claim-expires label is already gone (#1623)', async () => {
+  it.each([404, 500])('heartbeat still succeeds when deleting the replaced label fails with %i', async (status) => {
     const f = labelOctokit({ issues: [{ number: 7, labels: claimed('factory:claim-expires:1000') }] });
-    f.deleteLabel.mockRejectedValueOnce({ status: 404 });
+    f.deleteLabel.mockRejectedValueOnce({ status });
     await expect(heartbeatQueue(f.octokit).heartbeat(7)).resolves.toBe(true);
     expect(f.state.get(7)).toContain('factory:claim-expires:1300');
     expect(f.state.get(7)).not.toContain('factory:claim-expires:1000');
@@ -104,12 +102,6 @@ describe('heartbeat repo-label cleanup (#1623)', () => {
     await expect(heartbeatQueue(f.octokit).heartbeat(7)).resolves.toBe(true);
     expect(f.repoLabels.has('factory:claim-expires:1000')).toBe(true);
   });
-
-  it('heartbeat still succeeds when deleteLabel fails with 500', async () => {
-    const f = labelOctokit({ issues: [{ number: 7, labels: claimed('factory:claim-expires:1000') }] });
-    f.deleteLabel.mockRejectedValueOnce({ status: 500 });
-    await expect(heartbeatQueue(f.octokit).heartbeat(7)).resolves.toBe(true);
-  });
 });
 
 describe('createOctokitQueueClient repo-label sweep methods (#1623)', () => {
@@ -120,13 +112,14 @@ describe('createOctokitQueueClient repo-label sweep methods (#1623)', () => {
     await expect(client.listRepoLabels!({ owner: 'o', repo: 'r' })).resolves.toEqual(names);
   });
 
-  it('listRepoLabels throws past the page cap instead of returning a partial list', async () => {
+  it.each([
+    ['listRepoLabels', 'listLabelsForRepo', (): object => ({ name: 'x' })],
+    ['listAllOpenIssues', 'listForRepo', (_: unknown, i: number): object => ({ number: i, labels: [] })],
+  ] as const)('%s throws past the page cap instead of returning a partial list', async (method, endpoint, row) => {
     const f = labelOctokit({ issues: [] });
-    f.issues.listLabelsForRepo.mockImplementation(async () => ({
-      data: Array.from({ length: 100 }, () => ({ name: 'x' })),
-    }));
-    const client = createOctokitQueueClient(f.octokit);
-    await expect(client.listRepoLabels!({ owner: 'o', repo: 'r' })).rejects.toThrow(/exceeded/);
+    const data = Array.from({ length: 100 }, row);
+    f.issues[endpoint].mockImplementation((async () => ({ data })) as never);
+    await expect(createOctokitQueueClient(f.octokit)[method]!({ owner: 'o', repo: 'r' })).rejects.toThrow(/exceeded/);
   });
 
   it('listAllOpenIssues pages, keeps PRs and normalises labels', async () => {
@@ -142,15 +135,6 @@ describe('createOctokitQueueClient repo-label sweep methods (#1623)', () => {
     const all = await client.listAllOpenIssues!({ owner: 'o', repo: 'r' });
     expect(all).toHaveLength(103);
     expect(all[0]!.labels).toEqual(['a', 'b']);
-  });
-
-  it('listAllOpenIssues throws past the page cap', async () => {
-    const f = labelOctokit({ issues: [] });
-    f.issues.listForRepo.mockImplementation(async () => ({
-      data: Array.from({ length: 100 }, (_, i) => ({ number: i, labels: [] })),
-    }));
-    const client = createOctokitQueueClient(f.octokit);
-    await expect(client.listAllOpenIssues!({ owner: 'o', repo: 'r' })).rejects.toThrow(/exceeded/);
   });
 
   it('deleteRepoLabel swallows 404, rethrows 500, and evicts the label cache', async () => {

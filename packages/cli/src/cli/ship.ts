@@ -302,7 +302,6 @@ async function shipIssueFrom(
     repoRoot,
     factoryStateDir: paths.state,
     cliDisabled: opts.sandbox === false,
-    laneId: lane,
     isAvailable: (cmd) => isCommandAvailableViaShell(shell, cmd),
   });
   laneSandboxRuntime = sandboxPolicy?.runtime ?? 'none';

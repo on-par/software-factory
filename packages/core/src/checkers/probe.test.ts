@@ -76,10 +76,7 @@ describe('probeWorktree', () => {
   });
 
   it('reports absent package.json with no scripts', async () => {
-    const worktree = await makeWorktree({ 'index.html': '<main>clean</main>' });
-
-    const probe = await probeWorktree(worktree);
-
+    const probe = await probeWorktree(await makeWorktree({ 'index.html': '<main>clean</main>' }));
     expect(probe.packageJson).toEqual({ status: 'absent' });
     expect(probe.scripts).toEqual({});
   });
@@ -87,13 +84,8 @@ describe('probeWorktree', () => {
   it('reports an unreadable package.json (directory) with the recorded error', async () => {
     const worktree = await makeWorktree();
     await mkdir(join(worktree, 'package.json'));
-
     const probe = await probeWorktree(worktree);
-
-    expect(probe.packageJson.status).toBe('unreadable');
-    if (probe.packageJson.status === 'unreadable') {
-      expect(probe.packageJson.error).toBeDefined();
-    }
+    expect(probe.packageJson).toEqual({ status: 'unreadable', error: expect.anything() });
     expect(probe.scripts).toEqual({});
   });
 
@@ -122,90 +114,38 @@ describe('probeWorktree', () => {
 });
 
 describe('detectPythonTestSurface', () => {
-  it('detects a pyproject.toml with a [tool.pytest.ini_options] section', async () => {
-    const worktree = await makeWorktree({
-      'pyproject.toml': '[project]\nname = "x"\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
-    });
-
-    expect(await detectPythonTestSurface(worktree)).toEqual({ present: true, sources: ['pyproject.toml'] });
-  });
-
-  it('ignores a pyproject.toml without the pytest section', async () => {
-    const worktree = await makeWorktree({ 'pyproject.toml': '[project]\nname = "x"\n' });
-
-    expect(await detectPythonTestSurface(worktree)).toEqual({ present: false, sources: [] });
-  });
-
-  it('detects pytest.ini by existence alone, since pytest treats the file itself as its config declaration', async () => {
-    const worktree = await makeWorktree({ 'pytest.ini': '[pytest]\n' });
-
-    expect(await detectPythonTestSurface(worktree)).toEqual({ present: true, sources: ['pytest.ini'] });
-  });
-
-  it('detects a setup.cfg with a [tool:pytest] section but not one without it', async () => {
-    const withSection = await makeWorktree({ 'setup.cfg': '[metadata]\nname = x\n\n[tool:pytest]\n' });
-    const withoutSection = await makeWorktree({ 'setup.cfg': '[metadata]\nname = x\n' });
-
-    expect(await detectPythonTestSurface(withSection)).toEqual({ present: true, sources: ['setup.cfg'] });
-    expect(await detectPythonTestSurface(withoutSection)).toEqual({ present: false, sources: [] });
-  });
-
-  it('detects a tox.ini with a [pytest] section but not one without it', async () => {
-    const withSection = await makeWorktree({ 'tox.ini': '[tox]\nenvlist = py312\n\n[pytest]\n' });
-    const withoutSection = await makeWorktree({ 'tox.ini': '[tox]\nenvlist = py312\n' });
-
-    expect(await detectPythonTestSurface(withSection)).toEqual({ present: true, sources: ['tox.ini'] });
-    expect(await detectPythonTestSurface(withoutSection)).toEqual({ present: false, sources: [] });
-  });
-
-  it('detects a tests/ directory with test_*.py files, including nested ones', async () => {
-    const flat = await makeWorktree({ 'tests/test_app.py': 'def test_x(): pass\n' });
-    const nested = await makeWorktree({ 'tests/unit/test_deep.py': 'def test_y(): pass\n' });
-    const noTests = await makeWorktree({ 'tests/helper.py': 'def helper(): pass\n' });
-
-    expect(await detectPythonTestSurface(flat)).toEqual({ present: true, sources: ['tests/'] });
-    expect(await detectPythonTestSurface(nested)).toEqual({ present: true, sources: ['tests/'] });
-    expect(await detectPythonTestSurface(noTests)).toEqual({ present: false, sources: [] });
-  });
-
-  it('detects the ADR-0081-decided .factory/tests/ location as a Python test surface', async () => {
-    const worktree = await makeWorktree({ '.factory/tests/test_x.py': 'def test_x(): pass\n' });
-
-    const surface = await detectPythonTestSurface(worktree);
-
-    expect(surface).toEqual({ present: true, sources: ['.factory/tests/'] });
-  });
-
-  it('detects top-level test_*.py files', async () => {
-    const worktree = await makeWorktree({ 'test_main.py': 'def test_main(): pass\n' });
-
-    expect(await detectPythonTestSurface(worktree)).toEqual({ present: true, sources: ['test_*.py'] });
-  });
-
-  it('reports multiple surfaces in canonical order', async () => {
-    const worktree = await makeWorktree({
-      'pyproject.toml': '[tool.pytest.ini_options]\n',
-      'tests/test_a.py': 'def test_a(): pass\n',
-    });
-
-    const surface: PythonTestSurface = await detectPythonTestSurface(worktree);
-    const expectedSources: PythonTestSurfaceSource[] = ['pyproject.toml', 'tests/'];
-    expect(surface).toEqual({ present: true, sources: expectedSources });
-  });
-
-  it('reports no surface for a plain workspace', async () => {
-    const worktree = await makeWorktree({ 'main.py': 'print(1)\n', 'README.md': '# x' });
-
-    expect(await detectPythonTestSurface(worktree)).toEqual({ present: false, sources: [] });
-  });
-
-  it('skips generated and venv directories when walking tests/, since a test_*.py inside a venv is vendored, not a repo test', async () => {
-    const worktree = await makeWorktree({
-      'tests/__pycache__/test_cached.py': 'def test_x(): pass\n',
-      'tests/.venv/test_vendored.py': 'def test_y(): pass\n',
-    });
-
-    expect(await detectPythonTestSurface(worktree)).toEqual({ present: false, sources: [] });
+  const PY_TEST = 'def test_x(): pass\n';
+  it.each<[string, Record<string, string>, PythonTestSurfaceSource[]]>([
+    [
+      'a pyproject.toml pytest section',
+      { 'pyproject.toml': '[project]\nname = "x"\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n' },
+      ['pyproject.toml'],
+    ],
+    ['a pyproject.toml without the pytest section', { 'pyproject.toml': '[project]\nname = "x"\n' }, []],
+    ['pytest.ini by existence alone', { 'pytest.ini': '[pytest]\n' }, ['pytest.ini']],
+    ['a setup.cfg [tool:pytest] section', { 'setup.cfg': '[metadata]\nname = x\n\n[tool:pytest]\n' }, ['setup.cfg']],
+    ['a setup.cfg without it', { 'setup.cfg': '[metadata]\nname = x\n' }, []],
+    ['a tox.ini [pytest] section', { 'tox.ini': '[tox]\nenvlist = py312\n\n[pytest]\n' }, ['tox.ini']],
+    ['a tox.ini without it', { 'tox.ini': '[tox]\nenvlist = py312\n' }, []],
+    ['tests/test_*.py', { 'tests/test_app.py': PY_TEST }, ['tests/']],
+    ['nested tests/**/test_*.py', { 'tests/unit/test_deep.py': PY_TEST }, ['tests/']],
+    ['tests/ without test files', { 'tests/helper.py': 'def helper(): pass\n' }, []],
+    ['the ADR-0081 .factory/tests/ location', { '.factory/tests/test_x.py': PY_TEST }, ['.factory/tests/']],
+    ['top-level test_*.py', { 'test_main.py': PY_TEST }, ['test_*.py']],
+    [
+      'several surfaces, in canonical order',
+      { 'pyproject.toml': '[tool.pytest.ini_options]\n', 'tests/test_a.py': PY_TEST },
+      ['pyproject.toml', 'tests/'],
+    ],
+    ['a plain workspace', { 'main.py': 'print(1)\n', 'README.md': '# x' }, []],
+    [
+      'tests only inside generated and venv directories',
+      { 'tests/__pycache__/test_cached.py': PY_TEST, 'tests/.venv/test_vendored.py': PY_TEST },
+      [],
+    ],
+  ])('reports %s', async (_label, files, sources) => {
+    const surface: PythonTestSurface = await detectPythonTestSurface(await makeWorktree(files));
+    expect(surface).toEqual({ present: sources.length > 0, sources });
   });
 });
 
@@ -272,56 +212,56 @@ describe('partitionHtmlFiles', () => {
 });
 
 describe('fileExists', () => {
-  it('returns true for an existing regular file', async () => {
+  it.each([
+    ['scripts/verify.sh', true],
+    ['no-such-file', false],
+    ['scripts', false],
+  ])('%s -> %s', async (path, expected) => {
     const worktree = await makeWorktree({ 'scripts/verify.sh': 'exit 0' });
-    expect(await fileExists(join(worktree, 'scripts/verify.sh'))).toBe(true);
-  });
-
-  it('returns false for a missing path', async () => {
-    const worktree = await makeWorktree();
-    expect(await fileExists(join(worktree, 'no-such-file'))).toBe(false);
-  });
-
-  it('returns false for a directory', async () => {
-    const worktree = await makeWorktree({ 'scripts/verify.sh': 'exit 0' });
-    expect(await fileExists(join(worktree, 'scripts'))).toBe(false);
+    expect(await fileExists(join(worktree, path))).toBe(expected);
   });
 });
 
-const LINT_CONFIG_FIXTURES: Array<{ name: string; files: Record<string, string>; expected: LintConfigProbe | null }> = [
-  {
-    name: 'oxlint JSON',
-    files: { '.oxlintrc.json': '{ "rules": {} }\n', 'package.json': '{}' },
-    expected: { linter: 'oxlint', configPath: '.oxlintrc.json', format: 'json', executable: false },
-  },
-  {
-    name: 'oxlint TS',
-    files: { 'oxlint.config.ts': 'export default { rules: {} };\n' },
-    expected: { linter: 'oxlint', configPath: 'oxlint.config.ts', format: 'executable', executable: true },
-  },
-  {
-    name: 'ESLint flat',
-    files: { 'eslint.config.js': 'export default [];\n' },
-    expected: { linter: 'eslint', configPath: 'eslint.config.js', format: 'executable', executable: true },
-  },
-  {
-    name: 'Biome',
-    files: { 'biome.json': '{ "linter": { "enabled": true } }\n' },
-    expected: { linter: 'biome', configPath: 'biome.json', format: 'json', executable: false },
-  },
-  { name: 'no config', files: { 'package.json': '{}', 'src/index.ts': 'export {};\n' }, expected: null },
-];
+const lint = (linter: LintConfigProbe['linter'], configPath: string, format: LintConfigProbe['format']) => ({
+  linter,
+  configPath,
+  format,
+  executable: format === 'executable',
+});
 
 describe('detectLintConfig', () => {
-  it.each(LINT_CONFIG_FIXTURES.filter((f) => f.expected !== null))('detects $name', async ({ files, expected }) => {
+  it.each<[string, Record<string, string>, LintConfigProbe | null]>([
+    [
+      'oxlint JSON',
+      { '.oxlintrc.json': '{ "rules": {} }\n', 'package.json': '{}' },
+      lint('oxlint', '.oxlintrc.json', 'json'),
+    ],
+    [
+      'oxlint TS',
+      { 'oxlint.config.ts': 'export default { rules: {} };\n' },
+      lint('oxlint', 'oxlint.config.ts', 'executable'),
+    ],
+    ['ESLint flat', { 'eslint.config.js': 'export default [];\n' }, lint('eslint', 'eslint.config.js', 'executable')],
+    ['Biome', { 'biome.json': '{ "linter": { "enabled": true } }\n' }, lint('biome', 'biome.json', 'json')],
+    ['biome.jsonc', { 'biome.jsonc': '{}' }, lint('biome', 'biome.jsonc', 'json')],
+    ['.eslintrc.yml as static yaml', { '.eslintrc.yml': 'root: true\n' }, lint('eslint', '.eslintrc.yml', 'yaml')],
+    [
+      'a legacy extensionless .eslintrc as yaml',
+      { '.eslintrc': '{ "root": true }\n' },
+      lint('eslint', '.eslintrc', 'yaml'),
+    ],
+    [
+      'oxlint over eslint (candidate order is precedence)',
+      { '.oxlintrc.json': '{}', 'eslint.config.js': 'export default [];\n' },
+      lint('oxlint', '.oxlintrc.json', 'json'),
+    ],
+    ['nothing in a repo with no lint config', { 'package.json': '{}', 'src/index.ts': 'export {};\n' }, null],
+    ['nothing when a candidate name is a directory', { 'eslint.config.js/keep.txt': 'x' }, null],
+    ['nothing for configs nested in subdirectories', { 'packages/a/eslint.config.js': 'export default [];\n' }, null],
+  ])('detects %s', async (_label, files, expected) => {
     const result = await detectLintConfig(await makeWorktree(files));
     expect(result).toEqual(expected);
     expect(isAbsolute(result?.configPath ?? '')).toBe(false);
-  });
-
-  it('returns null for a repo with no lint config', async () => {
-    const fixture = LINT_CONFIG_FIXTURES.find((f) => f.name === 'no config')!;
-    expect(await detectLintConfig(await makeWorktree(fixture.files))).toBeNull();
   });
 
   it('never evaluates an executable config, since loading a TS/JS config runs its code', async () => {
@@ -332,61 +272,12 @@ describe('detectLintConfig', () => {
       "import { writeFileSync } from 'node:fs';\nglobalThis.__lintConfigEvaluated = true;\nwriteFileSync(import.meta.dirname + '/EVALUATED', 'x');\nthrow new Error('evaluated');\n";
     const worktree = await makeWorktree({ 'oxlint.config.ts': esm, 'eslint.config.js': cjs });
 
-    const result = await detectLintConfig(worktree);
-
-    expect(result).toEqual({
-      linter: 'oxlint',
-      configPath: 'oxlint.config.ts',
-      format: 'executable',
-      executable: true,
-    });
+    expect(await detectLintConfig(worktree)).toEqual(lint('oxlint', 'oxlint.config.ts', 'executable'));
     expect(await fileExists(join(worktree, 'EVALUATED'))).toBe(false);
     expect(g.__lintConfigEvaluated).toBeUndefined();
   });
 
-  it('returns null when a candidate name is a directory', async () => {
-    const worktree = await makeWorktree({ 'eslint.config.js/keep.txt': 'x' });
-    expect(await detectLintConfig(worktree)).toBeNull();
-  });
-
   it('returns null for a nonexistent worktree', async () => {
     expect(await detectLintConfig(join(tmpdir(), 'checker-probe-test-does-not-exist'))).toBeNull();
-  });
-
-  it('prefers oxlint over eslint when both exist, because candidate order is precedence order', async () => {
-    const worktree = await makeWorktree({ '.oxlintrc.json': '{}', 'eslint.config.js': 'export default [];\n' });
-    expect((await detectLintConfig(worktree))?.linter).toBe('oxlint');
-  });
-
-  it('treats .eslintrc.yml as static yaml', async () => {
-    expect(await detectLintConfig(await makeWorktree({ '.eslintrc.yml': 'root: true\n' }))).toEqual({
-      linter: 'eslint',
-      configPath: '.eslintrc.yml',
-      format: 'yaml',
-      executable: false,
-    });
-  });
-
-  it('reads a legacy extensionless .eslintrc as yaml, which also parses JSON', async () => {
-    expect(await detectLintConfig(await makeWorktree({ '.eslintrc': '{ "root": true }\n' }))).toEqual({
-      linter: 'eslint',
-      configPath: '.eslintrc',
-      format: 'yaml',
-      executable: false,
-    });
-  });
-
-  it('detects biome.jsonc', async () => {
-    expect(await detectLintConfig(await makeWorktree({ 'biome.jsonc': '{}' }))).toEqual({
-      linter: 'biome',
-      configPath: 'biome.jsonc',
-      format: 'json',
-      executable: false,
-    });
-  });
-
-  it('ignores configs nested in subdirectories', async () => {
-    const worktree = await makeWorktree({ 'packages/a/eslint.config.js': 'export default [];\n' });
-    expect(await detectLintConfig(worktree)).toBeNull();
   });
 });

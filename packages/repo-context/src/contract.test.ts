@@ -97,8 +97,7 @@ describe.each([
   ['fs', makeFsReader],
 ])('%s reader honors the RepoContextReader contract', (_label, makeReader) => {
   it('reads a nested file', async () => {
-    const reader = makeReader();
-    expect(await reader.readFile('docs/adr/0001-x.md')).toEqual({
+    expect(await makeReader().readFile('docs/adr/0001-x.md')).toEqual({
       path: 'docs/adr/0001-x.md',
       text: 'adr one',
       size: 7,
@@ -106,8 +105,7 @@ describe.each([
   });
 
   it('lists the root', async () => {
-    const reader = makeReader();
-    expect(await reader.readDir('')).toEqual([
+    expect(await makeReader().readDir('')).toEqual([
       { name: 'README.md', path: 'README.md', type: 'file' },
       { name: 'docs', path: 'docs', type: 'dir' },
       { name: 'src', path: 'src', type: 'dir' },
@@ -115,40 +113,25 @@ describe.each([
   });
 
   it('lists a nested directory', async () => {
-    const reader = makeReader();
-    expect(await reader.readDir('docs/adr')).toEqual([
+    expect(await makeReader().readDir('docs/adr')).toEqual([
       { name: '0001-x.md', path: 'docs/adr/0001-x.md', type: 'file' },
       { name: 'README.md', path: 'docs/adr/README.md', type: 'file' },
     ]);
   });
 
-  it('exists is true for a file', async () => {
-    const reader = makeReader();
-    expect(await reader.exists('README.md')).toBe(true);
+  it.each([
+    ['README.md', true],
+    ['docs/adr', true],
+    ['nope', false],
+  ])('exists(%s) is %s', async (path, expected) => {
+    expect(await makeReader().exists(path)).toBe(expected);
   });
 
-  it('exists is true for a directory', async () => {
-    const reader = makeReader();
-    expect(await reader.exists('docs/adr')).toBe(true);
-  });
-
-  it('exists is false for a missing path', async () => {
-    const reader = makeReader();
-    expect(await reader.exists('nope')).toBe(false);
-  });
-
-  it('readFile of a missing path is undefined', async () => {
-    const reader = makeReader();
-    expect(await reader.readFile('nope.md')).toBeUndefined();
-  });
-
-  it('readFile of a directory is undefined', async () => {
-    const reader = makeReader();
-    expect(await reader.readFile('docs/adr')).toBeUndefined();
+  it.each(['nope.md', 'docs/adr'])('readFile(%s) is undefined', async (path) => {
+    expect(await makeReader().readFile(path)).toBeUndefined();
   });
 
   it('readDir of a file is empty', async () => {
-    const reader = makeReader();
-    expect(await reader.readDir('README.md')).toEqual([]);
+    expect(await makeReader().readDir('README.md')).toEqual([]);
   });
 });

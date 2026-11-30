@@ -12,7 +12,8 @@
     ".": { "entry": ["scripts/gen-config-example.ts!"] },
     "packages/core": {
       "includeEntryExports": true,
-      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!**/test-support/**!"],
+      // *-test-helpers.ts files are shared by colocated tests only, like test-support/.
+      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!**/test-support/**!", "!**/*-test-helpers.ts!"],
     },
     "packages/cli": {
       // `ollama` is an external runtime binary the CLI shells out to;

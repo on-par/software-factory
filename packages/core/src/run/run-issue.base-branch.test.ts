@@ -1,41 +1,21 @@
-import { join } from 'node:path';
-
-import type { Octokit } from '@octokit/rest';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
 import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
 import type { shipPhase as realShipPhase } from '../phases/ship.js';
-import { createTempDirs } from '../harness/temp-dir.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import type { CheckSummary } from '../types/index.js';
-import type { WorkRequest } from '../work/index.js';
 import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { phaseMocks, stubPorts, WORK } from './run-issue-test-helpers.js';
+import { runIssue, type RunRequest } from './run-issue.js';
 
-const planPhase = vi.fn<typeof realPlanPhase>();
-const buildPhase = vi.fn<typeof realBuildPhase>();
-const checkPhase = vi.fn<typeof realCheckPhase>();
-const shipPhase = vi.fn<typeof realShipPhase>();
+const { phases, reset } = phaseMocks();
+const { checkPhase, shipPhase } = phases;
 const shipCalls: Parameters<typeof realShipPhase>[0][] = [];
 const checkCalls: Parameters<typeof realCheckPhase>[0][] = [];
 
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
 const CHECK_SUMMARY: CheckSummary = { failures: 0, passes: 1, skips: 0, total: 1, results: [] };
 const CHECK_OK: CheckPhaseResult = { passed: true, summary: CHECK_SUMMARY, reworkRounds: 0 };
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -50,11 +30,6 @@ const MODELS: ModelsConfig = {
   routingRules: {},
 };
 
-const tempDirs = createTempDirs();
-const breakerDir = tempDirs.makeSync('run-issue-base-branch-');
-afterAll(() => tempDirs.cleanup());
-let breakerCounter = 0;
-
 const policy: RunPolicy = {
   models: MODELS,
   routes: ROUTES,
@@ -63,7 +38,6 @@ const policy: RunPolicy = {
     runtime: 'auto',
     network: { allow: [] },
     resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
   },
   budget: {},
   effective: {} as RunPolicy['effective'],
@@ -89,25 +63,16 @@ const request = (overrides: Partial<RunRequest> = {}): RunRequest => ({
 });
 
 function run(overrides: Partial<RunRequest>) {
-  breakerCounter += 1;
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router: new ModelRouter(MODELS, ROUTES),
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
     events: () => vi.fn(),
-    breaker: new ProviderBreaker(join(breakerDir, `breaker-${breakerCounter}.json`)),
-    resolveConstitution: () => null,
-    planPhase,
-    buildPhase,
-    checkPhase,
-    shipPhase,
-  };
+    ...phases,
+  });
   return runIssue(request(overrides), policy, ports);
 }
 
 beforeEach(() => {
-  planPhase.mockReset().mockResolvedValue(PLAN_OK);
-  buildPhase.mockReset().mockResolvedValue(BUILD_OK);
+  reset();
   shipCalls.length = checkCalls.length = 0;
   checkPhase.mockReset().mockImplementation(async (opts) => (checkCalls.push(opts), CHECK_OK));
   shipPhase.mockReset().mockImplementation(async (opts) => (shipCalls.push(opts), { ok: true, prNumber: 7 }));

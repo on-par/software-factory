@@ -1,11 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { EventKind } from '../events/kinds.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import type { ProviderOrder } from '../config/provider-order.js';
@@ -56,8 +55,9 @@ function routerWith(defs: Record<string, ModelDef>): ModelRouter {
   return new ModelRouter(models, ROUTES);
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'provider-breaker-gate-'));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const temp = createTempDirs();
+const dir = temp.makeSync('provider-breaker-gate-');
+afterAll(() => temp.cleanup());
 let counter = 0;
 const NOW = Date.parse('2026-01-01T00:00:00.000Z');
 
@@ -95,16 +95,6 @@ describe('gateOpencodeBuildOnBreaker', () => {
     expect(events.some(([t]) => t === 'provider_breaker_skip')).toBe(true);
   });
 
-  it('returns undefined when only codex exists and codex is disabled', async () => {
-    const { deps } = await setup(true, CODEX_ONLY);
-    expect(await gateOpencodeBuildOnBreaker(deps, { ...base, codexDisabled: true })).toBeUndefined();
-  });
-
-  it('returns undefined for an unpinned closed breaker', async () => {
-    const { deps } = await setup(false);
-    expect(await gateOpencodeBuildOnBreaker(deps, base)).toBeUndefined();
-  });
-
   it('blocks a pinned open route with the reason and reset time', async () => {
     const { deps, events } = await setup(true);
     const gate = await gateOpencodeBuildOnBreaker(deps, { ...base, routePinned: true });
@@ -118,14 +108,14 @@ describe('gateOpencodeBuildOnBreaker', () => {
     expect(events.some(([t]) => t === 'provider_breaker_pinned')).toBe(true);
   });
 
-  it('returns undefined for a pinned closed breaker', async () => {
-    const { deps } = await setup(false);
-    expect(await gateOpencodeBuildOnBreaker(deps, { ...base, routePinned: true })).toBeUndefined();
-  });
-
-  it('returns undefined when there is no opencode model', async () => {
-    const { deps } = await setup(true);
-    expect(await gateOpencodeBuildOnBreaker(deps, { ...base, opencodeModel: undefined })).toBeUndefined();
+  it.each([
+    ['codex is disabled and only codex exists', true, CODEX_ONLY, { codexDisabled: true }],
+    ['an unpinned closed breaker', false, CLAUDE_MODELS, {}],
+    ['a pinned closed breaker', false, CLAUDE_MODELS, { routePinned: true }],
+    ['no opencode model', true, CLAUDE_MODELS, { opencodeModel: undefined }],
+  ])('returns undefined for %s', async (_name, open, models, over) => {
+    const { deps } = await setup(open, models);
+    expect(await gateOpencodeBuildOnBreaker(deps, { ...base, ...over })).toBeUndefined();
   });
 });
 
@@ -166,16 +156,13 @@ describe('pickOrderedProvider', () => {
     expect([...(pick?.skipped ?? [])]).toEqual(['anthropic', 'openai']);
   });
 
-  it('returns undefined when every provider is capped or excluded', async () => {
+  it('returns undefined when every provider is capped or excluded, or the role list is empty', async () => {
     const deps = await orderedDeps();
+    expect(await pickOrderedProvider(deps, ALL, 'plan', new Set())).toBeUndefined();
     await deps.breaker.open('openai', 'usage_cap', 60_000);
     expect(await pickOrderedProvider(deps, order(['codex-w', 'claude-w']), 'build', new Set(['claude'] as const))).toBe(
       undefined,
     );
-  });
-
-  it('returns undefined for an empty role list', async () => {
-    expect(await pickOrderedProvider(await orderedDeps(), ALL, 'plan', new Set())).toBeUndefined();
   });
 
   it('ignores unknown and non-subscription ids', async () => {

@@ -71,6 +71,13 @@ function fakeClient(issues: LinearQueueIssue[], store?: Map<string, Entry>) {
 }
 
 const only = (id: string): LinearQueueIssue[] => fixture.filter((i) => i.identifier === id);
+const apiKey = 'lin_api_SECRET';
+const respond =
+  (body: unknown, status = 200) =>
+  async () =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const make = (fetchFn: typeof fetch) =>
+  createLinearQueueGraphqlClient({ apiKey, linear, project: 'Foreman', fetch: fetchFn });
 
 describe('linear queue ordering', () => {
   it('orders by priority, then order label, then creation date', async () => {
@@ -94,12 +101,7 @@ describe('linear queue ordering', () => {
   });
 
   it('falls back to the default lane and sorts lane-first without a lane', async () => {
-    expect(
-      linearLaneOf(
-        fixture.find((i) => i.identifier === 'ON-31')!,
-        'lane',
-      ),
-    ).toBe('default');
+    expect(linearLaneOf(only('ON-31')[0]!, 'lane')).toBe('default');
     const { client } = fakeClient(fixture);
     const keys = await createLinearQueue({ client, linear }).list();
     expect(keys).toEqual(['ON-31', 'ON-30', 'ON-14', 'ON-16', 'ON-12', 'ON-13', 'ON-15']);
@@ -126,7 +128,6 @@ describe('linear queue claimNext', () => {
     const issues = [...only('ON-12'), ...only('ON-13')];
     const shared = fakeClient(issues);
     const rivalLabel = (c: string): string => claimedByLabel(c);
-    // Both adds on ON-12 land before either re-fetch: inject the rival's label on each first add.
     let injected = false;
     shared.client.hooks.afterAdd = (id) => {
       if (injected || id !== 'id-ON-12') return;
@@ -163,14 +164,6 @@ describe('linear queue claimNext', () => {
 });
 
 describe('linear queue graphql client', () => {
-  const apiKey = 'lin_api_SECRET';
-  const respond =
-    (body: unknown, status = 200) =>
-    async () =>
-      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  const make = (fetchFn: typeof fetch) =>
-    createLinearQueueGraphqlClient({ apiKey, linear, project: 'Foreman', fetch: fetchFn });
-
   it('rejects list with LinearApiError instead of an empty queue', async () => {
     for (const f of [respond({}, 500), respond({ errors: [{ message: `boom ${apiKey}` }] })]) {
       const q = createLinearQueue({ client: make(f), linear });
@@ -285,7 +278,6 @@ describe('linear queue graphql client', () => {
 });
 
 describe('linear queue lifecycle client methods and lanes (#3918)', () => {
-  const apiKey = 'lin_api_SECRET';
   const issueNode = {
     id: 'i1',
     identifier: 'ON-12',
@@ -312,8 +304,7 @@ describe('linear queue lifecycle client methods and lanes (#3918)', () => {
       else if (body.query.includes('attachmentDelete')) data = { attachmentDelete: { success: true } };
       return new Response(JSON.stringify({ data }), { status: 200 });
     };
-    const client = createLinearQueueGraphqlClient({ apiKey, linear, project: 'Foreman', fetch: f });
-
+    const client = make(f);
     expect(await client.findIssue('ON-12')).toEqual({
       id: 'i1',
       identifier: 'ON-12',
@@ -324,7 +315,6 @@ describe('linear queue lifecycle client methods and lanes (#3918)', () => {
     await client.addComment('i1', 'hello');
     await client.upsertLeaseAttachment('i1', { kind: 'factory-claim-lease', claimantId: 'h', expiresAt: 5 });
     await client.deleteAttachment('a1');
-
     expect(seen).toHaveLength(5);
     expect(new Set(seen.map((s) => s.url))).toEqual(new Set(['https://api.linear.app/graphql']));
     expect(seen.every((s) => s.auth === apiKey)).toBe(true);
@@ -332,8 +322,6 @@ describe('linear queue lifecycle client methods and lanes (#3918)', () => {
   });
 
   it('findIssue returns null for a missing issue or a not-found error, and rethrows others', async () => {
-    const respond = (body: unknown) => async () => new Response(JSON.stringify(body), { status: 200 });
-    const make = (f: typeof fetch) => createLinearQueueGraphqlClient({ apiKey, linear, project: 'Foreman', fetch: f });
     expect(await make(respond({ data: { issue: null } })).findIssue('ON-1')).toBeNull();
     expect(await make(respond({ errors: [{ message: 'Entity not found: Issue' }] })).findIssue('ON-1')).toBeNull();
     await expect(make(respond({ errors: [{ message: 'rate limited' }] })).findIssue('ON-1')).rejects.toBeInstanceOf(
@@ -342,9 +330,7 @@ describe('linear queue lifecycle client methods and lanes (#3918)', () => {
   });
 
   it('lifecycle mutations raise LinearApiError on success=false', async () => {
-    const f: typeof fetch = async () =>
-      new Response(JSON.stringify({ data: { commentCreate: { success: false } } }), { status: 200 });
-    const client = createLinearQueueGraphqlClient({ apiKey, linear, project: 'Foreman', fetch: f });
+    const client = make(respond({ data: { commentCreate: { success: false } } }));
     await expect(client.addComment('i1', 'x')).rejects.toBeInstanceOf(LinearApiError);
   });
 

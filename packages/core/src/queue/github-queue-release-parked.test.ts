@@ -1,5 +1,3 @@
-// packages/core/src/queue/github-queue-release-parked.test.ts — release as parked adds factory:parked before removing claim labels (#3424).
-
 import { describe, expect, it } from 'vitest';
 
 import {

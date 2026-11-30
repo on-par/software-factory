@@ -73,7 +73,7 @@ export function registerSetupCommands(program: Command, handlers: ProgramHandler
     )
     .option(
       '--probe-inference',
-      'Also send one real prompt with claude -p (host and sandbox) and opencode run to verify Claude and OpenCode auth (uses quota)',
+      'Also send one real prompt with claude -p (host and sandbox) to verify Claude auth (uses quota)',
     )
     .option('--json', 'Print the checks and the build/test/lint commands CHECK will run as JSON')
     .action((opts: { reconcile?: boolean; probeInference?: boolean; json?: boolean }) => handlers.cmdDoctor(opts));

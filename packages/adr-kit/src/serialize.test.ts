@@ -141,6 +141,11 @@ describe('serializeAdr — byte-stable round trip', () => {
     expect(adr.references).toEqual([{ text: 'https://example.com/foo', url: 'https://example.com/foo', marker: '-' }]);
   });
 
+  it('reads Status and Date from their own sections', () => {
+    expect(parseAdr(DATE_AS_SECTION)).toMatchObject({ status: 'Accepted', date: '2026-07-16' });
+    expect(parseAdr(DATE_AS_SECTION).sectionOrder).toContain('Date');
+  });
+
   it('preserves an unstructured References body as an extra section, not a dropped references field', () => {
     const adr = parseAdr(UNSTRUCTURED_REFERENCES);
     expect(adr.references).toEqual([]);
@@ -157,28 +162,13 @@ describe('serializeAdr — idempotence on non-canonical input', () => {
 });
 
 describe('serializeAdr — default template', () => {
-  it('emits the full Nygard template with no References section', () => {
-    const adr = createAdr({ number: 5, title: 'Use X', date: '2026-07-25' });
-    const result = serializeAdr(adr);
-    expect(result).toContain('# ADR-0005: Use X');
-    expect(result).toContain('- Status: Proposed');
-    expect(result).toContain('- Date: 2026-07-25');
-    expect(result).toContain('## Context');
-    expect(result).toContain('## Decision');
-    expect(result).toContain('## Consequences');
-    expect(result).not.toContain('References');
-  });
-
-  it('emits a References section when a reference is present', () => {
-    const adr = createAdr({
-      number: 5,
-      title: 'Use X',
-      date: '2026-07-25',
-      references: [{ text: 'text', url: 'url', marker: '-' }],
-    });
-    const result = serializeAdr(adr);
-    expect(result).toContain('## References');
-    expect(result).toContain('- [text](url)');
+  it.each([
+    [[], ''],
+    [[{ text: 'text', url: 'url', marker: '-' as const }], '\n## References\n\n- [text](url)\n'],
+  ])('emits the full Nygard template with references %j', (references, tail) => {
+    expect(serializeAdr(createAdr({ number: 5, title: 'Use X', date: '2026-07-25', references }))).toBe(
+      `# ADR-0005: Use X\n\n- Status: Proposed\n- Date: 2026-07-25\n\n## Context\n\n## Decision\n\n## Consequences\n${tail}`,
+    );
   });
 
   it('degrades to a plain H1 when number is undefined and titleStyle is adr-prefix', () => {

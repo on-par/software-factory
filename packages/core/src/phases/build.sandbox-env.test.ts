@@ -1,30 +1,15 @@
 import { join } from 'node:path';
 import { workKeyFromIssue } from '../work/work-key.js';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import type { RoutesConfig } from '../config/index.js';
 import { createTempDirs } from '../harness/temp-dir.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import { buildPhase } from './build.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-worker': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { worker: ['stub-worker'] },
-  failover: { triggers: ['rate_limit', 'unavailable', 'auth'], maxRetries: 2, cooldownMs: 0 },
-  routingRules: {},
-};
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+const models = stubModelsConfig({ 'stub-worker': stubModel({ tier: 'worker' }) }, { worker: ['stub-worker'] });
 const routes: RoutesConfig = { version: 1, routes: { build_claude: { tier: 'worker', description: 'stub' } } };
 
 const tempDirs = createTempDirs();

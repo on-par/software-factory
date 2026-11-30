@@ -6,9 +6,9 @@ import {
   decideVerdict,
   type ClassifierOutcomeBucket,
   type ClassifierOutcomeRecord,
-} from '../kpis/classifier-outcomes.js';
-import { isDefectWindowClosed } from '../kpis/defects.js';
-import type { PrSource } from '../kpis/human.js';
+} from '../trust/classifier-outcomes.js';
+import { isDefectWindowClosed } from '../trust/defects.js';
+import type { PrSource } from '../trust/human.js';
 import type { ModelRouter } from '../router/index.js';
 import type { FactoryEvent } from '../types/index.js';
 import { classifyPrShadow, type PrShadowVerdict } from './classifier.js';

@@ -4,10 +4,10 @@
 import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 
-import { defaultBudget, defaultLaneBreakerThreshold } from '@on-par/factory-config';
+import { defaultLaneBreakerThreshold } from '@on-par/factory-config';
 import { z } from 'zod';
 import { readRepoConfigFile } from './repo-config-file.js';
-import { resolvePrecedence, type ConfigSource } from './precedence.js';
+import type { ConfigSource } from './precedence.js';
 import { runConfigSource } from './run-config-env.js';
 import { HealthConfigSections } from './base-health.js';
 import { OptionalConfigSections } from './optional-sections.js';
@@ -78,7 +78,6 @@ export const RepoFactoryConfigV1Schema = z
       })
       .strict()
       .optional(),
-    usage: z.object({ capUsd: z.number().positive().optional() }).strict().optional(),
     /** Opt-in controls that trade expensive exploration/retries for bounded work. */
     efficiency: z
       .object({
@@ -169,51 +168,15 @@ export const RepoFactoryConfigV2Schema = z
       .describe('Provider switches. Unset leaves a provider on. `false` removes its models from every tier.'),
     budget: z
       .object({
-        capUsd: z.number().positive().optional().describe('Run-wide usage cap in USD. Beats FACTORY_USAGE_CAP.'),
         fastPath: z.boolean().optional().describe('Trade expensive exploration for a bounded PLAN path.'),
         maxReworkRounds: z.number().int().min(0).max(3).optional().describe('Checker-rework retries per issue (0-3).'),
-        perIssueCapUsd: z
-          .number()
-          .positive()
-          .optional()
-          .describe('Hard USD cap per issue, on top of the run-wide cap. Unset: no per-issue cap.'),
+        perIssueCapUsd: z.number().positive().optional().describe('Hard USD cap per issue. Unset: no per-issue cap.'),
         laneBreakerThreshold: z
           .number()
           .int()
           .min(0)
           .optional()
           .describe('Lane circuit breaker threshold (non-negative integer). 0 turns the breaker off. Unset: 2.'),
-        /** Usage-watchdog knobs, colocated with `capUsd` since both gate the usage
-         *  supervisor. Each field is independently optional so a repo can durably pin
-         *  just one, e.g. `{"watchdog": {"pollSeconds": 60}}` (see resolveWatchdogPolicy). */
-        watchdog: z
-          .object({
-            stopAt: z
-              .number()
-              .gt(0)
-              .max(1)
-              .optional()
-              .describe('Usage fraction (0-1] at which work pauses. Beats FACTORY_STOP_AT.'),
-            resumeAt: z
-              .number()
-              .gt(0)
-              .max(1)
-              .optional()
-              .describe('Usage fraction (0-1] at which paused work resumes. Beats FACTORY_RESUME_AT.'),
-            pollSeconds: z
-              .number()
-              .positive()
-              .optional()
-              .describe('Seconds between usage polls. Beats FACTORY_USAGE_POLL.'),
-            watch: z.boolean().optional().describe('Enforce the usage gate. Beats FACTORY_USAGE_WATCH.'),
-            estimator: z
-              .boolean()
-              .optional()
-              .describe('Use the list-price usage estimator. Beats FACTORY_USAGE_ESTIMATOR.'),
-          })
-          .strict()
-          .optional()
-          .describe('Usage watchdog. `factory run` / `supervise` flags beat these values.'),
       })
       .strict()
       .optional(),
@@ -308,7 +271,6 @@ function stripRuntimeKeys(raw: Record<string, unknown>): Record<string, unknown>
 export function adaptV1ToV2(v1: RepoFactoryConfigV1Input): RepoFactoryConfig {
   const pins = v1.models;
   const budget = {
-    ...(v1.usage?.capUsd !== undefined ? { capUsd: v1.usage.capUsd } : {}),
     ...(v1.efficiency?.fastPath !== undefined ? { fastPath: v1.efficiency.fastPath } : {}),
     ...(v1.efficiency?.maxReworkRounds !== undefined ? { maxReworkRounds: v1.efficiency.maxReworkRounds } : {}),
     ...(v1.efficiency?.perIssueCapUsd !== undefined ? { perIssueCapUsd: v1.efficiency.perIssueCapUsd } : {}),
@@ -331,10 +293,40 @@ export function adaptV1ToV2(v1: RepoFactoryConfigV1Input): RepoFactoryConfig {
 }
 
 const warnedV1ConfigPaths = new Set<string>();
+const warnedRemovedUsageKeys = new Set<string>();
+
+function stripRemovedUsageKeys(raw: Record<string, unknown>): {
+  config: Record<string, unknown>;
+  removed: string[];
+} {
+  const config = { ...raw };
+  const removed: string[] = [];
+  if (raw.version !== 2 && 'usage' in config) {
+    delete config.usage;
+    removed.push('usage');
+  }
+  if (isPlainObject(config.budget)) {
+    const budget = { ...config.budget };
+    for (const key of ['capUsd', 'watchdog']) {
+      if (key in budget) {
+        delete budget[key];
+        removed.push(`budget.${key}`);
+      }
+    }
+    config.budget = budget;
+  }
+  return { config, removed };
+}
+
+function prepareRepoConfig(raw: unknown): { toParse: unknown; removed: string[] } {
+  if (!isPlainObject(raw)) return { toParse: raw, removed: [] };
+  const { config, removed } = stripRemovedUsageKeys(stripRuntimeKeys(raw));
+  return { toParse: config, removed };
+}
 
 /** Schema issues for the model-routing keys of a parsed repo config file (V1 or V2 by `version`); `[]` when valid. Pure. */
 export function repoRoutingConfigIssues(raw: unknown): ConfigSchemaIssue[] {
-  const toParse = isPlainObject(raw) ? stripRuntimeKeys(raw) : raw;
+  const { toParse } = prepareRepoConfig(raw);
   const result =
     isPlainObject(toParse) && toParse.version === 2
       ? RepoFactoryConfigV2Schema.safeParse(toParse)
@@ -361,7 +353,12 @@ export function loadRepoConfig(repoRoot: string, stateRoot?: string): RepoFactor
     raw = readRepoConfigFile(path);
   }
 
-  const toParse = isPlainObject(raw) ? stripRuntimeKeys(raw) : raw;
+  const { toParse, removed } = prepareRepoConfig(raw);
+  for (const key of removed) {
+    if (warnedRemovedUsageKeys.has(`${path}\0${key}`)) continue;
+    warnedRemovedUsageKeys.add(`${path}\0${key}`);
+    console.warn(`factory: ${path}: ${key} is ignored; the usage watchdog was removed. Delete the key.`);
+  }
   const result =
     isPlainObject(toParse) && toParse.version === 2
       ? RepoFactoryConfigV2Schema.safeParse(toParse)
@@ -543,183 +540,6 @@ export function resolveEffectiveConfig(
   };
 }
 
-// ---------- Usage cap ----------
-
-export interface EffectiveUsageCap {
-  cap: number;
-  source: 'repo' | 'env' | 'default';
-}
-
-/** Resolve the usage cap: repo `budget.capUsd` > `FACTORY_USAGE_CAP` env var > the
- *  packaged default (`defaultBudget.usageCapUsd`). */
-export function resolveUsageCap(
-  repo: RepoFactoryConfig | null,
-  env: NodeJS.ProcessEnv = process.env,
-): EffectiveUsageCap {
-  const { value, source } = resolvePrecedence<number, 'repo' | 'env'>(
-    [
-      { source: 'repo', read: () => repo?.budget?.capUsd },
-      {
-        source: 'env',
-        read: () => {
-          if (env.FACTORY_USAGE_CAP === undefined) return undefined;
-          const cap = Number(env.FACTORY_USAGE_CAP);
-          if (!Number.isFinite(cap) || cap <= 0) {
-            throw new Error('FACTORY_USAGE_CAP must be a positive number');
-          }
-          return cap;
-        },
-      },
-    ],
-    defaultBudget.usageCapUsd,
-  );
-  return { cap: value, source };
-}
-
-// ---------- Usage watchdog policy ----------
-
-/** Where a resolved watchdog knob came from. `'flag'` is an explicit per-invocation CLI
- *  flag and outranks every other source. */
-export type WatchdogPolicySource = ConfigSource;
-
-/** Per-invocation CLI overrides. A field left `undefined` means "the flag was not
- *  supplied" and changes nothing; supplied values win over config file and env alike. */
-export interface WatchdogPolicyOverrides {
-  watch?: boolean;
-  stopAt?: number;
-  resumeAt?: number;
-  pollSeconds?: number;
-}
-
-export interface EffectiveWatchdogPolicy {
-  stopAt: number;
-  resumeAt: number;
-  pollMs: number;
-  watch: boolean;
-  estimator: boolean;
-  sources: {
-    stopAt: WatchdogPolicySource;
-    resumeAt: WatchdogPolicySource;
-    pollMs: WatchdogPolicySource;
-    watch: WatchdogPolicySource;
-    estimator: WatchdogPolicySource;
-  };
-}
-
-/** Resolve the usage-watchdog knobs: repo `budget.watchdog.*` > the matching legacy
- *  `FACTORY_STOP_AT`/`FACTORY_RESUME_AT`/`FACTORY_USAGE_POLL`/`FACTORY_USAGE_WATCH`/
- *  `FACTORY_USAGE_ESTIMATOR` env var > the packaged default. Explicit per-invocation
- *  overrides have highest precedence. Each field resolves independently, mirroring
- *  `resolveUsageCap`. */
-export function resolveWatchdogPolicy(
-  repo: RepoFactoryConfig | null,
-  env: NodeJS.ProcessEnv = process.env,
-  overrides: WatchdogPolicyOverrides = {},
-): EffectiveWatchdogPolicy {
-  const wd = repo?.budget?.watchdog;
-
-  const fraction = (value: number, message: string): number => {
-    if (!Number.isFinite(value) || value <= 0 || value > 1) throw new Error(message);
-    return value;
-  };
-  const positive = (value: number, message: string): number => {
-    if (!Number.isFinite(value) || value <= 0) throw new Error(message);
-    return value;
-  };
-  const envNumber = (raw: string | undefined, check: (n: number) => number): number | undefined =>
-    raw === undefined ? undefined : check(Number(raw));
-
-  const stopAt = resolvePrecedence<number>(
-    [
-      {
-        source: 'flag',
-        read: () =>
-          overrides.stopAt === undefined
-            ? undefined
-            : fraction(overrides.stopAt, '--usage-threshold must be a number in (0, 1]'),
-      },
-      { source: 'repo', read: () => wd?.stopAt },
-      {
-        source: 'env',
-        read: () => envNumber(env.FACTORY_STOP_AT, (n) => fraction(n, 'FACTORY_STOP_AT must be a number in (0, 1]')),
-      },
-    ],
-    defaultBudget.watchdogStopAt,
-  );
-  const resumeAt = resolvePrecedence<number>(
-    [
-      {
-        source: 'flag',
-        read: () =>
-          overrides.resumeAt === undefined
-            ? undefined
-            : fraction(overrides.resumeAt, '--usage-threshold must be a number in (0, 1]'),
-      },
-      { source: 'repo', read: () => wd?.resumeAt },
-      {
-        source: 'env',
-        read: () =>
-          envNumber(env.FACTORY_RESUME_AT, (n) => fraction(n, 'FACTORY_RESUME_AT must be a number in (0, 1]')),
-      },
-    ],
-    0.65,
-  );
-  const pollSeconds = resolvePrecedence<number>(
-    [
-      {
-        source: 'flag',
-        read: () =>
-          overrides.pollSeconds === undefined
-            ? undefined
-            : positive(overrides.pollSeconds, '--usage-poll must be a positive number'),
-      },
-      { source: 'repo', read: () => wd?.pollSeconds },
-      {
-        source: 'env',
-        read: () =>
-          envNumber(env.FACTORY_USAGE_POLL, (n) => positive(n, 'FACTORY_USAGE_POLL must be a positive number')),
-      },
-    ],
-    180,
-  );
-  const watch = resolvePrecedence<boolean>(
-    [
-      { source: 'flag', read: () => overrides.watch },
-      { source: 'repo', read: () => wd?.watch },
-      {
-        source: 'env',
-        read: () => (env.FACTORY_USAGE_WATCH !== undefined ? env.FACTORY_USAGE_WATCH !== '0' : undefined),
-      },
-    ],
-    true,
-  );
-  const estimator = resolvePrecedence<boolean>(
-    [
-      { source: 'repo', read: () => wd?.estimator },
-      {
-        source: 'env',
-        read: () => (env.FACTORY_USAGE_ESTIMATOR !== undefined ? env.FACTORY_USAGE_ESTIMATOR === '1' : undefined),
-      },
-    ],
-    false,
-  );
-
-  return {
-    stopAt: stopAt.value,
-    resumeAt: resumeAt.value,
-    pollMs: pollSeconds.value * 1000,
-    watch: watch.value,
-    estimator: estimator.value,
-    sources: {
-      stopAt: stopAt.source,
-      resumeAt: resumeAt.source,
-      pollMs: pollSeconds.source,
-      watch: watch.source,
-      estimator: estimator.source,
-    },
-  };
-}
-
 // ---------- factory status formatter ----------
 
 export interface DescribeEffectiveConfigOpts {
@@ -753,7 +573,7 @@ function sourceLabel(
 }
 
 /** Pure formatter for `factory status`'s effective-config section: plan/build/
- *  checker/triage model + source, provider on/off + source, usage cap + source,
+ *  checker/triage model + source, provider on/off + source,
  *  and any tier-order overrides from the repo file. */
 export function describeEffectiveConfig(opts: DescribeEffectiveConfigOpts): string[] {
   const { router, repo, repoConfigPath } = opts;
@@ -824,9 +644,6 @@ export function describeEffectiveConfig(opts: DescribeEffectiveConfigOpts): stri
   const branchPrefixSource = opts.runtime?.run?.branchPrefix === undefined ? 'default' : 'repo';
   lines.push(`Branch prefix: ${effective.branchPrefix} ${sourceLabel(branchPrefixSource, repoConfigPath, '')}`);
 
-  const usage = resolveUsageCap(repo, env);
-  lines.push(`Usage cap: $${usage.cap} ${sourceLabel(usage.source, repoConfigPath, 'FACTORY_USAGE_CAP')}`);
-
   const mergePolicy = opts.mergePolicy ?? resolveMergePolicy(loadFactoryConfig(), env);
   lines.push(
     `Merge auto: ${mergePolicy.auto ? 'on' : 'off'} ${sourceLabel(
@@ -848,23 +665,6 @@ export function describeEffectiveConfig(opts: DescribeEffectiveConfigOpts): stri
       'FACTORY_PR_CLASSIFIER',
       prClassifier.enabled ? '--pr-classifier' : '--no-pr-classifier',
     )}`,
-  );
-
-  const watchdog = resolveWatchdogPolicy(repo, env);
-  lines.push(
-    `Usage watchdog stop-at: ${watchdog.stopAt} ${sourceLabel(watchdog.sources.stopAt, repoConfigPath, 'FACTORY_STOP_AT')}`,
-  );
-  lines.push(
-    `Usage watchdog resume-at: ${watchdog.resumeAt} ${sourceLabel(watchdog.sources.resumeAt, repoConfigPath, 'FACTORY_RESUME_AT')}`,
-  );
-  lines.push(
-    `Usage watchdog poll: ${watchdog.pollMs / 1000}s ${sourceLabel(watchdog.sources.pollMs, repoConfigPath, 'FACTORY_USAGE_POLL')}`,
-  );
-  lines.push(
-    `Usage watchdog watch: ${watchdog.watch ? 'on' : 'off'} ${sourceLabel(watchdog.sources.watch, repoConfigPath, 'FACTORY_USAGE_WATCH')}`,
-  );
-  lines.push(
-    `Usage watchdog estimator: ${watchdog.estimator ? 'on' : 'off'} ${sourceLabel(watchdog.sources.estimator, repoConfigPath, 'FACTORY_USAGE_ESTIMATOR')}`,
   );
 
   if (repo?.tiers) {
@@ -896,4 +696,4 @@ export function resolveT1SampleRate(repo: RepoFactoryConfig | null): number {
 }
 
 export { decideBuildRoute, routeForBuildModel } from './build-route.js';
-export type { BuildRoutePin, EffectiveBuildRoute } from './build-route.js';
+export type { BuildRoutePin } from './build-route.js';

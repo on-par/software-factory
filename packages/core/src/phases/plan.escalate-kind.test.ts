@@ -3,33 +3,14 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { createTempDirs } from '../harness/temp-dir.js';
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import type { RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import { buildPlanPrompt, classifyEscalation, planPhase } from './plan.js';
 import { StubModelExecutor } from './plan-test-helpers.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] });
 
 const routes: RoutesConfig = {
   version: 1,

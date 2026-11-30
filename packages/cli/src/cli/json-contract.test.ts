@@ -9,7 +9,6 @@ import type { EnqueueResult } from '@on-par/factory-core/internal';
 import { unparkClient } from './test-support/unpark-client.js';
 import { cmdDaemonStatus } from './daemon.js';
 import { buildQueueListJson } from './queue-list.js';
-import { buildUsageJson } from './usage-json.js';
 import { buildCostJson } from './cost-json.js';
 import { buildRunsJson } from './runs.js';
 import { buildRunDiffstatJson } from './runs-diffstat.js';
@@ -23,7 +22,6 @@ import {
   draftJsonSchema,
   costJsonSchema,
   daemonStatusJsonSchema,
-  kpisJsonSchema,
   logsLineJsonSchema,
   queueListJsonSchema,
   queueAddJsonSchema,
@@ -34,7 +32,6 @@ import {
   statusJsonSchema,
   stopJsonSchema,
   unparkJsonSchema,
-  usageJsonSchema,
 } from './json-contract.js';
 import { jobStatusJsonSchema } from './job-status-contract.js';
 import { landJsonSchema } from './land-contract.js';
@@ -82,11 +79,9 @@ const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`./__fixtures__/json/${name}`, import.meta.url), 'utf-8')) as unknown;
 const generatedContracts = [
   ['status.schema.json', 'status.json', statusJsonSchema],
-  ['kpis.schema.json', 'kpis.json', kpisJsonSchema],
   ['logs-line.schema.json', 'logs-line.json', logsLineJsonSchema],
   ['daemon-status.schema.json', 'daemon-status.json', daemonStatusJsonSchema],
   ['queue-list.schema.json', 'queue-list.json', queueListJsonSchema],
-  ['usage.schema.json', 'usage.json', usageJsonSchema],
   ['cost.schema.json', 'cost.json', costJsonSchema],
   ['runs.schema.json', 'runs.json', runsJsonSchema],
   ['runs-diffstat.schema.json', 'runs-diffstat.json', runDiffstatJsonSchema],
@@ -366,19 +361,6 @@ describe('JSON wire contracts', () => {
     expect(queueListJsonSchema.parse(golden)).toEqual(golden);
   });
 
-  it('matches the usage golden and validates its unrounded subscription reading', () => {
-    const output = buildUsageJson(
-      { fiveHourUtilization: 47.25, fiveHourResetsAt: '2026-01-01T05:00:00.000Z' },
-      12.345,
-      100,
-      'subscription',
-    );
-    const golden = fixture('usage.json');
-    expect(output).toEqual(golden);
-    expect(usageJsonSchema.parse(output)).toEqual(output);
-    expect(usageJsonSchema.parse(golden)).toEqual(golden);
-  });
-
   it('matches the cost golden and validates priced and unpriced rows', () => {
     const output = buildCostJson([
       {
@@ -476,17 +458,6 @@ describe('JSON wire contracts', () => {
     const invalid = [
       [daemonStatusJsonSchema, { schemaVersion: 1 }],
       [queueListJsonSchema, { schemaVersion: 1, lanes: [], orderConflicts: 'none' }],
-      [
-        usageJsonSchema,
-        {
-          schemaVersion: 1,
-          source: 'unavailable',
-          utilizationPct: null,
-          resetsAt: null,
-          windowHours: '5',
-          estimateUsd: null,
-        },
-      ],
       [costJsonSchema, { schemaVersion: 1, rows: 'none', perModel: [], total: { cost: 0, unpricedCount: 0 } }],
       [runsJsonSchema, { schemaVersion: 2, runs: [] }],
       [runDiffstatJsonSchema, { schemaVersion: 1, issue: 1, branch: null, base: 'main', files: null, totals: null }],

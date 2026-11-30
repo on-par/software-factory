@@ -44,83 +44,44 @@ describe('parseRiskRules', () => {
     expect(RISK_TIERS).toEqual(['low', 'med', 'high']);
   });
 
-  it('rejects a non-object raw value', () => {
-    expect(failure([]).message).toMatch(/^invalid risk rules: /);
-    expect(failure(null).message).toMatch(/^invalid risk rules: /);
+  it.each<[unknown, string]>([
+    [[], 'invalid risk rules: '],
+    [null, 'invalid risk rules: '],
+    [{ rules: {} }, '"rules" must be an array'],
+    [{ rules: [], extra: 1 }, '"extra"'],
+    [{ rules: [{ tier: 'low', globs: ['x'] }] }, 'at rules[0]'],
+    [{ rules: [rule(), rule({ id: 'Bad_Id' })] }, '"Bad_Id" (rules[1])'],
+    [{ rules: [rule({ id: 5 })] }, 'at rules[0]'],
+    [{ rules: [rule({ nope: 1 })] }, 'unknown key "nope"'],
+    [{ rules: [rule({ description: 3 })] }, 'description must be a string'],
+    [{ rules: [rule({ globs: 'x' })] }, 'globs must be an array'],
+    [{ rules: [rule({ patterns: 'x' })] }, 'patterns must be an array'],
+    [{ rules: [rule({ globs: [''] })] }, 'non-empty strings'],
+    [{ rules: [rule({ patterns: [1] })] }, 'non-empty strings'],
+    [{ rules: [rule({ patterns: ['('] })] }, 'pattern "(" does not compile'],
+    [
+      { rules: [rule({ predicate: 'return true' })] },
+      'predicate must be a function; string predicates from config are not evaluated',
+    ],
+    [{ rules: [rule({ predicate: 1 })] }, 'predicate must be a function'],
+    [{ rules: [{ id: 'none', tier: 'low' }] }, 'at least one matcher'],
+    [{ rules: [{ id: 'none', tier: 'low', globs: [] }] }, 'at least one matcher'],
+    [{ rules: [], refactorAllowlist: 'x' }, 'refactorAllowlist'],
+    [{ rules: [], refactorAllowlist: [''] }, 'refactorAllowlist'],
+  ])('rejects %j', (raw, message) => {
+    expect(failure(raw).message).toContain(message);
   });
 
-  it('rejects rules that is not an array', () => {
-    expect(failure({ rules: {} }).message).toContain('"rules" must be an array');
-  });
-
-  it('rejects an unknown top-level key', () => {
-    expect(failure({ rules: [], extra: 1 }).message).toContain('"extra"');
-  });
-
-  it('rejects a rule that is not an object', () => {
+  it('rejects a rule that is not an object without naming it', () => {
     const err = failure({ rules: ['x'] });
     expect(err.message).toContain('invalid risk rule at rules[0]: ');
     expect(err.ruleId).toBeUndefined();
-  });
-
-  it('rejects a missing or invalid id using rules[i]', () => {
-    expect(failure({ rules: [{ tier: 'low', globs: ['x'] }] }).message).toContain('at rules[0]');
-    const err = failure({ rules: [rule(), rule({ id: 'Bad_Id' })] });
-    expect(err.message).toContain('"Bad_Id" (rules[1])');
-  });
-
-  it('rejects a non-string id without naming it', () => {
-    expect(failure({ rules: [rule({ id: 5 })] }).message).toContain('at rules[0]');
   });
 
   it('rejects a duplicate id', () => {
     const err = failure({ rules: [rule(), rule()] });
     expect(err.message).toContain('duplicate id "r1"');
     expect(err.index).toBe(1);
-  });
-
-  it('rejects an unknown rule key', () => {
-    expect(failure({ rules: [rule({ nope: 1 })] }).message).toContain('unknown key "nope"');
-  });
-
-  it('rejects a non-string description', () => {
-    expect(failure({ rules: [rule({ description: 3 })] }).message).toContain('description must be a string');
-  });
-
-  it('rejects globs or patterns that are not arrays', () => {
-    expect(failure({ rules: [rule({ globs: 'x' })] }).message).toContain('globs must be an array');
-    expect(failure({ rules: [rule({ patterns: 'x' })] }).message).toContain('patterns must be an array');
-  });
-
-  it('rejects empty-string and non-string entries', () => {
-    expect(failure({ rules: [rule({ globs: [''] })] }).message).toContain('non-empty strings');
-    expect(failure({ rules: [rule({ patterns: [1] })] }).message).toContain('non-empty strings');
-  });
-
-  it('rejects an uncompilable pattern and names it', () => {
-    const err = failure({ rules: [rule({ patterns: ['('] })] });
-    expect(err.message).toContain('pattern "("');
-    expect(err.message).toContain('does not compile');
-  });
-
-  it('rejects a string predicate', () => {
-    expect(failure({ rules: [rule({ predicate: 'return true' })] }).message).toContain(
-      'predicate must be a function; string predicates from config are not evaluated',
-    );
-  });
-
-  it('rejects a non-function predicate', () => {
-    expect(failure({ rules: [rule({ predicate: 1 })] }).message).toContain('predicate must be a function');
-  });
-
-  it('rejects a rule with no matcher', () => {
-    expect(failure({ rules: [{ id: 'none', tier: 'low' }] }).message).toContain('at least one matcher');
-    expect(failure({ rules: [{ id: 'none', tier: 'low', globs: [] }] }).message).toContain('at least one matcher');
-  });
-
-  it('rejects a bad refactorAllowlist', () => {
-    expect(failure({ rules: [], refactorAllowlist: 'x' }).message).toContain('refactorAllowlist');
-    expect(failure({ rules: [], refactorAllowlist: [''] }).message).toContain('refactorAllowlist');
   });
 
   it('does not mutate its input', () => {

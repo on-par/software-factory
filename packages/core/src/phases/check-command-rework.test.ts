@@ -1,9 +1,9 @@
 import { workKeyFromIssue } from '../work/work-key.js';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { createTempDirs } from '@on-par/factory-core/testing';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { CliModelExecutor, ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
@@ -18,21 +18,21 @@ const failover: ModelsConfig['failover'] = {
   maxRetries: 2,
   cooldownMs: 0,
 };
+type Model = ModelsConfig['models'][string];
+const model = (tier: string, provider: Model['provider'], extra: Partial<Model>): Model => ({
+  provider,
+  tier,
+  costPerMtokInput: 0,
+  costPerMtokOutput: 0,
+  contextWindow: 1000,
+  capabilities: [],
+  envKey: null,
+  ...extra,
+});
 
 const commandModels: ModelsConfig = {
   version: 1,
-  models: {
-    'my-model': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'my-agent',
-    },
-  },
+  models: { 'my-model': model('worker', 'custom', { harness: 'my-agent' }) },
   tiers: { worker: ['my-model'] },
   failover,
   routingRules: {},
@@ -53,25 +53,8 @@ const commandRoutes: RoutesConfig = {
 const codexModels: ModelsConfig = {
   version: 1,
   models: {
-    'codex-worker': {
-      provider: 'openai',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: ['codex'],
-      envKey: null,
-      codex: true,
-    },
-    'claude-worker': {
-      provider: 'anthropic',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: ['claude'],
-      envKey: null,
-    },
+    'codex-worker': model('boss', 'openai', { capabilities: ['codex'], codex: true }),
+    'claude-worker': model('boss', 'anthropic', { capabilities: ['claude'] }),
   },
   tiers: { boss: ['codex-worker', 'claude-worker'] },
   failover,
@@ -86,68 +69,47 @@ const codexRoutes: RoutesConfig = {
   },
 };
 
-const tempDirs = new Set<string>();
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+const stubOf = (...routes: string[]) =>
+  new StubModelExecutor({ scripts: Object.fromEntries(routes.map((r) => [r, [{ output: 'rework complete' }]])) });
 
 async function makeFailingWorktree(): Promise<{ worktree: string; specPath: string }> {
-  const worktree = await mkdtemp(join(tmpdir(), 'check-command-rework-'));
-  tempDirs.add(worktree);
+  const worktree = await tempDirs.make('check-command-rework-');
   await writeFile(join(worktree, 'package.json'), JSON.stringify({ scripts: { test: 'exit 1' } }));
   const specPath = join(worktree, 'issue-2873.md');
   await writeFile(specPath, '# Spec: failing checks\n');
   return { worktree, specPath };
 }
 
+async function runCheck(router: ModelRouter, reworkModel?: string) {
+  const logs: Array<[string, string]> = [];
+  await checkPhase({
+    issue: workKeyFromIssue(2873),
+    ...(await makeFailingWorktree()),
+    router,
+    constitution: null,
+    log: (type, msg) => logs.push([type, msg]),
+    maxReworkRounds: 1,
+    reworkRoute: 'command',
+    reworkModel,
+  });
+  return logs;
+}
+
 describe('checkPhase auto rework on the command route (#2873)', () => {
-  it(
-    'keeps rework on the command route with the pinned declared-harness model (#2873)',
-    { timeout: 120_000 },
-    async () => {
-      const { worktree, specPath } = await makeFailingWorktree();
-      const stub = new StubModelExecutor({ scripts: { build_command: [{ output: 'rework complete' }] } });
-      const router = new ModelRouter(commandModels, commandRoutes, false, stub);
-      const logs: Array<[string, string]> = [];
+  it('keeps rework on the command route with the pinned declared-harness model', { timeout: 120_000 }, async () => {
+    const stub = stubOf('build_command');
+    const logs = await runCheck(new ModelRouter(commandModels, commandRoutes, false, stub), 'my-model');
+    expect(stub.calls[0]).toMatchObject({ task: 'build_command', model: 'my-model' });
+    expect(logs.some(([, msg]) => msg.includes('rework route command has no runnable model'))).toBe(false);
+  });
 
-      await checkPhase({
-        issue: workKeyFromIssue(2873),
-        worktree,
-        specPath,
-        router,
-        constitution: null,
-        log: (type, msg) => logs.push([type, msg]),
-        maxReworkRounds: 1,
-        reworkRoute: 'command',
-        reworkModel: 'my-model',
-      });
-
-      expect(stub.calls[0]).toMatchObject({ task: 'build_command', model: 'my-model' });
-      expect(logs.some(([, msg]) => msg.includes('rework route command has no runnable model'))).toBe(false);
-    },
-  );
-
-  it('reroutes an unrunnable command rework route and logs why (#2873)', { timeout: 120_000 }, async () => {
-    const { worktree, specPath } = await makeFailingWorktree();
-    const stub = new StubModelExecutor({
-      scripts: { build_codex: [{ output: 'rework complete' }], build_claude: [{ output: 'rework complete' }] },
-    });
+  it('reroutes an unrunnable command rework route and logs why', { timeout: 120_000 }, async () => {
+    const stub = stubOf('build_codex', 'build_claude');
     const router = new ModelRouter(codexModels, codexRoutes, false, stub);
-    const logs: Array<[string, string]> = [];
-
-    await checkPhase({
-      issue: workKeyFromIssue(2873),
-      worktree,
-      specPath,
-      router,
-      constitution: null,
-      log: (type, msg) => logs.push([type, msg]),
-      maxReworkRounds: 1,
-      reworkRoute: 'command',
-    });
-
+    const logs = await runCheck(router);
     const override = logs.find(([type]) => type === 'model-override');
     expect(override?.[1]).toContain('rework route command has no runnable model on this machine, rerouting to');
     expect(stub.calls[0].task).toBe(`build_${runnableBuildRoutes(router)[0]}`);
@@ -163,9 +125,8 @@ const failingSummary: CheckSummary = {
 };
 
 describe('reworkWorker on a declared agentic harness (#3066)', () => {
-  it('runs the sandboxed declared harness command and adds a local commit (#3066)', async () => {
-    const worktree = await mkdtemp(join(tmpdir(), 'check-rework-declared-'));
-    tempDirs.add(worktree);
+  it('runs the sandboxed declared harness command and adds a local commit', async () => {
+    const worktree = await tempDirs.make('check-rework-declared-');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: worktree, encoding: 'utf8' }).trim();
     git('init', '-q');
     git('config', 'user.name', 'Test');
@@ -174,7 +135,6 @@ describe('reworkWorker on a declared agentic harness (#3066)', () => {
     await writeFile(join(worktree, 'README.md'), 'hi\n');
     git('add', '.');
     git('commit', '-q', '-m', 'init');
-    expect(git('rev-list', '--count', 'HEAD')).toBe('1');
 
     const policy: SandboxPolicy = {
       runtime: 'sandbox-exec',
@@ -222,24 +182,19 @@ describe('reworkWorker on a declared agentic harness (#3066)', () => {
     expect(logs.some(([type]) => type === 'model-override')).toBe(false);
   });
 
-  it('packaged route rework keeps the claude route and built model (#3066)', async () => {
-    const { worktree, specPath } = await makeFailingWorktree();
-    const stub = new StubModelExecutor({ scripts: { build_claude: [{ output: 'rework complete' }] } });
-    const router = new ModelRouter(codexModels, codexRoutes, false, stub);
+  it('packaged route rework keeps the claude route and built model', async () => {
+    const stub = stubOf('build_claude');
     const logs: Array<[string, string]> = [];
-
     await reworkWorker({
       issue: workKeyFromIssue(3066),
-      worktree,
-      specPath,
+      ...(await makeFailingWorktree()),
       summary: failingSummary,
       constitution: null,
-      router,
+      router: new ModelRouter(codexModels, codexRoutes, false, stub),
       log: (type, msg) => logs.push([type, msg]),
       reworkRoute: 'claude',
       reworkModel: 'claude-worker',
     });
-
     expect(stub.calls[0]).toMatchObject({ task: 'build_claude', model: 'claude-worker' });
     expect(logs.some(([type]) => type === 'model-override')).toBe(false);
   });

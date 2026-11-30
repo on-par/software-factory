@@ -159,23 +159,13 @@ describe('triageFeedback', () => {
 
   it('fails closed on malformed JSON, a thrown run, an unknown verdict and an unknown id', async () => {
     const closed = (d: FeedbackDisposition[]) => d.every((x) => x.verdict === 'actionable' && !x.changesSpec);
-    expect(
-      closed(await triageFeedback({ items, spec: '', run: async () => ({ model: 'm', output: 'nope {', cost: 0 }) })),
-    ).toBe(true);
-    expect(
-      closed(await triageFeedback({ items, spec: '', run: async () => ({ model: 'm', output: 'no json', cost: 0 }) })),
-    ).toBe(true);
-    expect(
-      closed(
-        await triageFeedback({
-          items,
-          spec: '',
-          run: async () => {
-            throw new Error('down');
-          },
-        }),
-      ),
-    ).toBe(true);
+    for (const output of ['nope {', 'no json']) {
+      expect(
+        closed(await triageFeedback({ items, spec: '', run: async () => ({ model: 'm', output, cost: 0 }) })),
+      ).toBe(true);
+    }
+    const down = async () => Promise.reject(new Error('down'));
+    expect(closed(await triageFeedback({ items, spec: '', run: down }))).toBe(true);
     const bad = await triageFeedback({
       items,
       spec: '',
@@ -216,17 +206,16 @@ describe('feedbackReworkSummary', () => {
 
 describe('feedback round scenarios', () => {
   const log = vi.fn();
+  const prepare = (github: FeedbackRoundGitHub, run = stub([]), spec = '') =>
+    prepareFeedbackRound({ github, target: { prNumber: 7 }, spec, isTrusted: trustAll, run, log });
 
   it('plain PR comment is reworked and answered with the commit link', async () => {
     const { github, calls } = fakeGitHub({ comments: [comment(5, 'maint', 'please rename foo')] });
-    const plan = await prepareFeedbackRound({
+    const plan = await prepare(
       github,
-      target: { prNumber: 7 },
-      spec: 's',
-      isTrusted: trustAll,
-      run: stub([{ id: 5, kind: 'comment', verdict: 'actionable', summary: 'renamed foo' }]),
-      log,
-    });
+      stub([{ id: 5, kind: 'comment', verdict: 'actionable', summary: 'renamed foo' }]),
+      's',
+    );
     expect(plan.summary?.results[0]?.details).toContain('please rename foo');
     expect(plan.replan).toBe(false);
     expect(plan.reviewers).toEqual(['maint']);
@@ -243,14 +232,11 @@ describe('feedback round scenarios', () => {
       body: 'PR body\n\n<!-- factory:revised-spec -->\nold\n<!-- /factory:revised-spec -->\n\ntail',
       comments: [comment(5, 'maint', 'also support Y')],
     });
-    const plan = await prepareFeedbackRound({
+    const plan = await prepare(
       github,
-      target: { prNumber: 7 },
-      spec: 's',
-      isTrusted: trustAll,
-      run: stub([{ id: 5, kind: 'comment', verdict: 'actionable', changesSpec: true, summary: 'adds Y' }]),
-      log,
-    });
+      stub([{ id: 5, kind: 'comment', verdict: 'actionable', changesSpec: true, summary: 'adds Y' }]),
+      's',
+    );
     expect(plan.replan).toBe(true);
     const modelPins = { sources: {} };
     expect(reviewReworkResume({ feedbackRound: { prNumber: 7 }, modelPins }, plan)).toBeUndefined();
@@ -276,14 +262,11 @@ describe('feedback round scenarios', () => {
       inline: [inline(5, 'amy', 'why a map?')],
       threads: [{ threadId: 'T1', isResolved: false, commentIds: [5] }],
     });
-    const plan = await prepareFeedbackRound({
+    const plan = await prepare(
       github,
-      target: { prNumber: 7 },
-      spec: 's',
-      isTrusted: trustAll,
-      run: stub([{ id: 5, kind: 'inline', verdict: 'question', answer: 'O(1) lookups' }]),
-      log,
-    });
+      stub([{ id: 5, kind: 'inline', verdict: 'question', answer: 'O(1) lookups' }]),
+      's',
+    );
     expect(plan.summary).toBeUndefined();
     const rework = recordArgs(async () => Promise.reject(new Error('rework ran')));
     const octokit = { rest: { pulls: { get: async () => ({}) } } } as never;
@@ -308,18 +291,15 @@ describe('feedback round scenarios', () => {
         { threadId: 'T3', isResolved: false, commentIds: [3] },
       ],
     });
-    const plan = await prepareFeedbackRound({
+    const plan = await prepare(
       github,
-      target: { prNumber: 7 },
-      spec: 's',
-      isTrusted: trustAll,
-      run: stub([
+      stub([
         { id: 1, kind: 'inline', verdict: 'actionable', summary: 'a' },
         { id: 2, kind: 'inline', verdict: 'actionable', summary: 'b' },
         { id: 3, kind: 'inline', verdict: 'out-of-scope', reason: 'separate feature', followUpIssue: 99 },
       ]),
-      log,
-    });
+      's',
+    );
     const out = await publishFeedbackRound({ github, plan, repo: 'o/r', headSha: SHA, log });
     expect(out).toEqual({ replied: 3, resolved: 2, reviewersRequested: ['amy', 'bo'] });
     expect(calls.filter((c) => c[0] === 'resolve')).toEqual([
@@ -336,14 +316,7 @@ describe('feedback round scenarios', () => {
       inline: [inline(1, 'amy', 'fix a')],
       threads: [{ threadId: 'T1', isResolved: true, commentIds: [1] }],
     });
-    const plan = await prepareFeedbackRound({
-      github,
-      target: { prNumber: 7 },
-      spec: '',
-      isTrusted: trustAll,
-      run: stub([]),
-      log,
-    });
+    const plan = await prepare(github);
     await publishFeedbackRound({ github, plan, repo: 'o/r', headSha: SHA, log });
     expect(calls.some((c) => c[0] === 'resolve')).toBe(false);
   });
@@ -356,14 +329,7 @@ describe('feedback round scenarios', () => {
       failResolve: true,
       failRequest: true,
     });
-    const plan = await prepareFeedbackRound({
-      github,
-      target: { prNumber: 7 },
-      spec: '',
-      isTrusted: trustAll,
-      run: stub([]),
-      log,
-    });
+    const plan = await prepare(github);
     const out = await publishFeedbackRound({ github, plan, repo: 'o/r', headSha: SHA, log: warn.fn });
     expect(out).toEqual({ replied: 1, resolved: 0, reviewersRequested: [] });
     const messages = warn.calls.map((e) => e[1]);
@@ -381,14 +347,7 @@ describe('feedback round scenarios', () => {
     github.replyToReviewComment = async () => {
       throw new Error('422');
     };
-    const plan = await prepareFeedbackRound({
-      github,
-      target: { prNumber: 7 },
-      spec: '',
-      isTrusted: trustAll,
-      run: stub([]),
-      log,
-    });
+    const plan = await prepare(github);
     const out = await publishFeedbackRound({ github, plan, repo: 'o/r', headSha: SHA, log: warn.fn });
     expect(out.replied).toBe(0);
     expect(calls.some((c) => c[0] === 'resolve')).toBe(false);
@@ -397,25 +356,9 @@ describe('feedback round scenarios', () => {
 
   it('a body-update failure warns; a closed PR is rejected; the PR author is not re-requested', async () => {
     const closed = fakeGitHub({ state: 'closed' });
-    await expect(
-      prepareFeedbackRound({
-        github: closed.github,
-        target: { prNumber: 7 },
-        spec: '',
-        isTrusted: trustAll,
-        run: stub([]),
-        log,
-      }),
-    ).rejects.toThrow('must be open');
+    await expect(prepare(closed.github)).rejects.toThrow('must be open');
     const { github } = fakeGitHub({ author: 'maint', comments: [comment(5, 'maint', 'x'), comment(6, 'amy', 'y')] });
-    const plan = await prepareFeedbackRound({
-      github,
-      target: { prNumber: 7 },
-      spec: '',
-      isTrusted: trustAll,
-      run: stub([]),
-      log,
-    });
+    const plan = await prepare(github);
     expect(plan.reviewers).toEqual(['amy']);
     const warn = recordArgs((_t: string, _m: string) => {});
     github.updatePullBody = async () => {

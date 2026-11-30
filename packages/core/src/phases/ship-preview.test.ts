@@ -110,25 +110,16 @@ const red: CheckRun[] = [{ name: 'build', status: 'completed', conclusion: 'fail
 const pending: CheckRun[] = [{ name: 'build', status: 'in_progress', conclusion: null }];
 
 describe('shipPhase preview gate (#3880)', () => {
-  it('runs the preview gate only after a green CI watch and logs both timings', async () => {
-    const gate = recorder(async (_input: unknown) => result('pass'));
-    const { result: r, logs } = await ship(green, gate);
+  it('runs the preview gate only after a green CI watch, logs both timings with a masked URL, and writes the PR body', async () => {
+    const gate = recorder(async (_input: unknown) => result('pass', { url: 'https://p.example.com/?token=secret' }));
+    const { result: r, logs, bodyUpdates } = await ship(green, gate);
     expect(gate.calls).toEqual([[{ prNumber: 123, headSha: SHA }]]);
     expect(r).toMatchObject({ ok: true, prNumber: 123, previewCheck: { status: 'pass' } });
     expect(logs).toContainEqual([
       'ship',
-      `preview check pass for PR #123 on https://p.example.com/ (${SHA.slice(0, 12)}; ready wait 3.0s, command 2.0s)`,
+      `preview check pass for PR #123 on https://p.example.com/?*** (${SHA.slice(0, 12)}; ready wait 3.0s, command 2.0s)`,
     ]);
-  });
-
-  it('masks the query string of the preview URL in the log', async () => {
-    const { logs } = await ship(green, async () => result('pass', { url: 'https://p.example.com/?token=secret' }));
-    expect(logs.some(([, m]) => m.includes('https://p.example.com/?***'))).toBe(true);
     expect(logs.some(([, m]) => m.includes('secret'))).toBe(false);
-  });
-
-  it('writes the preview result into the PR body', async () => {
-    const { bodyUpdates } = await ship(green, async () => result('pass'));
     expect(bodyUpdates).toHaveLength(1);
     expect(bodyUpdates[0]).toContain('Implements #9.');
     expect(bodyUpdates[0]).toContain(PREVIEW_RECEIPT_START);
@@ -181,22 +172,16 @@ describe('shipPhase preview gate (#3880)', () => {
     expect(r.ciOutcome).toBeUndefined();
   });
 
-  it('returns ok false before mark-ready when the preview gate is not pass', async () => {
-    const failed = result('fail', { exitCode: 3 });
-    const { result: r, graphqlCalls } = await ship(green, async () => failed);
+  it.each([
+    [result('fail', { exitCode: 3 }), 'preview check fail for PR #123: exit code 3'],
+    [
+      result('preview-unavailable', { reason: 'never ready' }),
+      'preview check preview-unavailable for PR #123: never ready',
+    ],
+  ])('returns ok false before mark-ready when the preview gate is not pass (%#)', async (verdict, reason) => {
+    const { result: r, graphqlCalls } = await ship(green, async () => verdict);
     expect(graphqlCalls).toEqual([]);
-    expect(r).toMatchObject({
-      ok: false,
-      prNumber: 123,
-      headSha: SHA,
-      previewCheck: failed,
-      reason: 'preview check fail for PR #123: exit code 3',
-    });
-  });
-
-  it('uses the unavailable reason in the failure message', async () => {
-    const { result: r } = await ship(green, async () => result('preview-unavailable', { reason: 'never ready' }));
-    expect(r.reason).toBe('preview check preview-unavailable for PR #123: never ready');
+    expect(r).toMatchObject({ ok: false, prNumber: 123, headSha: SHA, previewCheck: verdict, reason });
   });
 
   it('turns a throwing gate into preview-unavailable and still writes the evidence file', async () => {

@@ -448,7 +448,7 @@ describe('App', () => {
     expect(lastFrame()).not.toContain('per-model —');
   });
 
-  it('shows the Health tab breaker state and reveals Effective config/KPIs on e', async () => {
+  it('shows the Health tab breaker state and reveals Effective config on e', async () => {
     const fake = makeFakeFollow();
     const listBreakersFn = vi.fn(async () => [{ provider: 'anthropic', reason: 'rate-limit', remainingMs: 60_000 }]);
     const { lastFrame, stdin } = render(
@@ -468,30 +468,13 @@ describe('App', () => {
     let frame = lastFrame() ?? '';
     expect(frame).toContain('[5 Health]');
     expect(frame).toContain('anthropic: OPEN (rate-limit)');
-    expect(frame).toContain('(Effective config and full KPIs hidden — press e to view)');
+    expect(frame).toContain('(Effective config hidden — press e to view)');
 
     stdin.write('e');
     await flush();
 
     frame = lastFrame() ?? '';
     expect(frame).toContain('router: default');
-    expect(frame).toContain('KPIs:');
-  });
-
-  it('toggles the Health window with w', async () => {
-    const fake = makeFakeFollow();
-    const { lastFrame, stdin } = render(<App eventsFile="ignored" follow={fake.follow} />);
-    stdin.write('5');
-    await flush();
-    await flush();
-    expect(lastFrame()).toContain('this run');
-    expect(lastFrame()).toContain('Merge rate');
-    stdin.write('w');
-    await flush();
-    expect(lastFrame()).toContain('last 24h');
-    stdin.write('w');
-    await flush();
-    expect(lastFrame()).toContain('this run');
   });
 
   it('scrolls the Log tab with the up arrow and re-enables follow with f', async () => {

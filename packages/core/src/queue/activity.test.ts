@@ -27,31 +27,26 @@ describe('partitionLocalQueueByActivity', () => {
       now: () => NOW,
       readSnapshot: async () => snapshotAt(1, lastActivityAt),
     });
-
     expect(result).toEqual({
       active: [{ ...entries[0], phase: 'build', lastActivityAt }],
       staleCount: 0,
     });
   });
 
-  it('treats a snapshot older than the threshold as stale', async () => {
-    const entries = [entry('app', 1)];
-    const result = await partitionLocalQueueByActivity(entries, '/tmp/runs', {
+  it.each([
+    [
+      'a snapshot older than the threshold',
+      {},
+      new Date(NOW - (DEFAULT_QUEUE_ACTIVITY_STALE_THRESHOLD_MS + 1)).toISOString(),
+    ],
+    ['a missing snapshot (never run)', {}, null],
+    ['a snapshot past a custom staleThresholdMs', { staleThresholdMs: 30_000 }, new Date(NOW - 60_000).toISOString()],
+  ])('treats %s as stale', async (_name, extra, lastActivityAt) => {
+    const result = await partitionLocalQueueByActivity([entry('app', 1)], '/tmp/runs', {
       now: () => NOW,
-      readSnapshot: async () =>
-        snapshotAt(1, new Date(NOW - (DEFAULT_QUEUE_ACTIVITY_STALE_THRESHOLD_MS + 1)).toISOString()),
+      ...extra,
+      readSnapshot: async () => (lastActivityAt === null ? null : snapshotAt(1, lastActivityAt)),
     });
-
-    expect(result).toEqual({ active: [], staleCount: 1 });
-  });
-
-  it('treats a missing snapshot (never run) as stale', async () => {
-    const entries = [entry('app', 1)];
-    const result = await partitionLocalQueueByActivity(entries, '/tmp/runs', {
-      now: () => NOW,
-      readSnapshot: async () => null,
-    });
-
     expect(result).toEqual({ active: [], staleCount: 1 });
   });
 
@@ -66,23 +61,11 @@ describe('partitionLocalQueueByActivity', () => {
         return null;
       },
     });
-
     expect(result.active).toEqual([
       { ...entry('infra', 2), phase: 'build', lastActivityAt },
       { ...entry('app', 3), phase: 'build', lastActivityAt },
     ]);
     expect(result.staleCount).toBe(1);
-  });
-
-  it('respects a custom staleThresholdMs', async () => {
-    const entries = [entry('app', 1)];
-    const result = await partitionLocalQueueByActivity(entries, '/tmp/runs', {
-      now: () => NOW,
-      staleThresholdMs: 30_000,
-      readSnapshot: async () => snapshotAt(1, new Date(NOW - 60_000).toISOString()),
-    });
-
-    expect(result).toEqual({ active: [], staleCount: 1 });
   });
 
   it('returns no active entries and zero stale count for an empty queue', async () => {
@@ -121,22 +104,17 @@ describe('partitionGithubClaimsByActivity (#3344)', () => {
     expect(result.active[0]?.lane).toBe('-');
   });
 
-  it('counts a stale snapshot as stale', async () => {
-    const old = new Date(NOW - DEFAULT_QUEUE_ACTIVITY_STALE_THRESHOLD_MS - 1).toISOString();
-    expect(await run([gh(5, [expiresIn(600)])], old)).toEqual({ active: [], staleCount: 1 });
-  });
-
-  it('counts a missing snapshot as stale', async () => {
-    expect(await run([gh(5, [expiresIn(600)])], null)).toEqual({ active: [], staleCount: 1 });
-  });
-
-  it('counts an expired claim as stale', async () => {
-    expect(await run([gh(5, [expiresIn(-60)])])).toEqual({ active: [], staleCount: 1 });
-  });
-
-  it('counts an issue with no claimed-by label as stale', async () => {
-    const issue: QueueIssue = { number: 5, labels: ['factory:in-progress', expiresIn(600)] };
-    expect(await run([issue])).toEqual({ active: [], staleCount: 1 });
+  it.each<[string, QueueIssue, string | null]>([
+    [
+      'a stale snapshot',
+      gh(5, [expiresIn(600)]),
+      new Date(NOW - DEFAULT_QUEUE_ACTIVITY_STALE_THRESHOLD_MS - 1).toISOString(),
+    ],
+    ['a missing snapshot', gh(5, [expiresIn(600)]), null],
+    ['an expired claim', gh(5, [expiresIn(-60)]), fresh],
+    ['an issue with no claimed-by label', { number: 5, labels: ['factory:in-progress', expiresIn(600)] }, fresh],
+  ])('counts %s as stale', async (_name, issue, lastActivityAt) => {
+    expect(await run([issue], lastActivityAt)).toEqual({ active: [], staleCount: 1 });
   });
 
   it('treats a missing claim-expires label with a fresh snapshot as active', async () => {

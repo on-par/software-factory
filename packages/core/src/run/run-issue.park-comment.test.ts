@@ -1,117 +1,34 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { Octokit } from '@octokit/rest';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import type { CheckPhaseResult, checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
-import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
-import { ProviderBreaker } from '../router/breaker.js';
-import { ModelRouter } from '../router/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { recordArgs } from '../test-support/recorders.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
 import { parkUnblockHint } from './park-comment.js';
-import type { Workspace } from './ports.js';
 import { workKeyFromIssue } from '../work/work-key.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { BUILD_OK, PLAN_OK, phaseMocks, runPolicy, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue, type RunPorts } from './run-issue.js';
 
-const planPhase = vi.fn<typeof realPlanPhase>();
-const buildPhase = vi.fn<typeof realBuildPhase>();
-const checkPhase = vi.fn<typeof realCheckPhase>();
-const shipPhase = vi.fn<typeof realShipPhase>();
-
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
-};
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
-
-const ROUTES: RoutesConfig = { version: 1, routes: {} };
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
-
-const breakerDir = mkdtempSync(join(tmpdir(), 'run-issue-park-comment-'));
-afterAll(() => rmSync(breakerDir, { recursive: true, force: true }));
+const { phases, reset } = phaseMocks();
+const { planPhase, buildPhase, checkPhase } = phases;
+const request = runRequest();
+const policy = runPolicy();
+const tempDirs = createTempDirs();
+const breakerDir = tempDirs.makeSync('run-issue-park-comment-');
+afterAll(() => tempDirs.cleanup());
 
 type Log = ReturnType<RunPorts['events']>;
 
 function ports(log: Log, octokit: Octokit = {} as Octokit): RunPorts {
-  return {
-    router: new ModelRouter(MODELS, ROUTES),
-    octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
-    events: () => log,
-    breaker: new ProviderBreaker(join(breakerDir, 'breaker.json')),
-    resolveConstitution: () => null,
-    planPhase,
-    buildPhase,
-    checkPhase,
-    shipPhase,
-  };
+  return stubPorts({ ...phases, octokit, events: () => log });
 }
 
-beforeEach(() => {
-  vi.mocked(shipPhase)
-    .mockReset()
-    .mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult);
-  vi.mocked(planPhase).mockReset().mockResolvedValue(PLAN_OK);
-  vi.mocked(buildPhase).mockReset().mockResolvedValue(BUILD_OK);
-  vi.mocked(checkPhase).mockReset().mockResolvedValue(CHECK_OK);
-});
+beforeEach(reset);
 
-const overBudget: RunPolicy = { ...policy, budget: { perIssueCapUsd: 1 } };
+const overBudget = runPolicy({ budget: { perIssueCapUsd: 1 } });
 
 function commentOctokit(createComment = recordArgs(async (_a: { body: string }) => ({ data: { id: 1 } }))) {
   const octokit = Object.assign({} as Octokit, {
@@ -215,24 +132,22 @@ describe('runIssue — issue park comment (#2314)', () => {
     expect(comments).toEqual([]);
   });
 
-  it('terminalParked logs a structured park payload with reason, decision, lane and blockedBehind (#3511)', async () => {
+  it.each([
+    [
+      'the request lane and blockedBehind',
+      { lane: 'app', blockedBehind: [2, 3] },
+      { lane: 'app', blockedBehind: [2, 3] },
+    ],
+    ["'' and [] when the request has neither", {}, { lane: '', blockedBehind: [] }],
+  ])('terminalParked logs a structured park payload with %s (#3511)', async (_name, extra, expected) => {
     const { calls: logged, fn: log } = recordArgs<Log>(() => {});
-    const outcome = await runIssue(
-      { ...request, lane: 'app', blockedBehind: [2, 3] },
-      overBudget,
-      parkingPorts(log, commentOctokit().octokit),
-    );
+    const outcome = await runIssue({ ...request, ...extra }, overBudget, parkingPorts(log, commentOctokit().octokit));
     expect(outcome).toMatchObject({ state: 'parked', reason: 'fail' });
     expect(logged).toContainEqual([
       'fail',
       expect.any(String),
       expect.objectContaining({
-        park: {
-          reason: 'fail',
-          decision: parkUnblockHint('fail', workKeyFromIssue(1)),
-          lane: 'app',
-          blockedBehind: [2, 3],
-        },
+        park: { reason: 'fail', decision: parkUnblockHint('fail', workKeyFromIssue(1)), ...expected },
       }),
     ]);
   });
@@ -255,18 +170,6 @@ describe('runIssue — issue park comment (#2314)', () => {
     expect(body).toContain('cache it');
     expect(body).toContain('stale reads');
     expect(body).toContain('split the module');
-  });
-
-  it("defaults the park payload lane to '' and blockedBehind to [] when the request has neither (#3511)", async () => {
-    const { calls: logged, fn: log } = recordArgs<Log>(() => {});
-    await runIssue(request, overBudget, parkingPorts(log, commentOctokit().octokit));
-    expect(logged).toContainEqual([
-      'fail',
-      expect.any(String),
-      expect.objectContaining({
-        park: { reason: 'fail', decision: parkUnblockHint('fail', workKeyFromIssue(1)), lane: '', blockedBehind: [] },
-      }),
-    ]);
   });
 
   it('parks blocked with no failure signature when a phase throws a blocked marker (#2315)', async () => {

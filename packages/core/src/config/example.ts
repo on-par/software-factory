@@ -29,8 +29,6 @@ import {
   RepoFactoryConfigV2Schema,
   resolveEfficiencyPolicy,
   resolveLaneBreakerThreshold,
-  resolveUsageCap,
-  resolveWatchdogPolicy,
 } from './repo.js';
 
 /** Top-level keys the loaders accept that the example deliberately leaves out, with why.
@@ -151,7 +149,7 @@ function modelConfigJsonSchema(): SchemaNode {
   return z.toJSONSchema(RepoFactoryConfigV2Schema, { io: 'input' }) as SchemaNode;
 }
 
-/** The schema node at a property path, e.g. field(root, 'budget', 'watchdog'). */
+/** The schema node at a property path, e.g. field(root, 'budget', 'fastPath'). */
 function field(root: SchemaNode, ...path: string[]): SchemaNode {
   return path.reduce<SchemaNode>((node, key) => node.properties?.[key] ?? {}, root);
 }
@@ -160,7 +158,6 @@ function modelNamespace(): Node[] {
   const root = modelConfigJsonSchema();
   const doc = (...path: string[]) => field(root, ...path).description;
   const efficiency = resolveEfficiencyPolicy(null);
-  const usage = resolveWatchdogPolicy(null, {});
   const packagedTiers = loadModelsConfig().tiers;
 
   // A string example is raw text (a placeholder such as "<model id>"); anything else is a default value.
@@ -278,23 +275,10 @@ function modelNamespace(): Node[] {
       kind: 'object',
       key: 'budget',
       children: [
-        unset('capUsd', doc('budget', 'capUsd'), resolveUsageCap(null, {}).cap),
         unset('perIssueCapUsd', doc('budget', 'perIssueCapUsd'), '<usd>'),
         unset('fastPath', doc('budget', 'fastPath'), efficiency.fastPath),
         unset('maxReworkRounds', doc('budget', 'maxReworkRounds'), efficiency.maxReworkRounds),
         unset('laneBreakerThreshold', doc('budget', 'laneBreakerThreshold'), resolveLaneBreakerThreshold(null)),
-        {
-          kind: 'object',
-          key: 'watchdog',
-          doc: doc('budget', 'watchdog'),
-          children: [
-            unset('stopAt', doc('budget', 'watchdog', 'stopAt'), usage.stopAt),
-            unset('resumeAt', doc('budget', 'watchdog', 'resumeAt'), usage.resumeAt),
-            unset('pollSeconds', doc('budget', 'watchdog', 'pollSeconds'), usage.pollMs / 1000),
-            unset('watch', doc('budget', 'watchdog', 'watch'), usage.watch),
-            unset('estimator', doc('budget', 'watchdog', 'estimator'), usage.estimator),
-          ],
-        },
       ],
     },
     {

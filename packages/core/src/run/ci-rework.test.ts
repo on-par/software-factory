@@ -47,13 +47,7 @@ describe('attributableCodeqlAlerts', () => {
       changed,
     );
     expect(result).toEqual([kept]);
-  });
-
-  it('keeps a path without a line and normalizes ./', () => {
     expect(attributableCodeqlAlerts(evidence(alert('src/b.ts'), alert('./src/a.ts:2')), changed)).toHaveLength(2);
-  });
-
-  it('returns [] for undefined evidence', () => {
     expect(attributableCodeqlAlerts(undefined, changed)).toEqual([]);
   });
 
@@ -84,13 +78,10 @@ describe('codeqlReportsNewAlerts (#3712)', () => {
     truncated: false,
   });
 
-  it('matches the CodeQL summary phrase case-insensitively', () => {
+  it('matches the CodeQL summary phrase case-insensitively, ignoring other wording, checks and no evidence', () => {
     expect(codeqlReportsNewAlerts(withCheck('CodeQL', 'NEW ALERTS IN CODE CHANGED BY THIS PULL REQUEST — 3'))).toBe(
       true,
     );
-  });
-
-  it('ignores other wording, non-CodeQL checks, missing summaries and no evidence', () => {
     expect(codeqlReportsNewAlerts(withCheck('CodeQL', '1 new alert'))).toBe(false);
     expect(codeqlReportsNewAlerts(withCheck('lint', 'New alerts in code changed by this pull request'))).toBe(false);
     expect(codeqlReportsNewAlerts(withCheck('CodeQL'))).toBe(false);
@@ -157,25 +148,18 @@ describe('attributeCiFailure (#2817)', () => {
     const sink = { ...alert('packages/core/src/daemon/run-store.ts:81', 'js/insecure-temporary-file'), number: 230 };
     const changed = ['packages/core/src/daemon/factoryd-http.ts'];
 
-    it('attributes an alert in an unchanged file that is absent on base and reported new by CodeQL (#3712)', () => {
+    it.each([
+      [[1], { baseline: false, item: { attributable: true, reason: 'not open on base main' } }],
+      [[230], { baseline: true, item: { attributable: false, reason: 'also open on base main' } }],
+    ])('an unchanged-file alert CodeQL reports new, with base alerts %j (#3712)', (numbers, expected) => {
       const a = attributeCiFailure(ev({ failingChecks: [codeql(newPhrase)], alerts: [sink] }), changed, undefined, {
         baseRef: 'main',
-        numbers: [1],
+        numbers,
         refs: [],
       });
-      expect(a.baseline).toBe(false);
-      expect(a.items[0]).toMatchObject({ attributable: true, reason: 'not open on base main' });
-      expect(a.items.map((i) => i.reason)).not.toContain('file not changed by this PR');
-    });
-
-    it('keeps an alert in an unchanged file that is open on base as baseline even when CodeQL reports new alerts (#3712)', () => {
-      const a = attributeCiFailure(ev({ failingChecks: [codeql(newPhrase)], alerts: [sink] }), changed, undefined, {
-        baseRef: 'main',
-        numbers: [230],
-        refs: [],
-      });
-      expect(a.baseline).toBe(true);
-      expect(a.items[0].reason).toContain('also open on base main');
+      expect(a.baseline).toBe(expected.baseline);
+      expect(a.items[0]).toMatchObject({ attributable: expected.item.attributable });
+      expect(a.items[0].reason).toContain(expected.item.reason);
     });
 
     it('falls back to the CodeQL new-alerts summary when base alerts are unavailable (#3712)', () => {
@@ -207,17 +191,14 @@ describe('attributeCiFailure (#2817)', () => {
     });
   });
 
-  it('marks a check also failing on base as non-attributable baseline', () => {
+  it('marks a check also failing on base as baseline and attributes one not failing on base', () => {
     const a = attributeCiFailure(ev({ failingChecks: [{ name: 'test', conclusion: 'failure' }] }), [], base);
     expect(a.baseline).toBe(true);
     expect(a.items[0].reason).toBe(`also failing on base main@${'a'.repeat(12)}`);
     expect(a).toMatchObject({ baseRef: 'main', baseSha: base.baseSha });
-  });
-
-  it('attributes a check not failing on base', () => {
-    const a = attributeCiFailure(ev({ failingChecks: [{ name: 'lint', conclusion: 'failure' }] }), [], base);
-    expect(a.baseline).toBe(false);
-    expect(a.items[0]).toMatchObject({ attributable: true, reason: `not failing on base main@${'a'.repeat(12)}` });
+    const b = attributeCiFailure(ev({ failingChecks: [{ name: 'lint', conclusion: 'failure' }] }), [], base);
+    expect(b.baseline).toBe(false);
+    expect(b.items[0]).toMatchObject({ attributable: true, reason: `not failing on base main@${'a'.repeat(12)}` });
   });
 
   it.each([
@@ -228,13 +209,7 @@ describe('attributeCiFailure (#2817)', () => {
       baseResult: 'failing',
       reason: 'also failing on base',
     },
-    {
-      state: 'passing on base',
-      name: 'lint',
-      attributable: true,
-      baseResult: 'passing',
-      reason: 'passing on base',
-    },
+    { state: 'passing on base', name: 'lint', attributable: true, baseResult: 'passing', reason: 'passing on base' },
     {
       state: 'with no result on base',
       name: 'deploy-preview-smoke',
@@ -392,10 +367,6 @@ describe('ciCheckReworkSummary (#3537)', () => {
       [],
     );
     expect(summary.results[0].details).toContain(header);
-  });
-
-  it('omits the error line when there are none', () => {
-    const summary = ciCheckReworkSummary([{ name: 'ci', conclusion: 'failure' }], [], []);
     expect(summary.results[0].details).not.toContain('Log fetch errors');
   });
 });

@@ -6,25 +6,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { planPhase } from './plan.js';
 import { StubModelExecutor } from './plan-test-helpers.js';
 
 const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
+  ...stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] }),
   failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
 };
 const routes: RoutesConfig = { version: 1, routes: { plan: { tier: 'boss', description: 'stub' } } };
 

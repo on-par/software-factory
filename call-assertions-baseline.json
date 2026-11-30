@@ -1,5 +1,5 @@
 {
-  "packages/cli/src/cli-commands.test.ts": 104,
+  "packages/cli/src/cli-commands.test.ts": 101,
   "packages/cli/src/cli/classifier-backtest-command.test.ts": 2,
   "packages/cli/src/cli/classifier-backtest.test.ts": 2,
   "packages/cli/src/cli/daemon-preflight.test.ts": 8,
@@ -7,7 +7,6 @@
   "packages/cli/src/cli/doctor-command-reconcile.test.ts": 13,
   "packages/cli/src/cli/doctor-command.test.ts": 1,
   "packages/cli/src/cli/doctor-keychain.test.ts": 3,
-  "packages/cli/src/cli/doctor-linear.test.ts": 2,
   "packages/cli/src/cli/doctor.test.ts": 8,
   "packages/cli/src/cli/draft-command.test.ts": 2,
   "packages/cli/src/cli/init-models-parity.test.ts": 2,
@@ -39,7 +38,7 @@
   "packages/cli/src/cli/run-until-done-flags.test.ts": 5,
   "packages/cli/src/cli/run-until-done-wiring.test.ts": 8,
   "packages/cli/src/cli/run-until-done.test.ts": 25,
-  "packages/cli/src/cli/run.test.ts": 11,
+  "packages/cli/src/cli/run.test.ts": 7,
   "packages/cli/src/cli/self-update-apply.test.ts": 2,
   "packages/cli/src/cli/self-update.test.ts": 1,
   "packages/cli/src/cli/ship-codex-sandbox.test.ts": 2,
