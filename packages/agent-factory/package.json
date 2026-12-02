@@ -1,7 +1,6 @@
 {
   "name": "@on-par/agent-factory",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Isolated workflow runner: runs a versioned workflow (ordered agent, checks and ship steps with gates and bounded rework) against one issue or brief and streams versioned NDJSON events.",
   "type": "module",
   "main": "dist/index.js",
@@ -11,7 +10,6 @@
   },
   "exports": {
     ".": {
-      "development": "./src/index.ts",
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
@@ -33,6 +31,9 @@
   "homepage": "https://github.com/on-par/software-factory/tree/main/packages/agent-factory#readme",
   "bugs": {
     "url": "https://github.com/on-par/software-factory/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">=24.0.0"
