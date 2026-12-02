@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { checkRunEventStream } from '../contracts/run-events.js';
-import type { CodingHarness, HarnessRequest, HarnessResult } from '../harness/types.js';
+import type { CodingHarness, CredentialCheck, HarnessRequest, HarnessResult } from '../harness/types.js';
 import { BUNDLED_WORKFLOWS_DIR } from '../runner/bundled.js';
 import { createTempDirs } from '../support/temp-dirs.js';
 import { type CapturedIo, captureIo } from '../test-support/workflow-fixtures.js';
@@ -37,6 +37,17 @@ class WritingHarness implements CodingHarness {
     return Promise.resolve({ output: 'done' });
   }
 }
+
+const NO_CREDENTIAL = 'no credential in this test';
+
+class UnreadyHarness extends WritingHarness {
+  credentials(): CredentialCheck {
+    return { ready: false, problem: NO_CREDENTIAL };
+  }
+}
+
+const unready = (): CodingHarness => new UnreadyHarness();
+const ready = (): CodingHarness => new WritingHarness();
 
 const localWorkflow = `schemaVersion: 1
 id: local
@@ -225,7 +236,7 @@ steps:
   it('refuses ambiguous or missing work, an issue without GitHub access and a bad issue number', async () => {
     const repo = fixtureRepo();
     const c = capture();
-    const deps = { ...c.deps, cwd: repo };
+    const deps = { ...c.deps, cwd: repo, harnessFor: unready };
     await expect(cmdWorkflowRun({}, deps)).rejects.toThrow(/exactly one of --issue/);
     await expect(cmdWorkflowRun({ issue: '1', brief: 'b.md' }, deps)).rejects.toThrow(/exactly one/);
     await expect(cmdWorkflowRun({ issue: '1' }, deps)).rejects.toThrow(/needs GitHub access/);
@@ -233,10 +244,8 @@ steps:
     const withGithub = { ...deps, github: () => ({ fetchIssue: async () => ({ title: 't', body: '' }) }) as never };
     await expect(cmdWorkflowRun({ issue: 'x', repo: 'acme/w' }, withGithub)).rejects.toThrow(/positive number/);
     const outside = await temps.make('agent-factory-cli-outside-');
-    await expect(cmdWorkflowRun({ brief: 'b.md' }, { ...c.deps, cwd: outside })).rejects.toThrow(
-      /inside a git checkout/,
-    );
-    await expect(cmdWorkflowRun({ brief: 'b.md', clone: 'x' }, { ...c.deps, cwd: outside })).rejects.toThrow(
+    await expect(cmdWorkflowRun({ brief: 'b.md' }, { ...deps, cwd: outside })).rejects.toThrow(/inside a git checkout/);
+    await expect(cmdWorkflowRun({ brief: 'b.md', clone: 'x' }, { ...deps, cwd: outside })).rejects.toThrow(
       /--clone needs --repo/,
     );
   });
@@ -267,12 +276,13 @@ steps:
       [
         { issue: '5', repo: 'acme/w' },
         /^agent-factory workflow: could not fetch issue #5: GitHub GET \/repos\/acme\/w\/issues\/5 returned HTTP 404$/,
-        { github: () => failing },
+        { github: () => failing, harnessFor: ready },
       ],
+      [{ brief: 'brief.md' }, new RegExp(`^agent-factory workflow: claude-cli: ${NO_CREDENTIAL}$`), {}],
     ];
     for (const [flags, message, extra] of cases) {
       const io = capture();
-      expect(await cmdWorkflowRunExit(flags, { ...io.deps, cwd: repo, ...extra })).toBe(2);
+      expect(await cmdWorkflowRunExit(flags, { ...io.deps, cwd: repo, harnessFor: unready, ...extra })).toBe(2);
       const text = io.err.join('');
       expect(text.trimEnd().split('\n')).toHaveLength(1);
       expect(text.trimEnd()).toMatch(message);
@@ -340,8 +350,9 @@ describe('--repo and --clone validation', () => {
     writeFileSync(join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${log}'\nexit 1\n`);
     chmodSync(join(bin, 'git'), 0o755);
     vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    writeFileSync(join(outside, 'b.md'), '# B\n');
     const c = capture();
-    const deps = { ...c.deps, cwd: outside };
+    const deps = { ...c.deps, cwd: outside, harnessFor: unready };
     await expect(
       cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: '--upload-pack=touch pwned' }, deps),
     ).rejects.toThrow(/--repo must be owner\/name/);
@@ -351,8 +362,13 @@ describe('--repo and --clone validation', () => {
     await expect(cmdWorkflowRun({ brief: 'b.md', clone: '--upload-pack=x', repo: 'acme/w' }, deps)).rejects.toThrow(
       /--clone must be a directory/,
     );
+    await expect(cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: 'acme/widget' }, deps)).rejects.toThrow(
+      NO_CREDENTIAL,
+    );
     expect(existsSync(log)).toBe(false);
-    await expect(cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: 'acme/widget' }, deps)).rejects.toThrow();
+    await expect(
+      cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: 'acme/widget' }, { ...deps, harnessFor: ready }),
+    ).rejects.toThrow();
     expect(readFileSync(log, 'utf8').split('\n').slice(0, -1)).toEqual([
       'clone',
       '--quiet',

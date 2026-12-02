@@ -142,22 +142,28 @@ function defaultGithub(slug: string, token: string | undefined): WorkflowGithubC
   return token ? createGithubClient(slug, { token }) : undefined;
 }
 
-function repoDirFor(flags: WorkflowRunFlags, cwd: string): string {
+interface RepoPlan {
+  dir: string;
+  cloneUrl?: string;
+}
+
+function planRepo(flags: WorkflowRunFlags, cwd: string): RepoPlan {
   if (flags.clone) {
     if (flags.clone.startsWith('-')) throw new WorkflowUsageError(`--clone must be a directory: ${flags.clone}`);
     const dir = resolve(cwd, flags.clone);
-    if (!existsSync(join(dir, '.git'))) {
-      if (!flags.repo) throw new WorkflowUsageError('--clone needs --repo <owner/name>');
-      const { owner, repo } = parseRepoSlug(flags.repo);
-      execFileSync('git', ['clone', '--quiet', '--', `https://github.com/${owner}/${repo}.git`, dir], {
-        stdio: 'inherit',
-      });
-    }
-    return dir;
+    if (existsSync(join(dir, '.git'))) return { dir };
+    if (!flags.repo) throw new WorkflowUsageError('--clone needs --repo <owner/name>');
+    const { owner, repo } = parseRepoSlug(flags.repo);
+    return { dir, cloneUrl: `https://github.com/${owner}/${repo}.git` };
   }
   const top = gitOut(cwd, ['rev-parse', '--show-toplevel']);
   if (!top) throw new WorkflowUsageError('run inside a git checkout, or pass --repo and --clone <dir>');
-  return top;
+  return { dir: top };
+}
+
+function cloneRepo(plan: RepoPlan): void {
+  if (plan.cloneUrl === undefined) return;
+  execFileSync('git', ['clone', '--quiet', '--', plan.cloneUrl, plan.dir], { stdio: 'inherit' });
 }
 
 export function progressLine(event: RunEvent): string {
@@ -182,18 +188,21 @@ function githubFor(
   return (deps.github ?? defaultGithub)(slug, token);
 }
 
-async function workFor(
-  flags: WorkflowRunFlags,
-  github: WorkflowGithubClient | undefined,
-  cwd: string,
-): Promise<WorkflowWork> {
-  if (flags.brief !== undefined) return readBrief(resolve(cwd, flags.brief));
+type WorkPlan = { work: WorkflowWork } | { issue: number; github: WorkflowGithubClient };
+
+function planWork(flags: WorkflowRunFlags, github: WorkflowGithubClient | undefined, cwd: string): WorkPlan {
+  if (flags.brief !== undefined) return { work: readBrief(resolve(cwd, flags.brief)) };
   if (!github) {
     throw new WorkflowUsageError(
       '--issue needs GitHub access: set GH_TOKEN and run in a GitHub checkout or pass --repo',
     );
   }
-  const issue = parseIssue(flags.issue ?? '');
+  return { issue: parseIssue(flags.issue ?? ''), github };
+}
+
+async function fetchWork(plan: WorkPlan): Promise<WorkflowWork> {
+  if ('work' in plan) return plan.work;
+  const { issue, github } = plan;
   return asUsageAsync(`could not fetch issue #${issue}`, () => github.fetchIssue(issue));
 }
 
@@ -249,6 +258,19 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
     const resumeState: CheckpointState | undefined = flags.resume
       ? asUsage('invalid --resume', () => loadCheckpoint(resolve(cwd, flags.resume ?? '')))
       : undefined;
+    const now = deps.now ?? Date.now;
+    const parseDeadlineFlag = (): number | undefined =>
+      flags.deadline === undefined
+        ? undefined
+        : asUsage('invalid --deadline', () => parseDeadline(flags.deadline ?? '', now()));
+    parseDeadlineFlag();
+    if (flags.repo !== undefined) asUsage('invalid --repo', () => parseRepoSlug(flags.repo ?? ''));
+    const repoPlan: RepoPlan = resumeState ? { dir: resumeState.repoDir } : planRepo(flags, cwd);
+    const repoDir = repoPlan.dir;
+    const slug =
+      flags.repo ?? resumeState?.repo ?? repoSlugFromRemote(gitOut(repoDir, ['remote', 'get-url', 'origin']) ?? '');
+    const github = asUsage('invalid --repo', () => githubFor(flags, slug, deps));
+    const workPlan = resumeState ? undefined : planWork(flags, github, cwd);
     const bundle = await loadBundle(
       flags.workflow ?? (resumeState ? workflowFlagFromSource(resumeState.workflowSource) : undefined),
       deps,
@@ -256,17 +278,9 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
     const harnessFor = deps.harnessFor ?? createHarnessResolver({ stubAll: flags.stub === true });
     const problem = credentialProblem(bundle.workflow, harnessFor);
     if (problem !== undefined) throw new WorkflowUsageError(problem);
-    const repoDir = resumeState?.repoDir ?? repoDirFor(flags, cwd);
-    const slug =
-      flags.repo ?? resumeState?.repo ?? repoSlugFromRemote(gitOut(repoDir, ['remote', 'get-url', 'origin']) ?? '');
-    if (flags.repo !== undefined) asUsage('invalid --repo', () => parseRepoSlug(flags.repo ?? ''));
-    const github = asUsage('invalid --repo', () => githubFor(flags, slug, deps));
-    const work = resumeState ? undefined : await workFor(flags, github, cwd);
-    const now = deps.now ?? Date.now;
-    deadlineMs =
-      flags.deadline === undefined
-        ? undefined
-        : asUsage('invalid --deadline', () => parseDeadline(flags.deadline ?? '', now()));
+    cloneRepo(repoPlan);
+    const work = workPlan ? await fetchWork(workPlan) : undefined;
+    deadlineMs = parseDeadlineFlag();
     const runId = resumeState?.runId ?? newRunId(now());
     const toStdout = flags.events === '-';
     eventsPath =
