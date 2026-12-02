@@ -250,7 +250,7 @@ What a sub-agent step does not isolate:
 - It keeps every built-in tool, and the network.
 - It can read the checkout, and Claude Code may still read `CLAUDE.md` from it.
 - Admin-managed (policy) settings and managed plugins still apply.
-- Because the config directory is empty, the CLI cannot use a login saved in a user config directory or keychain. Pass `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the environment.
+- Because the config directory is empty, the CLI cannot use a login saved in a user config directory or keychain. Pass the CLI's credential in the environment, for example `CLAUDE_CODE_OAUTH_TOKEN`.
 
 Run sub-agent steps in a disposable container when you need more isolation than that.
 
