@@ -91,12 +91,23 @@ function looksLikePath(value: string): boolean {
   return value.includes('/') || value.includes('\\') || /\.(ya?ml|json)$/i.test(value);
 }
 
+function tokenForUrl(flag: string, env: NodeJS.ProcessEnv): string | undefined {
+  const token = env.FACTORY_WORKFLOW_TOKEN?.trim();
+  const envUrl = env.FACTORY_WORKFLOW_URL?.trim();
+  if (!token || !envUrl) return undefined;
+  try {
+    return workflowUrl(flag) === workflowUrl(envUrl) ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function loadWorkflowSource(options: WorkflowSourceOptions): Promise<WorkflowSourceText> {
   const env = options.env ?? process.env;
   const fetchFn = options.fetch ?? ((url, init) => fetch(url, init));
   const flag = options.workflow?.trim();
   if (flag) {
-    if (/^[a-z]+:\/\//i.test(flag)) return fetchSource(flag, undefined, fetchFn);
+    if (/^[a-z]+:\/\//i.test(flag)) return fetchSource(flag, tokenForUrl(flag, env), fetchFn);
     if (looksLikePath(flag)) {
       const path = isAbsolute(flag) ? flag : resolve(options.cwd ?? process.cwd(), flag);
       if (!existsSync(path)) throw new WorkflowLoadError(`workflow file not found: ${flag}`);

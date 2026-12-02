@@ -161,6 +161,24 @@ describe('parseWorkflowText', () => {
     expect(workflowUrl('https://Example.test/a/../w.yaml?ref=main')).toBe('https://example.test/w.yaml?ref=main');
   });
 
+  it('sends FACTORY_WORKFLOW_TOKEN on resume only when the stored URL is FACTORY_WORKFLOW_URL', async () => {
+    const auth: (string | undefined)[] = [];
+    const fetchFn = (_url: string, init: RequestInit) => {
+      auth.push((init.headers as Record<string, string>).authorization);
+      return Promise.resolve(new Response(tiny('u')));
+    };
+    const env = {
+      FACTORY_WORKFLOW_URL: 'https://example.test/flows/w.yaml?ref=main',
+      FACTORY_WORKFLOW_TOKEN: 'wf-tok',
+    };
+    const opts = { env, bundledDir: BUNDLED_WORKFLOWS_DIR, fetch: fetchFn };
+    const first = await loadWorkflowSource(opts);
+    await loadWorkflowSource({ ...opts, workflow: first.source });
+    await loadWorkflowSource({ ...opts, workflow: 'https://example.test/flows/other.yaml' });
+    await loadWorkflowSource({ ...opts, env: { ...env, FACTORY_WORKFLOW_URL: 'not a url' }, workflow: first.source });
+    expect(auth).toEqual(['Bearer wf-tok', 'Bearer wf-tok', undefined, undefined]);
+  });
+
   it('parses YAML and JSON and reports schema errors with paths', () => {
     expect(parseWorkflowText(tiny('a'), 't').id).toBe('a');
     expect(
