@@ -56,7 +56,7 @@ describe('RunEventWriter', () => {
     expect(kept.kind === 'artifact' && kept.data).toEqual({ name: 'pull-request', url, path });
     const cleaned = writer.emit('artifact', {
       name: 'pull-request',
-      url: `https://x-access-token:ghp_${'a'.repeat(30)}@github.com/o/r/pull/1?token=abc123def456`,
+      url: `https://x-access-token:ghp_${'a'.repeat(30)}@github.com/o/r/pull/1?token=${'t0k3n'.repeat(3)}`,
     });
     expect(cleaned.kind === 'artifact' && cleaned.data.url).toBe('https://github.com/o/r/pull/1');
     const finished = writer.emit('run.finished', {
@@ -251,13 +251,18 @@ describe('gates against a fixture checkout', () => {
       run: defaultGateCommandRunner,
     });
     expect(base).toMatchObject({ verdict: 'unknown', summary: expect.stringContaining('could not start') });
+    let calls = 0;
     const gate = await evaluateGate(
-      { type: 'command', name: 'gone', run: 'auto' },
+      { type: 'command', name: 'gone', run: 'agent-factory-no-such-binary' },
       ctx(repoDir, head, {
-        runCommand: async () => ({ exitCode: 127, output: 'spawn E2BIG', timedOut: false, startFailed: true }),
+        runCommand: async () => {
+          calls += 1;
+          return { exitCode: 127, output: 'spawn E2BIG', timedOut: false, startFailed: true };
+        },
       }),
     );
-    expect(gate.verdict).toBe('pass');
+    expect(calls).toBe(1);
+    expect(gate).toMatchObject({ verdict: 'fail', summary: 'gone could not be started' });
   });
 
   it('says unknown when the base commit cannot be checked out or its install fails', async () => {
