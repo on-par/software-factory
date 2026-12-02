@@ -17,7 +17,7 @@ import {
   sh,
 } from '../test-support/workflow-fixtures.js';
 import { createHarnessResolver } from '../harness/registry.js';
-import { readStandards, workflowBranch } from './runner.js';
+import { readStandards, runWorkflow, workflowBranch } from './runner.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -79,8 +79,11 @@ describe('runWorkflow with the bundled default workflow', () => {
       },
     });
 
-    expect(sh(remote, 'rev-parse', 'refs/heads/factory/7-add-hello-file')).toBe(sh(repoDir, 'rev-parse', 'HEAD'));
-    expect(sh(repoDir, 'show', 'HEAD:hello.txt')).toBe('hello 1');
+    expect(sh(remote, 'rev-parse', 'refs/heads/factory/7-add-hello-file')).toBe(
+      sh(repoDir, 'rev-parse', 'factory/7-add-hello-file'),
+    );
+    expect(sh(repoDir, 'show', 'factory/7-add-hello-file:hello.txt')).toBe('hello 1');
+    expect(sh(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     expect(github.prs).toHaveLength(1);
     expect(github.prs[0]).toMatchObject({ base: 'main', title: 'Add hello file (#7)', draft: true });
     expect(github.prs[0].body).toContain('Closes #7.');
@@ -113,7 +116,7 @@ describe('runWorkflow with the bundled default workflow', () => {
     expect(github.prs).toHaveLength(1);
     expect(github.watched).toHaveLength(2);
     expect(harness.prompts.find((p) => p.includes('Failures from the previous round'))).toContain('- unit: failure');
-    expect(sh(repoDir, 'show', 'HEAD:hello.txt')).toBe('hello 2');
+    expect(sh(repoDir, 'show', `${run.result.branch}:hello.txt`)).toBe('hello 2');
   });
 
   it('opens the pull request and enables auto-merge when the ship step asks for it', async () => {
@@ -199,5 +202,61 @@ describe('runner helpers', () => {
     writeFileSync(join(repoDir, 'README.md'), 'changed');
     await expect(runFixture({ bundle, repoDir, work, harnessFor })).rejects.toThrow(/uncommitted changes/);
     expect(existsSync(join(repoDir, '.factory'))).toBe(false);
+  });
+});
+
+describe('the base branch', () => {
+  const oneStep = inlineWorkflow(`
+schemaVersion: 1
+id: one
+name: One
+steps:
+  - { id: build, label: Build, kind: agent, agent: { harness: stub, model: m }, prompt: { text: "BUILD" } }
+  - { id: checks, label: Checks, kind: checks, gates: [{ type: command, name: never, run: "false" }] }
+`);
+  const runOne = (repoDir: string) =>
+    runWorkflow({
+      bundle: oneStep,
+      repoDir,
+      work,
+      sink: () => undefined,
+      harnessFor: createHarnessResolver({ overrides: { stub: new ScriptedHarness(byRole({})) } }),
+    });
+
+  it('refuses to start from a factory/ work branch or over an existing branch of the same name', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    sh(repoDir, 'checkout', '-q', '-b', 'factory/1-old');
+    await expect(runOne(repoDir)).rejects.toThrow(/HEAD is on the work branch factory\/1-old/);
+    sh(repoDir, 'checkout', '-q', 'main');
+    sh(repoDir, 'branch', workflowBranch(work));
+    const before = sh(repoDir, 'rev-parse', workflowBranch(work));
+    await expect(runOne(repoDir)).rejects.toThrow(/branch factory\/7-add-hello-file already exists/);
+    expect(sh(repoDir, 'rev-parse', workflowBranch(work))).toBe(before);
+    expect(sh(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+  });
+
+  it('returns to a detached start when the tree is clean, and stays on the work branch when it is not', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const start = sh(repoDir, 'rev-parse', 'HEAD');
+    sh(repoDir, 'checkout', '-q', '--detach');
+    const dirty = await runOne(repoDir);
+    expect(dirty.outcome).toBe('blocked');
+    expect(sh(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(workflowBranch(work));
+    expect(existsSync(join(repoDir, 'hello.txt'))).toBe(true);
+
+    const clean = makeFixtureRepo(temps).repoDir;
+    sh(clean, 'checkout', '-q', '--detach');
+    const detachedAt = sh(clean, 'rev-parse', 'HEAD');
+    const quiet = await runWorkflow({
+      bundle: oneStep,
+      repoDir: clean,
+      work,
+      sink: () => undefined,
+      harnessFor: createHarnessResolver({ overrides: { stub: new ScriptedHarness(() => ({})) } }),
+    });
+    expect(quiet.outcome).toBe('blocked');
+    expect(sh(clean, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+    expect(sh(clean, 'rev-parse', 'HEAD')).toBe(detachedAt);
+    expect(start).toBe(sh(repoDir, 'rev-parse', 'main'));
   });
 });

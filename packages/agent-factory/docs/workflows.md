@@ -29,6 +29,10 @@ agent-factory --version --json
 
 A run works on a new branch, `factory/<issue>-<slug>` or `factory/brief-<slug>`, created from the checkout's `HEAD`. The checkout must be clean. Run scratch (the spec, the state file and the default event file) lives in `.factory/run/`, which the run adds to `.git/info/exclude`. The run commits only to its own branch.
 
+- A run refuses to start when `HEAD` is already on a `factory/` branch: check out the base branch first, or resume that run.
+- A run refuses to start when its branch already exists. It never resets an existing branch. Delete the branch, or resume its run.
+- When the run ends (any outcome except `interrupted`) with a clean working tree, the runner checks out the branch or commit it started from. When uncommitted changes are left, it stays on the work branch so the changes stay with it.
+
 GitHub access comes from `GH_TOKEN` (or `GITHUB_TOKEN`). The agent CLIs use their own credentials, for example `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code.
 
 ## The environment of child processes
@@ -144,6 +148,7 @@ A `command` gate's `gate.finished` summary names the gate and its exit status or
 - A harness failure (rate limit, auth, unavailable, context, timeout) ends the step with `failure: {kind, message, resetAt?}` and the run `failed` (kind `provider`).
 - `limits.maxUsd`, `limits.maxMinutes` and `--deadline` end the run `failed` with kind `budget` or `timeout`. Agent and gate timeouts never run past the deadline.
 - Checkpoints: after each successful step, and on SIGTERM or SIGINT, the runner saves the working tree to `refs/factory/wip/<run>` and writes `state.json`. `--resume <state.json>` restores that tree and continues after the recorded step. Resume refuses a workflow whose sha256 changed.
+- Resume needs the same checkout on the same disk. `state.json` records the checkout's absolute path, the work branch, the base and head commits, the event log path and the spec path inside `.factory/run/`; the work tree itself is in the `refs/factory/wip/<run>` commit of that checkout. It does not hold the spec text or the failures of an unfinished rework round, so a resumed rework step starts without `{{failures}}`. In a container, keep the clone directory on a volume and resume in the same path.
 
 ## Signals
 

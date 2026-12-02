@@ -105,13 +105,26 @@ export function newRunId(now: number): string {
   return `wf-${stamp}-${randomBytes(3).toString('hex')}`;
 }
 
+const WORK_BRANCH_PREFIX = 'factory/';
+
 export function workflowBranch(work: WorkflowWork): string {
   const key = work.issue === undefined ? 'brief' : String(work.issue);
-  return `factory/${key}-${slugify(work.title) || 'work'}`;
+  return `${WORK_BRANCH_PREFIX}${key}-${slugify(work.title) || 'work'}`;
+}
+
+async function branchExists(repoDir: string, branch: string): Promise<boolean> {
+  const out = await git(repoDir, ['branch', '--list', branch]);
+  return out.length > 0;
+}
+
+async function returnToStart(repoDir: string, startRef: string): Promise<void> {
+  if ((await workingChanges(repoDir)).length > 0) return;
+  await git(repoDir, ['checkout', '--quiet', startRef]).catch(() => undefined);
 }
 
 interface Prepared {
   runId: string;
+  startRef: string;
   branch: string;
   baseSha: string;
   baseBranch: string;
@@ -132,13 +145,24 @@ async function prepareFresh(o: RunWorkflowOptions, now: number): Promise<Prepare
   const runId = o.runId ?? newRunId(now);
   const baseSha = await git(o.repoDir, ['rev-parse', 'HEAD']);
   const current = await git(o.repoDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (current.startsWith(WORK_BRANCH_PREFIX)) {
+    throw new WorkflowRunError(
+      `HEAD is on the work branch ${current}; check out the base branch first, or resume that run with --resume`,
+    );
+  }
   const branch = workflowBranch(o.work);
-  await git(o.repoDir, ['checkout', '-B', branch]);
+  if (await branchExists(o.repoDir, branch)) {
+    throw new WorkflowRunError(
+      `branch ${branch} already exists; delete it (git branch -D ${branch}) or resume its run with --resume`,
+    );
+  }
+  await git(o.repoDir, ['checkout', '--quiet', '-b', branch]);
   return {
     runId,
     branch,
     baseSha,
     baseBranch: current === 'HEAD' ? 'main' : current,
+    startRef: current === 'HEAD' ? baseSha : current,
     work: o.work,
     specPath: `${RUN_SCRATCH_DIR}/${runId}/spec.md`,
     startSeq: 1,
@@ -160,6 +184,7 @@ async function prepareResume(o: RunWorkflowOptions, s: CheckpointState): Promise
   const eventsSeq = Math.max(0, ...logs.map(lastSeqInFile));
   return {
     runId: s.runId,
+    startRef: s.baseBranch,
     branch: s.branch,
     baseSha: s.baseSha,
     baseBranch: s.baseBranch,
@@ -305,6 +330,7 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
   const stop = control.pendingStop;
   if (stop !== undefined && (await stop)) result = interrupted();
   finish(result);
+  if (result.outcome !== 'interrupted') await returnToStart(o.repoDir, p.startRef);
   return {
     runId: p.runId,
     outcome: result.outcome,

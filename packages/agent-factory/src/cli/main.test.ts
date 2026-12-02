@@ -79,7 +79,8 @@ describe(`${BIN_NAME} entry point`, () => {
       kind: 'run.finished',
       data: { outcome: 'pr-open', pr: { number: 1, url: STUB_PR_URL }, totalUsd: 0 },
     });
-    expect(sh(repoDir, 'show', `HEAD:${STUB_CHANGE_FILE}`)).toBe('- build');
+    expect(sh(repoDir, 'show', `factory/brief-add-a-greeting:${STUB_CHANGE_FILE}`)).toBe('- build');
+    expect(sh(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     expect(() =>
       execFileSync('git', ['rev-parse', '--verify', 'refs/heads/factory/brief-add-a-greeting'], {
         cwd: remote,
