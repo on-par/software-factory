@@ -4,12 +4,14 @@ import { basename, join } from 'node:path';
 
 import type { RunFailureKind, RunOutcomeKind } from '../contracts/run-events.js';
 import type { HarnessResolver } from '../harness/registry.js';
+import { killActiveCommands } from '../support/exec.js';
 import { slugify } from '../support/slug.js';
 import { type CheckpointState, restoreCheckpoint, saveCheckpoint } from './checkpoint.js';
 import { type EngineResult, type EngineState, WorkflowEngine } from './engine.js';
 import { lastSeqInFile, RunEventWriter, type RunEventSink } from './events.js';
 import { excludeRunScratch, git, RUN_SCRATCH_DIR, workingChanges } from './git.js';
 import { RunLimits } from './limits.js';
+import { RunControl } from './run-control.js';
 import {
   type BranchPusher,
   defaultGateCommandRunner,
@@ -45,8 +47,16 @@ export interface RunWorkflowOptions {
   env?: Record<string, string>;
   runId?: string;
   now?: () => number;
-  onReady?: (handle: { interrupt: () => Promise<void> }) => void;
+  onReady?: (handle: RunHandle) => void;
+  stopChildren?: () => void;
 }
+
+export interface RunHandle {
+  interrupt: () => Promise<boolean>;
+  stateFile: string;
+}
+
+export const INTERRUPTED_REASON = 'stopped by a signal; resume from the checkpoint';
 
 export interface RunWorkflowResult {
   runId: string;
@@ -127,7 +137,8 @@ async function prepareResume(o: RunWorkflowOptions, s: CheckpointState): Promise
     throw new WorkflowRunError(`run ${s.runId} already finished every step; nothing to resume`);
   }
   await restoreCheckpoint(s);
-  const eventsSeq = o.eventsPath === undefined ? 0 : lastSeqInFile(o.eventsPath);
+  const logs = [o.eventsPath, s.eventsPath].filter((path): path is string => path !== undefined);
+  const eventsSeq = Math.max(0, ...logs.map(lastSeqInFile));
   return {
     runId: s.runId,
     branch: s.branch,
@@ -173,7 +184,8 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
     ...(p.resumedFrom ? { resumedFrom: p.resumedFrom } : {}),
   });
 
-  const checkpoint = async (afterStep: string, reason: 'step' | 'signal'): Promise<void> => {
+  const control = new RunControl(writer, nowFn);
+  const saveAndEmit = async (afterStep: string, reason: 'step' | 'signal'): Promise<void> => {
     const saved = await saveCheckpoint(
       {
         runId: p.runId,
@@ -186,7 +198,7 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
         baseBranch: p.baseBranch,
         afterStep,
         nextStep: p.state.nextStep,
-        seq: writer.lastSeq + 1,
+        seq: writer.lastSeq + (reason === 'signal' ? 2 : 1),
         ...(o.eventsPath ? { eventsPath: o.eventsPath } : {}),
         specPath: p.specPath,
         work: p.work,
@@ -198,8 +210,11 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
       },
       stateFile,
     );
-    writer.emit('checkpoint', { ref: saved.ref, sha: saved.sha, afterStep, stateFile, reason });
+    const emitter = reason === 'signal' ? writer : control.events;
+    emitter.emit('checkpoint', { ref: saved.ref, sha: saved.sha, afterStep, stateFile, reason });
   };
+  const checkpoint = (afterStep: string, reason: 'step' | 'signal'): Promise<void> =>
+    control.serialize(() => saveAndEmit(afterStep, reason));
 
   const finish = (result: EngineResult): void => {
     if (writer.finished) return;
@@ -213,20 +228,26 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
     });
   };
 
-  let interrupted = false;
-  const interrupt = async (): Promise<void> => {
-    if (writer.finished || interrupted) return;
-    interrupted = true;
-    await checkpoint(p.state.lastCompleted ?? 'start', 'signal').catch(() => undefined);
-    finish({ outcome: 'interrupted', kind: 'signal', reason: 'stopped by a signal; resume from the checkpoint' });
-  };
-  o.onReady?.({ interrupt });
+  const interrupted = (): EngineResult => ({
+    outcome: 'interrupted',
+    kind: 'signal',
+    reason: INTERRUPTED_REASON,
+    pr: p.state.pr,
+  });
+  const interrupt = (): Promise<boolean> =>
+    control.stop({
+      kill: o.stopChildren ?? killActiveCommands,
+      checkpoint: () => saveAndEmit(p.state.lastCompleted ?? 'start', 'signal'),
+      finish: () => finish(interrupted()),
+    });
+  o.onReady?.({ interrupt, stateFile });
 
   let result: EngineResult;
   try {
     result = await new WorkflowEngine({
       bundle: o.bundle,
-      writer,
+      writer: control.events,
+      stopping: () => control.stopped,
       limits,
       repoDir: o.repoDir,
       repo,
@@ -247,11 +268,10 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
       now: nowFn,
     }).run();
   } catch (err) {
-    result = interrupted
-      ? { outcome: 'interrupted', kind: 'signal' }
-      : { outcome: 'failed', kind: 'error', reason: (err as Error).message, pr: p.state.pr };
+    result = { outcome: 'failed', kind: 'error', reason: (err as Error).message, pr: p.state.pr };
   }
-  if (interrupted) result = { outcome: 'interrupted', kind: 'signal', pr: p.state.pr };
+  const stop = control.pendingStop;
+  if (stop !== undefined && (await stop)) result = interrupted();
   finish(result);
   return {
     runId: p.runId,

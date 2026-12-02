@@ -12,7 +12,7 @@ import { createGithubClient, repoSlugFromRemote, type WorkflowGithubClient } fro
 import { parseDeadline } from '../runner/limits.js';
 import { loadWorkflowSource, type WorkflowFetch } from '../runner/loader.js';
 import { resolveWorkflow, type WorkflowBundle } from '../runner/resolver.js';
-import { newRunId, runWorkflow, type RunWorkflowResult } from '../runner/runner.js';
+import { INTERRUPTED_REASON, newRunId, type RunHandle, runWorkflow, type RunWorkflowResult } from '../runner/runner.js';
 import { createStubGithub, stubPusher } from '../runner/stub-github.js';
 import type { WorkflowWork } from '../runner/template.js';
 
@@ -38,7 +38,15 @@ export interface WorkflowCliDeps {
   github?: (slug: string, token: string | undefined) => WorkflowGithubClient | undefined;
   fetch?: WorkflowFetch;
   now?: () => number;
-  onSignal?: (handler: () => void) => () => void;
+  onSignal?: (stop: () => Promise<boolean>, boundMs: () => number) => () => void;
+}
+
+export const SIGNAL_GRACE_MS = 60_000;
+const SIGNAL_MIN_GRACE_MS = 1000;
+
+export function signalBoundMs(deadlineMs: number | undefined, nowMs: number): number {
+  if (deadlineMs === undefined) return SIGNAL_GRACE_MS;
+  return Math.max(SIGNAL_MIN_GRACE_MS, Math.min(SIGNAL_GRACE_MS, deadlineMs - nowMs));
 }
 
 export class WorkflowUsageError extends Error {
@@ -142,41 +150,80 @@ async function workFor(
   return github.fetchIssue(parseIssue(flags.issue ?? ''));
 }
 
+interface SignalWatch {
+  ready: (handle: RunHandle | undefined) => void;
+  remove: () => void;
+}
+
+function watchSignals(
+  deps: WorkflowCliDeps,
+  onStopped: (run: RunHandle) => void,
+  deadline: () => number | undefined,
+): SignalWatch {
+  let ready: (handle: RunHandle | undefined) => void = () => undefined;
+  const handle = new Promise<RunHandle | undefined>((resolveHandle) => {
+    ready = resolveHandle;
+  });
+  const now = deps.now ?? Date.now;
+  const stop = async (): Promise<boolean> => {
+    const run = await handle;
+    if (run === undefined) return false;
+    const stopped = await run.interrupt();
+    if (stopped) onStopped(run);
+    return stopped;
+  };
+  const remove = deps.onSignal?.(stop, () => signalBoundMs(deadline(), now())) ?? (() => undefined);
+  return { ready, remove };
+}
+
 export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliDeps = {}): Promise<RunWorkflowResult> {
   const cwd = deps.cwd ?? process.cwd();
   const out = deps.out ?? ((text) => process.stdout.write(text));
   const err = deps.err ?? ((text) => process.stderr.write(text));
-  if (!flags.resume && (flags.issue === undefined) === (flags.brief === undefined)) {
-    throw new WorkflowUsageError('pass exactly one of --issue <n> or --brief <file>');
-  }
-  const resumeState: CheckpointState | undefined = flags.resume
-    ? loadCheckpoint(resolve(cwd, flags.resume))
-    : undefined;
-  const bundle = await loadBundle(
-    flags.workflow ?? (resumeState ? workflowFlagFromSource(resumeState.workflowSource) : undefined),
-    deps,
-  );
-  const repoDir = resumeState?.repoDir ?? repoDirFor(flags, cwd);
-  const slug =
-    flags.repo ?? resumeState?.repo ?? repoSlugFromRemote(gitOut(repoDir, ['remote', 'get-url', 'origin']) ?? '');
-  const github = githubFor(flags, slug, deps);
-  const work = resumeState ? undefined : await workFor(flags, github, cwd);
-  const now = deps.now ?? Date.now;
-  const deadlineMs = flags.deadline === undefined ? undefined : parseDeadline(flags.deadline, now());
-  const runId = resumeState?.runId ?? newRunId(now());
-  const eventsPath =
-    flags.events === '-'
-      ? undefined
-      : resolve(cwd, flags.events ?? resumeState?.eventsPath ?? join(repoDir, RUN_SCRATCH_DIR, runId, 'events.ndjson'));
-  const fileSink = eventsPath ? fileEventSink(eventsPath) : undefined;
-  const sink = (line: string): void => {
-    if (fileSink) fileSink(line);
-    else out(line);
-    err(progressLine(JSON.parse(line) as RunEvent));
+  let reported = false;
+  let eventsPath = '';
+  let deadlineMs: number | undefined;
+  const report = (outcome: string, reason: string | undefined, pr: string, stateFile: string): void => {
+    if (reported) return;
+    reported = true;
+    err(`[agent-factory] ${outcome}${reason ? `: ${reason}` : ''}${pr}\n`);
+    err(`[agent-factory] events: ${eventsPath}\n[agent-factory] state: ${stateFile}\n`);
   };
-  let interrupt: (() => Promise<void>) | undefined;
-  const removeSignal = deps.onSignal?.(() => void interrupt?.()) ?? (() => undefined);
+  const signals = watchSignals(
+    deps,
+    (run) => report('interrupted', INTERRUPTED_REASON, '', run.stateFile),
+    () => deadlineMs,
+  );
   try {
+    if (!flags.resume && (flags.issue === undefined) === (flags.brief === undefined)) {
+      throw new WorkflowUsageError('pass exactly one of --issue <n> or --brief <file>');
+    }
+    const resumeState: CheckpointState | undefined = flags.resume
+      ? loadCheckpoint(resolve(cwd, flags.resume))
+      : undefined;
+    const bundle = await loadBundle(
+      flags.workflow ?? (resumeState ? workflowFlagFromSource(resumeState.workflowSource) : undefined),
+      deps,
+    );
+    const repoDir = resumeState?.repoDir ?? repoDirFor(flags, cwd);
+    const slug =
+      flags.repo ?? resumeState?.repo ?? repoSlugFromRemote(gitOut(repoDir, ['remote', 'get-url', 'origin']) ?? '');
+    const github = githubFor(flags, slug, deps);
+    const work = resumeState ? undefined : await workFor(flags, github, cwd);
+    const now = deps.now ?? Date.now;
+    deadlineMs = flags.deadline === undefined ? undefined : parseDeadline(flags.deadline, now());
+    const runId = resumeState?.runId ?? newRunId(now());
+    const toStdout = flags.events === '-';
+    eventsPath =
+      flags.events !== undefined && !toStdout
+        ? resolve(cwd, flags.events)
+        : resolve(cwd, resumeState?.eventsPath ?? join(repoDir, RUN_SCRATCH_DIR, runId, 'events.ndjson'));
+    const log = fileEventSink(eventsPath);
+    const sink = (line: string): void => {
+      log(line);
+      if (toStdout) out(line);
+      err(progressLine(JSON.parse(line) as RunEvent));
+    };
     const result = await runWorkflow({
       bundle,
       repoDir,
@@ -184,7 +231,7 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
       ...(work ? { work } : {}),
       ...(resumeState ? { resume: resumeState } : {}),
       sink,
-      ...(eventsPath ? { eventsPath } : {}),
+      eventsPath,
       ...(flags.stateDir ? { stateDir: resolve(cwd, flags.stateDir) } : {}),
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
       harnessFor: deps.harnessFor ?? createHarnessResolver({ stubAll: flags.stub === true }),
@@ -192,15 +239,12 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
       ...(flags.stub ? { push: stubPusher } : {}),
       runId,
       now,
-      onReady: (handle) => {
-        interrupt = handle.interrupt;
-      },
+      onReady: signals.ready,
     });
-    const pr = result.pr ? ` ${result.pr.url}` : '';
-    err(`[agent-factory] ${result.outcome}${result.reason ? `: ${result.reason}` : ''}${pr}\n`);
-    if (eventsPath) err(`[agent-factory] events: ${eventsPath}\n[agent-factory] state: ${result.stateFile}\n`);
+    report(result.outcome, result.reason, result.pr ? ` ${result.pr.url}` : '', result.stateFile);
     return result;
   } finally {
-    removeSignal();
+    signals.ready(undefined);
+    signals.remove();
   }
 }

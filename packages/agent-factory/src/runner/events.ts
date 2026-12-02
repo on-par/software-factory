@@ -37,6 +37,13 @@ export class RunEventFinishedError extends Error {
   }
 }
 
+export class RunInterruptedError extends Error {
+  constructor() {
+    super('the run was stopped by a signal');
+    this.name = 'RunInterruptedError';
+  }
+}
+
 export interface RunEventWriterOptions {
   run: string;
   sink: RunEventSink;
@@ -85,6 +92,8 @@ export class RunEventWriter {
     return event;
   }
 }
+
+export type RunEventEmitter = Pick<RunEventWriter, 'emit'>;
 
 export function fileEventSink(path: string): RunEventSink {
   mkdirSync(dirname(path), { recursive: true });

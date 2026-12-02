@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -9,7 +10,7 @@ import { STUB_CHANGE_FILE } from '../harness/stub.js';
 import { STUB_PR_URL } from '../runner/stub-github.js';
 import { createTempDirs } from '../support/temp-dirs.js';
 import { captureIo, makeFixtureRepo, sh } from '../test-support/workflow-fixtures.js';
-import { BIN_NAME, main, packageVersion, USAGE, versionJson } from './main.js';
+import { BIN_NAME, main, onTerminate, packageVersion, SIGNAL_EXIT_CODE, USAGE, versionJson } from './main.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -85,5 +86,108 @@ describe(`${BIN_NAME} entry point`, () => {
       }),
     ).toThrow();
     expect(c.err.join('')).toMatch(/pr-open stub:\/\/pull-request\/1/);
+  });
+});
+
+class FakeProcess extends EventEmitter {
+  readonly exits: number[] = [];
+  exit(code: number): void {
+    this.exits.push(code);
+  }
+}
+
+function deferred(): { promise: Promise<boolean>; resolve: (value: boolean) => void } {
+  let resolve: (value: boolean) => void = () => undefined;
+  const promise = new Promise<boolean>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const tick = (ms = 0): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+describe('onTerminate', () => {
+  it('stops the run on the first signal and exits once the stop is done', async () => {
+    const target = new FakeProcess();
+    const stop = deferred();
+    onTerminate(
+      () => stop.promise,
+      () => 60_000,
+      target,
+    );
+    target.emit('SIGTERM');
+    await tick();
+    expect(target.exits).toEqual([]);
+    stop.resolve(true);
+    await tick();
+    expect(target.exits).toEqual([SIGNAL_EXIT_CODE]);
+  });
+
+  it('exits at once on a repeat signal while the first stop is still running', async () => {
+    const target = new FakeProcess();
+    onTerminate(
+      () => new Promise<boolean>(() => undefined),
+      () => 60_000,
+      target,
+    );
+    target.emit('SIGINT');
+    target.emit('SIGTERM');
+    await tick();
+    expect(target.exits).toEqual([SIGNAL_EXIT_CODE]);
+    expect(target.listenerCount('SIGINT')).toBe(1);
+  });
+
+  it('leaves the process to finish on its own when there was no run to stop', async () => {
+    const target = new FakeProcess();
+    onTerminate(
+      () => Promise.resolve(false),
+      () => 60_000,
+      target,
+    );
+    target.emit('SIGTERM');
+    await tick();
+    expect(target.exits).toEqual([]);
+  });
+
+  it('exits when the stop fails or outlives its bound', async () => {
+    const failing = new FakeProcess();
+    onTerminate(
+      () => Promise.reject(new Error('boom')),
+      () => 60_000,
+      failing,
+    );
+    failing.emit('SIGTERM');
+    await tick();
+    expect(failing.exits).toEqual([SIGNAL_EXIT_CODE]);
+    const slow = new FakeProcess();
+    onTerminate(
+      () => new Promise<boolean>(() => undefined),
+      () => 5,
+      slow,
+    );
+    slow.emit('SIGTERM');
+    await tick(50);
+    expect(slow.exits).toEqual([SIGNAL_EXIT_CODE]);
+  });
+
+  it('removes its listeners when the run ends without a signal, and keeps them after one', () => {
+    const quiet = new FakeProcess();
+    onTerminate(
+      () => Promise.resolve(true),
+      () => 60_000,
+      quiet,
+    )();
+    expect([quiet.listenerCount('SIGTERM'), quiet.listenerCount('SIGINT'), quiet.listenerCount('exit')]).toEqual([
+      0, 0, 0,
+    ]);
+    const signalled = new FakeProcess();
+    const remove = onTerminate(
+      () => new Promise<boolean>(() => undefined),
+      () => 60_000,
+      signalled,
+    );
+    signalled.emit('SIGTERM');
+    remove();
+    expect([signalled.listenerCount('SIGTERM'), signalled.listenerCount('SIGINT')]).toEqual([1, 1]);
   });
 });

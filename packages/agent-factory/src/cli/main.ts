@@ -117,16 +117,42 @@ export async function main(args: string[], deps: WorkflowCliDeps = {}): Promise<
   }
 }
 
-export function onTerminate(handler: () => void): () => void {
-  const listener = (): void => {
-    process.once('exit', killActiveCommands);
-    handler();
-    setTimeout(() => process.exit(1), 2000).unref();
+export interface SignalTarget {
+  on(event: 'SIGTERM' | 'SIGINT' | 'exit', listener: () => void): unknown;
+  off(event: 'SIGTERM' | 'SIGINT' | 'exit', listener: () => void): unknown;
+  exit(code: number): void;
+}
+
+export const SIGNAL_EXIT_CODE = 1;
+
+export function onTerminate(
+  stop: () => Promise<boolean>,
+  boundMs: () => number,
+  target: SignalTarget = process,
+): () => void {
+  let signalled = false;
+  const exitNow = (): void => {
+    killActiveCommands();
+    target.exit(SIGNAL_EXIT_CODE);
   };
-  process.once('SIGTERM', listener);
-  process.once('SIGINT', listener);
+  const listener = (): void => {
+    if (signalled) {
+      exitNow();
+      return;
+    }
+    signalled = true;
+    setTimeout(exitNow, boundMs()).unref();
+    stop().then((stopped) => {
+      if (stopped) exitNow();
+    }, exitNow);
+  };
+  target.on('SIGTERM', listener);
+  target.on('SIGINT', listener);
+  target.on('exit', killActiveCommands);
   return () => {
-    process.off('SIGTERM', listener);
-    process.off('SIGINT', listener);
+    if (signalled) return;
+    target.off('SIGTERM', listener);
+    target.off('SIGINT', listener);
+    target.off('exit', killActiveCommands);
   };
 }

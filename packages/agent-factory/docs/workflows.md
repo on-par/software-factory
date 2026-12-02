@@ -18,7 +18,7 @@ agent-factory --version --json
 ```
 
 - `run` takes exactly one of `--issue <n>` or `--brief <file>`. `--repo` defaults to the `origin` remote. `--clone <dir>` clones `--repo` first.
-- `--events -` writes NDJSON events to stdout and human progress to stderr. Without `--events`, events go to `.factory/run/<run>/events.ndjson`.
+- `--events -` writes NDJSON events to stdout and human progress to stderr. Every run also appends its events to an on-disk log: the `--events <path>` file, or `.factory/run/<run>/events.ndjson` when `--events` is `-` or absent. `--resume` reads that log, so `seq` continues without gaps or duplicates even when the first run streamed to stdout or was killed outright.
 - `--deadline` takes an ISO-8601 time, epoch milliseconds, or a number of milliseconds from now.
 - `--state-dir` moves the checkpoint state file.
 - `--stub` is a no-cost smoke run: every agent is a deterministic stub, nothing is pushed and no GitHub API is called. The run still commits to its local branch, so it exercises the whole event stream on a real checkout.
@@ -121,6 +121,17 @@ Template variables:
 - A harness failure (rate limit, auth, unavailable, context, timeout) ends the step with `failure: {kind, message, resetAt?}` and the run `failed` (kind `provider`).
 - `limits.maxUsd`, `limits.maxMinutes` and `--deadline` end the run `failed` with kind `budget` or `timeout`. Agent and gate timeouts never run past the deadline.
 - Checkpoints: after each successful step, and on SIGTERM or SIGINT, the runner saves the working tree to `refs/factory/wip/<run>` and writes `state.json`. `--resume <state.json>` restores that tree and continues after the recorded step. Resume refuses a workflow whose sha256 changed.
+
+## Signals
+
+On the first SIGTERM or SIGINT the runner:
+
+1. kills every agent and gate command it started (each runs in its own process group),
+2. ends the open step with `step.finished` (`ok: false`, failure kind `signal`),
+3. saves a checkpoint (`reason: signal`) and writes `state.json`,
+4. emits `run.finished` with outcome `interrupted`, then exits with code 1.
+
+A second signal kills the child commands again and exits at once. The runner never falls through to the default signal action. If the shutdown takes longer than 60 seconds, or runs past `--deadline` when that is sooner, the runner kills the children and exits without waiting. A signal that arrives before the run has emitted `run.started` is remembered, and the run stops right after `run.started`.
 
 ## Bundled workflows
 

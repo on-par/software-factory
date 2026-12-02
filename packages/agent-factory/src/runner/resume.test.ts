@@ -32,10 +32,15 @@ describe('checkpoint and resume', () => {
   it('stops on a signal after the plan checkpoint, then resumes the build and continues seq', async () => {
     const { repoDir } = makeFixtureRepo(temps);
     const eventsPath = join(repoDir, '.factory/run/events.ndjson');
-    let interrupt: (() => Promise<void>) | undefined;
+    let interrupt: (() => Promise<boolean>) | undefined;
     const first = new ScriptedHarness(
       byRole({
-        build: () => ({ files: { 'partial.txt': 'half done' }, before: () => interrupt?.() }),
+        build: () => ({
+          files: { 'partial.txt': 'half done' },
+          before: async () => {
+            await interrupt?.();
+          },
+        }),
       }),
     );
     const stopped = await runWorkflow({

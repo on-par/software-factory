@@ -123,12 +123,12 @@ describe('agent-factory workflow run', () => {
     execFileSync('git', ['commit', '-q', '-m', 'add workflow'], { cwd: repo });
     const events = join(repo, '.factory/run/e.ndjson');
     const c = capture();
-    let signal: (() => void) | undefined;
+    let signal: (() => Promise<boolean>) | undefined;
     let removed = false;
     const stopping: CodingHarness = {
       id: 'stub',
       run: (request) => {
-        if (request.prompt.startsWith('SECOND')) signal?.();
+        if (request.prompt.startsWith('SECOND')) void signal?.();
         return new WritingHarness().run(request);
       },
     };

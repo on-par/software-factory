@@ -3,7 +3,7 @@ import { gateName, type WorkflowAgent } from '../contracts/workflow.js';
 import type { HarnessResolver } from '../harness/registry.js';
 import { type AgentRole, type CodingHarness, HarnessError, type HarnessResult } from '../harness/types.js';
 import { commandsOnBase } from './base-red.js';
-import { type RunEventWriter, safeSummary } from './events.js';
+import { type RunEventEmitter, RunInterruptedError, safeSummary } from './events.js';
 import { evaluateGate, type GateContext, type GateResult } from './gates.js';
 import { git } from './git.js';
 import type { RunLimits } from './limits.js';
@@ -31,7 +31,8 @@ export interface EngineState {
 
 export interface EngineOptions {
   bundle: WorkflowBundle;
-  writer: RunEventWriter;
+  writer: RunEventEmitter;
+  stopping?: () => boolean;
   limits: RunLimits;
   repoDir: string;
   repo: string;
@@ -92,6 +93,10 @@ export class WorkflowEngine {
 
   constructor(private readonly o: EngineOptions) {
     this.now = o.now ?? Date.now;
+  }
+
+  private guard(): void {
+    if (this.o.stopping?.()) throw new RunInterruptedError();
   }
 
   private vars(): TemplateVars {
@@ -205,6 +210,7 @@ export class WorkflowEngine {
     const failures: GateFailureDetail[] = [];
     const gateContext = this.gateContext(ctx);
     for (const gate of step.gates ?? []) {
+      this.guard();
       const name = gateName(gate);
       if (gate.type === 'review' && failures.length > 0) {
         this.o.writer.emit('log', { level: 'info', message: `skipped ${name}: an earlier gate failed` }, ctx);
@@ -228,7 +234,10 @@ export class WorkflowEngine {
           failure: err.failure,
         };
       }
-      if (result.verdict === 'fail' && attempt === 1) result = await this.checkBase(gate, result);
+      if (result.verdict === 'fail' && attempt === 1) {
+        this.guard();
+        result = await this.checkBase(gate, result);
+      }
       this.o.writer.emit(
         'gate.finished',
         {
@@ -343,6 +352,7 @@ export class WorkflowEngine {
   async run(): Promise<EngineResult> {
     const steps = this.o.bundle.workflow.steps;
     while (this.o.state.nextStep < steps.length) {
+      this.guard();
       const breach = this.o.limits.check();
       if (breach) return { outcome: 'failed', kind: breach.kind, reason: breach.reason, pr: this.o.state.pr };
       const step = steps[this.o.state.nextStep];
