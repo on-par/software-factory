@@ -164,7 +164,9 @@ A second signal kills the child commands again and exits at once. The runner nev
 ## Bundled workflows
 
 - `default`: plan (`claude-opus-5-5`), build (`claude-sonnet-5-5`), checks (diff, compile, tests and lint with `run: auto`, plus a review gate; rework build up to 3 rounds), then ship with a CI gate (rework build up to 2 rounds).
-- `advisor`: plan (`claude-fable-5`), then implement (`claude-opus-5-5` with a `test-writer` and a read-only `code-reader` sub-agent), then the same checks and ship.
+- `advisor`: plan (`claude-fable-5-2`), then implement (`claude-opus-5-5` with a `test-writer` and a read-only `code-reader` sub-agent), then the same checks and ship.
+
+Both set `limits.maxUsd` and `limits.maxMinutes`, so a run ends `failed` (kind `budget` or `timeout`) instead of running unbounded. Copy a workflow to `$XDG_CONFIG_HOME/factory/workflows/` to change them. Every model id in the bundled workflows was checked against the `claude` CLI as written.
 
 `agent-factory workflow show default` prints either one fully resolved, with its sha256. The YAML and prompts live in `workflows/` in this package and ship with it.
 

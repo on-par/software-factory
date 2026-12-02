@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BUNDLED_WORKFLOWS_DIR } from './bundled.js';
 
 import { createTempDirs } from '../support/temp-dirs.js';
+import { bundledWorkflow } from '../test-support/workflow-fixtures.js';
 import { loadWorkflowSource, parseWorkflowText, type WorkflowFetch, WorkflowLoadError, workflowUrl } from './loader.js';
 
 const temps = createTempDirs();
@@ -190,5 +191,26 @@ steps:
     prompt: { builtin: build }
 `;
     expect(() => parseWorkflowText(yaml, 't')).toThrow(/does not support subagents/);
+  });
+});
+
+describe('the bundled workflows', () => {
+  it('set a budget and a time limit, and use only the model ids confirmed against the agent CLI', () => {
+    const confirmed = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
+    for (const name of ['default', 'advisor'] as const) {
+      const { workflow } = bundledWorkflow(name);
+      expect(workflow.limits?.maxUsd).toBeGreaterThan(0);
+      expect(workflow.limits?.maxMinutes).toBeGreaterThan(0);
+      const agents = workflow.steps.flatMap((step) => [
+        ...(step.kind === 'agent' ? [step.agent] : []),
+        ...(step.gates ?? []).flatMap((gate) => (gate.type === 'review' ? [gate.agent] : [])),
+      ]);
+      const models = agents.flatMap((agent) => [agent.model, ...(agent.subagents ?? []).flatMap((s) => s.model ?? [])]);
+      expect(models.filter((model) => !confirmed.has(model))).toEqual([]);
+    }
+    const reader = bundledWorkflow('advisor').workflow.steps.flatMap((step) =>
+      step.kind === 'agent' ? (step.agent.subagents ?? []) : [],
+    );
+    expect(reader.find((s) => s.name === 'code-reader')).toMatchObject({ readOnly: true });
   });
 });

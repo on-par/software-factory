@@ -2,6 +2,9 @@ schemaVersion: 1
 id: default
 name: Plan, build, check, ship
 description: The factory's plan, build, check and ship loop as a workflow.
+limits:
+  maxUsd: 30
+  maxMinutes: 240
 steps:
   - id: plan
     label: Plan the change and freeze a spec
