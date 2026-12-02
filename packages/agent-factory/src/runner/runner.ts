@@ -132,6 +132,7 @@ interface Prepared {
   specPath: string;
   startSeq: number;
   startedAtMs: number;
+  activeMs: number;
   spentUsd: number;
   state: EngineState;
   resumedFrom?: { step: string; seq: number };
@@ -167,6 +168,7 @@ async function prepareFresh(o: RunWorkflowOptions, now: number): Promise<Prepare
     specPath: `${RUN_SCRATCH_DIR}/${runId}/spec.md`,
     startSeq: 1,
     startedAtMs: now,
+    activeMs: 0,
     spentUsd: 0,
     state: { nextStep: 0, rounds: {}, attempts: {} },
   };
@@ -192,6 +194,7 @@ async function prepareResume(o: RunWorkflowOptions, s: CheckpointState): Promise
     specPath: s.specPath,
     startSeq: Math.max(eventsSeq, s.seq) + 1,
     startedAtMs: s.startedAtMs,
+    activeMs: s.activeMs,
     spentUsd: s.spentUsd,
     state: {
       nextStep: s.nextStep,
@@ -206,8 +209,9 @@ async function prepareResume(o: RunWorkflowOptions, s: CheckpointState): Promise
 
 export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowResult> {
   const nowFn = o.now ?? Date.now;
+  const sessionStartMs = nowFn();
   await excludeRunScratch(o.repoDir);
-  const p = o.resume ? await prepareResume(o, o.resume) : await prepareFresh(o, nowFn());
+  const p = o.resume ? await prepareResume(o, o.resume) : await prepareFresh(o, sessionStartMs);
   const stateFile = join(o.stateDir ?? join(o.repoDir, RUN_SCRATCH_DIR, p.runId), 'state.json');
   const repo = o.repo ?? basename(o.repoDir);
   const writer = new RunEventWriter({ run: p.runId, sink: o.sink, startSeq: p.startSeq, now: () => new Date(nowFn()) });
@@ -215,7 +219,8 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
     maxUsd: o.bundle.workflow.limits?.maxUsd,
     maxMinutes: o.bundle.workflow.limits?.maxMinutes,
     deadlineMs: o.deadlineMs,
-    startedAtMs: p.startedAtMs,
+    startedAtMs: sessionStartMs,
+    activeMsBefore: p.activeMs,
     spentUsd: p.spentUsd,
     now: nowFn,
   });
@@ -257,6 +262,7 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
         attempts: p.state.attempts,
         spentUsd: limits.spentUsd,
         startedAtMs: p.startedAtMs,
+        activeMs: Math.round(limits.activeMs()),
         ...(p.state.pr ? { pr: p.state.pr } : {}),
       },
       stateFile,
@@ -280,7 +286,7 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
       ...(result.kind ? { kind: result.kind } : {}),
       ...(result.reason ? { reason: result.reason } : {}),
       ...(result.pr ? { pr: result.pr } : {}),
-      durationMs: Math.max(0, nowFn() - p.startedAtMs),
+      durationMs: Math.round(limits.activeMs()),
       totalUsd: limits.spentUsd,
     });
   };

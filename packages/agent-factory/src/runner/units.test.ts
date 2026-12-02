@@ -88,6 +88,20 @@ describe('limits', () => {
     expect(limits.check()).toMatchObject({ kind: 'budget' });
     expect(new RunLimits({ startedAtMs: 0 }).remainingMs()).toBeUndefined();
   });
+
+  it('counts maxMinutes from active time carried over from earlier sessions, and keeps the deadline absolute', () => {
+    let now = 10_000_000;
+    const limits = new RunLimits({ maxMinutes: 1, startedAtMs: now, activeMsBefore: 40_000, now: () => now });
+    expect(limits.activeMs()).toBe(40_000);
+    expect(limits.remainingMs()).toBe(20_000);
+    now += 19_999;
+    expect(limits.check()).toBeNull();
+    now += 1;
+    expect(limits.activeMs()).toBe(60_000);
+    expect(limits.check()).toMatchObject({ kind: 'timeout' });
+    const deadline = new RunLimits({ deadlineMs: 5000, startedAtMs: 10_000, activeMsBefore: 0, now: () => 10_000 });
+    expect(deadline.check()).toMatchObject({ kind: 'timeout' });
+  });
 });
 
 describe('templates and helpers', () => {

@@ -18,6 +18,7 @@ import {
 import { loadCheckpoint } from './checkpoint.js';
 import { fileEventSink, lastSeqInFile } from './events.js';
 import { runWorkflow } from './runner.js';
+import type { RunEvent } from '../contracts/run-events.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -228,5 +229,179 @@ steps:
       data: { ok: false, failure: { kind: 'signal' } },
     });
     expect(sh(repoDir, 'worktree', 'list').split('\n')).toHaveLength(1);
+  });
+});
+
+const limitedWorkflow = `
+schemaVersion: 1
+id: limited
+name: Limited
+limits: { maxMinutes: 1 }
+steps:
+  - { id: plan, label: Plan, kind: agent, agent: { harness: stub, model: m }, prompt: { text: "PLAN step {{specPath}}" } }
+  - { id: build, label: Build, kind: agent, agent: { harness: stub, model: m }, prompt: { text: "BUILD" } }
+  - { id: checks, label: Checks, kind: checks, gates: [{ type: diff }] }
+`;
+
+const TEN_HOURS_MS = 10 * 60 * 60_000;
+
+async function interruptedLimitedRun(activeBeforeStopMs: number) {
+  const { repoDir } = makeFixtureRepo(temps);
+  const eventsPath = join(repoDir, '.factory/run/limited.ndjson');
+  const clock = { now: 1_800_000_000_000 };
+  let interrupt: (() => Promise<boolean>) | undefined;
+  const harness = new ScriptedHarness((req) =>
+    req.prompt.startsWith('PLAN')
+      ? { spec: '# spec' }
+      : {
+          before: async () => {
+            clock.now += activeBeforeStopMs;
+            await interrupt?.();
+          },
+        },
+  );
+  const stopped = await runWorkflow({
+    bundle: inlineWorkflow(limitedWorkflow),
+    repoDir,
+    work,
+    sink: fileEventSink(eventsPath),
+    eventsPath,
+    harnessFor: createHarnessResolver({ overrides: { stub: harness } }),
+    now: () => clock.now,
+    onReady: (handle) => {
+      interrupt = handle.interrupt;
+    },
+  });
+  return { repoDir, eventsPath, clock, stopped };
+}
+
+function resumedEvents(eventsPath: string, afterSeq: number): RunEvent[] {
+  const report = checkRunEventStream(readFileSync(eventsPath, 'utf8'));
+  expect(report.errors).toEqual([]);
+  return report.events.filter((e) => e.seq > afterSeq);
+}
+
+describe('maxMinutes across a resume', () => {
+  it('continues a resumed run when the clock jumped past maxMinutes while the run was parked', async () => {
+    const { repoDir, eventsPath, clock, stopped } = await interruptedLimitedRun(10_000);
+    expect(stopped.outcome).toBe('interrupted');
+    const state = loadCheckpoint(stopped.stateFile);
+    expect(state.activeMs).toBe(10_000);
+    const stopSeq = lastSeqInFile(eventsPath);
+    clock.now += TEN_HOURS_MS;
+    const resumed = await runWorkflow({
+      bundle: inlineWorkflow(limitedWorkflow),
+      repoDir,
+      resume: state,
+      sink: fileEventSink(eventsPath),
+      eventsPath,
+      harnessFor: createHarnessResolver({
+        overrides: { stub: new ScriptedHarness(() => ({ files: { 'built.txt': 'built' } })) },
+      }),
+      now: () => clock.now,
+    });
+    expect(resumed).toMatchObject({ outcome: 'completed', exitCode: 0 });
+    const events = resumedEvents(eventsPath, stopSeq);
+    expect(events.map((e) => (e.step ? `${e.kind}:${e.step}` : e.kind))).toEqual([
+      'run.started',
+      'step.started:build',
+      'agent:build',
+      'step.finished:build',
+      'checkpoint',
+      'step.started:checks',
+      'gate.started:checks',
+      'gate.finished:checks',
+      'step.finished:checks',
+      'checkpoint',
+      'run.finished',
+    ]);
+    expect(events.at(-1)).toMatchObject({ data: { outcome: 'completed', durationMs: 10_000 } });
+    expect(loadCheckpoint(stopped.stateFile).activeMs).toBe(10_000);
+  });
+
+  it('still times out when active time before and after the resume adds up past maxMinutes', async () => {
+    const { repoDir, eventsPath, clock, stopped } = await interruptedLimitedRun(40_000);
+    const state = loadCheckpoint(stopped.stateFile);
+    expect(state.activeMs).toBe(40_000);
+    const stopSeq = lastSeqInFile(eventsPath);
+    clock.now += TEN_HOURS_MS;
+    const slowBuild = new ScriptedHarness(() => ({
+      files: { 'built.txt': 'built' },
+      before: () => {
+        clock.now += 30_000;
+      },
+    }));
+    const resumed = await runWorkflow({
+      bundle: inlineWorkflow(limitedWorkflow),
+      repoDir,
+      resume: state,
+      sink: fileEventSink(eventsPath),
+      eventsPath,
+      harnessFor: createHarnessResolver({ overrides: { stub: slowBuild } }),
+      now: () => clock.now,
+    });
+    expect(resumed).toMatchObject({ outcome: 'failed', kind: 'timeout', exitCode: 1 });
+    const events = resumedEvents(eventsPath, stopSeq);
+    expect(events.some((e) => e.kind === 'step.started' && e.step === 'checks')).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      kind: 'run.finished',
+      data: { outcome: 'failed', kind: 'timeout', durationMs: 70_000 },
+    });
+  });
+});
+
+describe('checkpoint edge cases', () => {
+  it('writes a resumable checkpoint for a base branch with characters beyond letters, digits and dashes', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    sh(repoDir, 'checkout', '-q', '-b', 'release+1/\u00fcber#2');
+    const result = await runWorkflow({
+      bundle: inlineWorkflow(limitedWorkflow),
+      repoDir,
+      work,
+      sink: () => undefined,
+      harnessFor: createHarnessResolver({
+        overrides: { stub: new ScriptedHarness(() => ({ spec: '# s', files: { 'a.txt': 'a' } })) },
+      }),
+    });
+    expect(result.outcome).toBe('completed');
+    expect(loadCheckpoint(result.stateFile).baseBranch).toBe('release+1/\u00fcber#2');
+  });
+
+  it('emits a warn log before run.finished when the signal checkpoint cannot be saved', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const blocker = join(temps.makeSync('agent-factory-blocker-'), 'not-a-dir');
+    writeFileSync(blocker, 'x');
+    let interrupt: (() => Promise<boolean>) | undefined;
+    let lines = '';
+    const result = await runWorkflow({
+      bundle: inlineWorkflow(limitedWorkflow),
+      repoDir,
+      work,
+      stateDir: blocker,
+      sink: (line) => {
+        lines += line;
+      },
+      harnessFor: createHarnessResolver({
+        overrides: {
+          stub: new ScriptedHarness(() => ({
+            before: async () => {
+              await interrupt?.();
+            },
+          })),
+        },
+      }),
+      onReady: (handle) => {
+        interrupt = handle.interrupt;
+      },
+    });
+    expect(result.outcome).toBe('interrupted');
+    const report = checkRunEventStream(lines);
+    expect(report.errors).toEqual([]);
+    const tail = report.events.slice(-2);
+    expect(tail[0]).toMatchObject({
+      kind: 'log',
+      data: { level: 'warn', message: expect.stringContaining('could not save the signal checkpoint') },
+    });
+    expect(tail[1]).toMatchObject({ kind: 'run.finished', data: { outcome: 'interrupted' } });
   });
 });

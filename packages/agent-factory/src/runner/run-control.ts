@@ -81,7 +81,10 @@ export class RunControl {
         { step: open.step, attempt: open.attempt },
       );
     }
-    await this.serialize(sequence.checkpoint).catch(() => undefined);
+    await this.serialize(sequence.checkpoint).catch((err: unknown) => {
+      const message = `could not save the signal checkpoint: ${err instanceof Error ? err.message : String(err)}`;
+      this.writer.emit('log', { level: 'warn', message });
+    });
     sequence.finish();
     return true;
   }

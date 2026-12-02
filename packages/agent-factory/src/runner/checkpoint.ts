@@ -8,7 +8,9 @@ import { git, snapshotCommit } from './git.js';
 const Sha = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/, 'must be a full commit sha');
 const RunId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, 'must be a run id');
 const WorkBranch = z.string().regex(/^factory\/[a-z0-9][a-z0-9-]{0,80}$/, 'must be a factory/ work branch');
-const BaseBranch = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._/-]{0,254}$/, 'must be a branch name');
+const BaseBranch = z
+  .string()
+  .regex(/^(?![-./])(?!.*\.\.)(?!.*@\{)[^\s\p{Cc}~^:?*[\\]{1,255}$/u, 'must be a branch name');
 
 export const CheckpointStateSchema = z.strictObject({
   version: z.literal(1),
@@ -37,6 +39,7 @@ export const CheckpointStateSchema = z.strictObject({
   attempts: z.record(z.string(), z.number().int().nonnegative()),
   spentUsd: z.number().nonnegative(),
   startedAtMs: z.number().int().nonnegative(),
+  activeMs: z.number().int().nonnegative(),
   pr: z.strictObject({ number: z.number().int().positive(), url: z.string() }).optional(),
 });
 
@@ -61,7 +64,9 @@ export async function saveCheckpoint(
     join(dirname(stateFile), 'checkpoint.index'),
   );
   await git(repoDir, ['update-ref', ref, sha]);
-  const state: CheckpointState = { version: 1, ...input, headSha, wip: { ref, sha } };
+  const parsed = CheckpointStateSchema.safeParse({ version: 1, ...input, headSha, wip: { ref, sha } });
+  if (!parsed.success) throw new Error(`cannot save checkpoint: ${parsed.error.issues[0].message}`);
+  const state = parsed.data;
   writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
   return { state, ref, sha };
 }

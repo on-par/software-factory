@@ -8,6 +8,7 @@ export interface RunLimitsOptions {
   maxMinutes?: number;
   deadlineMs?: number;
   startedAtMs: number;
+  activeMsBefore?: number;
   spentUsd?: number;
   now?: () => number;
 }
@@ -42,10 +43,15 @@ export class RunLimits {
     this.spent += amount;
   }
 
+  activeMs(): number {
+    return (this.options.activeMsBefore ?? 0) + Math.max(0, this.now() - this.options.startedAtMs);
+  }
+
   private endMs(): number | undefined {
+    const { maxMinutes, startedAtMs, activeMsBefore = 0 } = this.options;
     const ends = [
       this.options.deadlineMs,
-      this.options.maxMinutes === undefined ? undefined : this.options.startedAtMs + this.options.maxMinutes * 60_000,
+      maxMinutes === undefined ? undefined : startedAtMs + maxMinutes * 60_000 - activeMsBefore,
     ].filter((v): v is number => v !== undefined);
     return ends.length === 0 ? undefined : Math.min(...ends);
   }
