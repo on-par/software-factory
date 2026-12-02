@@ -10,7 +10,8 @@ import { STUB_CHANGE_FILE } from '../harness/stub.js';
 import { STUB_PR_URL } from '../runner/stub-github.js';
 import { createTempDirs } from '../support/temp-dirs.js';
 import { captureIo, makeFixtureRepo, sh } from '../test-support/workflow-fixtures.js';
-import { BIN_NAME, main, onTerminate, packageVersion, SIGNAL_EXIT_CODE, USAGE, versionJson } from './main.js';
+import { packageVersion } from '../support/version.js';
+import { BIN_NAME, main, onTerminate, SIGNAL_EXIT_CODE, USAGE, versionJson } from './main.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());

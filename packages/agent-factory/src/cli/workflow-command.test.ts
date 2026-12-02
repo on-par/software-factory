@@ -219,7 +219,13 @@ describe('agent-factory workflow events', () => {
     const dir = await temps.make('agent-factory-cli-events-');
     const event = (seq: number, kind: string, data: Record<string, unknown>) =>
       JSON.stringify({ v: 1, seq, ts: '2026-12-01T00:00:00.000Z', run: 'r', kind, data });
-    const started = { workflow: { id: 'w', sha256: 'a'.repeat(64), source: 's' }, work: {}, branch: 'b', baseSha: 'c' };
+    const started = {
+      runner: { version: '0.0.0' },
+      workflow: { id: 'w', name: 'W', sha256: 'a'.repeat(64), source: 's', steps: [{ id: 'build', kind: 'agent' }] },
+      work: {},
+      branch: 'b',
+      baseSha: 'c',
+    };
     const done = { outcome: 'completed', durationMs: 1, totalUsd: 0 };
     writeFileSync(join(dir, 'ok.ndjson'), `${event(1, 'run.started', started)}\n${event(2, 'run.finished', done)}\n`);
     writeFileSync(join(dir, 'gap.ndjson'), `${event(1, 'run.started', started)}\n${event(3, 'run.finished', done)}\n`);

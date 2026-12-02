@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { RUN_EVENTS_VERSION } from '../contracts/run-events.js';
 import { killActiveCommands } from '../support/exec.js';
+import { packageVersion } from '../support/version.js';
 import { WORKFLOW_SCHEMA_VERSION } from '../contracts/workflow.js';
 import {
   cmdWorkflowEvents,
@@ -48,13 +48,6 @@ const RUN_OPTIONS = {
   deadline: { type: 'string' },
   stub: { type: 'boolean' },
 } as const;
-
-export function packageVersion(): string {
-  const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
-    version: string;
-  };
-  return manifest.version;
-}
 
 export function versionJson(version: string): string {
   return JSON.stringify({ version, contracts: { workflow: [WORKFLOW_SCHEMA_VERSION], events: [RUN_EVENTS_VERSION] } });

@@ -13,7 +13,14 @@ function started(seq: number, extra: Record<string, unknown> = {}) {
     run: 'r1',
     kind: 'run.started',
     data: {
-      workflow: { id: 'default', sha256: sha, source: 'bundled:default' },
+      runner: { version: '0.0.0' },
+      workflow: {
+        id: 'default',
+        name: 'Default',
+        sha256: sha,
+        source: 'bundled:default',
+        steps: [{ id: 'build', kind: 'agent' }],
+      },
       work: { issue: 7 },
       branch: 'b',
       baseSha: 'abc',

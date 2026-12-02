@@ -16,7 +16,8 @@ export const RUN_EVENT_KINDS = [
   'run.finished',
 ] as const;
 export const RUN_OUTCOMES = ['pr-open', 'completed', 'failed', 'blocked', 'stopped', 'interrupted'] as const;
-export const GATE_VERDICTS = ['pass', 'fail', 'blocked'] as const;
+export const GATE_VERDICTS = ['pass', 'fail', 'blocked', 'skipped'] as const;
+export const STEP_KINDS = ['agent', 'checks', 'ship'] as const;
 export const RUN_FAILURE_KINDS = [
   'budget',
   'timeout',
@@ -47,14 +48,24 @@ export const StepFailureSchema = z.strictObject({
 
 const RunEventDataSchemas = {
   'run.started': z.strictObject({
-    workflow: z.strictObject({ id: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/), source: Summary }),
+    runner: z.strictObject({ version: z.string().min(1) }),
+    workflow: z.strictObject({
+      id: z.string().min(1),
+      name: Summary,
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      source: Summary,
+      steps: z
+        .array(z.strictObject({ id: z.string().min(1), kind: z.enum(STEP_KINDS) }))
+        .min(1)
+        .max(12),
+    }),
     work: z.strictObject({ issue: z.number().int().positive().optional(), brief: Summary.optional() }),
     repo: Summary.optional(),
     branch: z.string().min(1),
     baseSha: z.string().min(1),
     resumedFrom: z.strictObject({ step: z.string().min(1), seq: z.number().int().positive() }).optional(),
   }),
-  'step.started': z.strictObject({ kind: z.enum(['agent', 'checks', 'ship']), label: Summary }),
+  'step.started': z.strictObject({ kind: z.enum(STEP_KINDS), label: Summary }),
   'step.finished': z.strictObject({ ok: z.boolean(), durationMs: Count, failure: StepFailureSchema.optional() }),
   'gate.started': z.strictObject({ gate: z.string().min(1), type: z.string().min(1) }),
   'gate.finished': z.strictObject({

@@ -225,7 +225,18 @@ export class WorkflowEngine {
       this.guard();
       const name = gateName(gate);
       if (gate.type === 'review' && failures.length > 0) {
-        this.o.writer.emit('log', { level: 'info', message: `skipped ${name}: an earlier gate failed` }, ctx);
+        this.o.writer.emit('gate.started', { gate: name, type: gate.type }, ctx);
+        this.o.writer.emit(
+          'gate.finished',
+          {
+            gate: name,
+            type: gate.type,
+            verdict: 'skipped',
+            summary: `skipped ${name}: an earlier gate in this step failed`,
+            durationMs: 0,
+          },
+          ctx,
+        );
         continue;
       }
       this.o.writer.emit('gate.started', { gate: name, type: gate.type }, ctx);

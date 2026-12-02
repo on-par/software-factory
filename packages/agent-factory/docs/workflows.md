@@ -136,7 +136,7 @@ A `command` gate's `gate.finished` summary names the gate and its exit status or
 ## How a run behaves
 
 - Steps run one at a time, in order. An `agent` step runs its agent, then its gates. A `checks` step runs only its gates. A `ship` step commits any remaining changes, pushes the branch, opens (or reuses) the pull request, then runs its gates.
-- All gates in a step run. A `review` gate is skipped when an earlier gate in the same step already failed.
+- All gates in a step run. A `review` gate is skipped when an earlier gate in the same step already failed; it still gets `gate.started` and a `gate.finished` with verdict `skipped`.
 - A `review` gate passes when the agent's last `VERDICT:` line says `PASS`.
 - When a gate fails and the step has `onFail`, the runner re-runs the named step with `{{failures}}` filled in and then continues forward, up to `maxRounds`. Without `onFail`, or after the last round, the run ends `failed`.
 - Red base: when a `command` gate fails on a step's first attempt, the runner runs the same command on the base commit in a temporary worktree. If it fails there too, the run ends `blocked` (kind `base-red`).
@@ -186,20 +186,20 @@ The zod contract is `src/contracts/run-events.ts`. The JSON Schema is checked in
 }
 ```
 
-| Kind            | Data                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------- |
-| `run.started`   | `workflow {id, sha256, source}`, `work {issue? \| brief?}`, `repo`, `branch`, `baseSha`, `resumedFrom?` |
-| `step.started`  | `kind`, `label`                                                                                         |
-| `step.finished` | `ok`, `durationMs`, `failure? {kind, message, resetAt?}`                                                |
-| `gate.started`  | `gate`, `type`                                                                                          |
-| `gate.finished` | `gate`, `type`, `verdict` (`pass` \| `fail` \| `blocked`), `summary?`, `durationMs`                     |
-| `rework`        | `from`, `target`, `round`, `maxRounds`, `gates`                                                         |
-| `agent`         | `harness`, `model`, `role` (`step` \| `review`), `subagents?`, `summary?`                               |
-| `usage`         | `inputTokens`, `outputTokens`, `costUsd?`, `totalUsd`                                                   |
-| `artifact`      | `name`, `path?`, `url?`                                                                                 |
-| `checkpoint`    | `ref`, `sha`, `afterStep`, `stateFile`, `reason` (`step` \| `signal`)                                   |
-| `log`           | `level`, `message`                                                                                      |
-| `run.finished`  | `outcome`, `kind?`, `reason?`, `pr? {number, url}`, `durationMs`, `totalUsd`                            |
+| Kind            | Data                                                                                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.started`   | `runner {version}`, `workflow {id, name, sha256, source, steps [{id, kind}]}`, `work {issue? \| brief?}`, `repo`, `branch`, `baseSha`, `resumedFrom?` |
+| `step.started`  | `kind`, `label`                                                                                                                                       |
+| `step.finished` | `ok`, `durationMs`, `failure? {kind, message, resetAt?}`                                                                                              |
+| `gate.started`  | `gate`, `type`                                                                                                                                        |
+| `gate.finished` | `gate`, `type`, `verdict` (`pass` \| `fail` \| `blocked` \| `skipped`), `summary?`, `durationMs`                                                      |
+| `rework`        | `from`, `target`, `round`, `maxRounds`, `gates`                                                                                                       |
+| `agent`         | `harness`, `model`, `role` (`step` \| `review`), `subagents?`, `summary?`                                                                             |
+| `usage`         | `inputTokens`, `outputTokens`, `costUsd?`, `totalUsd`                                                                                                 |
+| `artifact`      | `name`, `path?`, `url?`                                                                                                                               |
+| `checkpoint`    | `ref`, `sha`, `afterStep`, `stateFile`, `reason` (`step` \| `signal`)                                                                                 |
+| `log`           | `level`, `message`                                                                                                                                    |
+| `run.finished`  | `outcome`, `kind?`, `reason?`, `pr? {number, url}`, `durationMs`, `totalUsd`                                                                          |
 
 Outcomes: `pr-open`, `completed`, `failed`, `blocked`, `stopped`, `interrupted`.
 

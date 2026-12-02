@@ -214,7 +214,12 @@ describe('review gates', () => {
       ),
       () => ({ files: { 'a.txt': 'a' } }),
     );
-    expect(skipped.events.some((e) => e.kind === 'log' && e.data.message.includes('skipped review'))).toBe(true);
+    expect(skipped.events.find((e) => e.kind === 'gate.finished' && e.data.gate === 'review')).toMatchObject({
+      data: { type: 'review', verdict: 'skipped', durationMs: 0 },
+    });
+    expect(kinds(skipped.events).filter((k) => k === 'gate.started:checks')).toHaveLength(
+      kinds(skipped.events).filter((k) => k === 'gate.finished:checks').length,
+    );
   });
 
   it('ends failed provider when the review agent fails', async () => {

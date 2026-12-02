@@ -6,6 +6,7 @@ import type { RunFailureKind, RunOutcomeKind } from '../contracts/run-events.js'
 import type { HarnessResolver } from '../harness/registry.js';
 import { killActiveCommands } from '../support/exec.js';
 import { slugify } from '../support/slug.js';
+import { packageVersion } from '../support/version.js';
 import { type CheckpointState, restoreCheckpoint, saveCheckpoint } from './checkpoint.js';
 import { type EngineResult, type EngineState, WorkflowEngine } from './engine.js';
 import { lastSeqInFile, RunEventWriter, type RunEventSink } from './events.js';
@@ -176,7 +177,14 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
     now: nowFn,
   });
   writer.emit('run.started', {
-    workflow: { id: o.bundle.workflow.id, sha256: o.bundle.sha256, source: o.bundle.source },
+    runner: { version: packageVersion() },
+    workflow: {
+      id: o.bundle.workflow.id,
+      name: o.bundle.workflow.name,
+      sha256: o.bundle.sha256,
+      source: o.bundle.source,
+      steps: o.bundle.workflow.steps.map((step) => ({ id: step.id, kind: step.kind })),
+    },
     work: p.work.issue === undefined ? { brief: p.work.title } : { issue: p.work.issue },
     repo,
     branch: p.branch,

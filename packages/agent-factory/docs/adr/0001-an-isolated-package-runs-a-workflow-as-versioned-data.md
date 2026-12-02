@@ -25,6 +25,16 @@ A first attempt added the runner inside the existing `contracts`, `config`, `cor
 8. **Children do not inherit the runner's secrets.** `FACTORY_WORKFLOW_TOKEN`, `FACTORY_WORKFLOW_JSON` and `FACTORY_WORKFLOW_URL` are removed from every child process. `GH_TOKEN` and `GITHUB_TOKEN` reach only the runner's own `git` commands, never agent CLIs or `command` gates.
 9. **A stub mode makes the whole path testable for free.** `--stub` swaps every agent for a deterministic stub, skips the push and fakes the GitHub calls, so CI and operators can check an install end to end without model calls.
 
+## Event names
+
+The event contract uses these names. They are recorded here so a consumer written against a different draft can map them:
+
+- A step's result is `step.finished.data.ok` (a boolean), with `failure {kind, message, resetAt?}` when it is false. There is no step status enum.
+- Gate verdicts are `pass`, `fail`, `blocked` (the gate also fails on the base commit) and `skipped` (a review gate after an earlier failure).
+- A usage or rate limit from an agent CLI is the step failure kind `rate-limit`, with `resetAt` when the CLI reports one. The run ends `failed` with kind `provider`.
+- An interrupted step ends with `step.finished` failure kind `signal`; the run ends `interrupted` with kind `signal`.
+- `run.started` carries `runner.version`, the workflow `name` and the ordered `steps` with their kinds.
+
 ## Consequences
 
 - A new workflow is a YAML file, checked with `agent-factory workflow validate`, with no engine change.

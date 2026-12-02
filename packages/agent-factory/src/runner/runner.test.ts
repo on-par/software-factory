@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createTempDirs } from '../support/temp-dirs.js';
+import { packageVersion } from '../support/version.js';
 import {
   bundledWorkflow,
   byRole,
@@ -61,6 +62,22 @@ describe('runWorkflow with the bundled default workflow', () => {
       'ci:pass',
     ]);
     expect(run.events.filter((e) => e.kind === 'checkpoint')).toHaveLength(4);
+    expect(run.events[0]).toMatchObject({
+      kind: 'run.started',
+      data: {
+        runner: { version: packageVersion() },
+        workflow: {
+          id: 'default',
+          name: 'Plan, build, check, ship',
+          steps: [
+            { id: 'plan', kind: 'agent' },
+            { id: 'build', kind: 'agent' },
+            { id: 'checks', kind: 'checks' },
+            { id: 'ship', kind: 'ship' },
+          ],
+        },
+      },
+    });
 
     expect(sh(remote, 'rev-parse', 'refs/heads/factory/7-add-hello-file')).toBe(sh(repoDir, 'rev-parse', 'HEAD'));
     expect(sh(repoDir, 'show', 'HEAD:hello.txt')).toBe('hello 1');

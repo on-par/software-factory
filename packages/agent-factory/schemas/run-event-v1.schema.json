@@ -38,12 +38,27 @@
         "data": {
           "type": "object",
           "properties": {
+            "runner": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": ["version"],
+              "additionalProperties": false
+            },
             "workflow": {
               "type": "object",
               "properties": {
                 "id": {
                   "type": "string",
                   "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 2000
                 },
                 "sha256": {
                   "type": "string",
@@ -52,9 +67,29 @@
                 "source": {
                   "type": "string",
                   "maxLength": 2000
+                },
+                "steps": {
+                  "minItems": 1,
+                  "maxItems": 12,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": ["agent", "checks", "ship"]
+                      }
+                    },
+                    "required": ["id", "kind"],
+                    "additionalProperties": false
+                  }
                 }
               },
-              "required": ["id", "sha256", "source"],
+              "required": ["id", "name", "sha256", "source", "steps"],
               "additionalProperties": false
             },
             "work": {
@@ -101,7 +136,7 @@
               "additionalProperties": false
             }
           },
-          "required": ["workflow", "work", "branch", "baseSha"],
+          "required": ["runner", "workflow", "work", "branch", "baseSha"],
           "additionalProperties": false
         }
       },
@@ -334,7 +369,7 @@
             },
             "verdict": {
               "type": "string",
-              "enum": ["pass", "fail", "blocked"]
+              "enum": ["pass", "fail", "blocked", "skipped"]
             },
             "summary": {
               "type": "string",
