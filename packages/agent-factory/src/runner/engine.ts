@@ -188,6 +188,7 @@ export class WorkflowEngine {
     return {
       repoDir: this.o.repoDir,
       baseSha: this.o.baseSha,
+      baseBranch: this.o.baseBranch,
       vars: this.vars(),
       runCommand: this.o.runCommand,
       github: this.o.github,

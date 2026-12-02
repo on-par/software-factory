@@ -21,7 +21,7 @@ export interface OpenPrInput {
 
 export interface WorkflowGithub {
   openPr(input: OpenPrInput): Promise<WorkflowPr>;
-  watchCi(input: { sha: string; timeoutMs: number }): Promise<CiVerdict>;
+  watchCi(input: { sha: string; timeoutMs: number; base?: string }): Promise<CiVerdict>;
   enableAutoMerge(pr: WorkflowPr): Promise<void>;
 }
 

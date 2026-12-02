@@ -30,6 +30,7 @@ export interface GateResult {
 export interface GateContext {
   repoDir: string;
   baseSha: string;
+  baseBranch?: string;
   vars: TemplateVars;
   runCommand: GateCommandRunner;
   runReview: (agent: WorkflowAgent, prompt: string, timeoutMs: number) => Promise<string>;
@@ -156,6 +157,7 @@ async function ciGate(gate: Extract<ResolvedGate, { type: 'ci' }>, ctx: GateCont
   }
   const result = await ctx.github.watchCi({
     sha: await ctx.headSha(),
+    ...(ctx.baseBranch ? { base: ctx.baseBranch } : {}),
     timeoutMs: boundedMs(gate.timeoutMinutes ?? DEFAULT_CI_TIMEOUT_MINUTES, ctx),
   });
   return { verdict: result.verdict, summary: result.summary, detail: result.detail };

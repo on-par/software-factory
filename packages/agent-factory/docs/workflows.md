@@ -142,6 +142,7 @@ A `command` gate's `gate.finished` summary names the gate and its exit status or
 - Steps run one at a time, in order. An `agent` step runs its agent, then its gates. A `checks` step runs only its gates. A `ship` step commits any remaining changes, pushes the branch, opens (or reuses) the pull request, then runs its gates.
 - All gates in a step run. A `review` gate is skipped when an earlier gate in the same step already failed; it still gets `gate.started` and a `gate.finished` with verdict `skipped`.
 - A `review` gate passes when the agent's last `VERDICT:` line says `PASS`.
+- A `ci` gate reads every page of check runs, plus the commit statuses, on the pushed head commit. It keeps waiting while a required check of the base branch has not registered (required checks come from branch protection and rulesets, when the token can read them), and fails naming the missing checks when it times out. With no checks at all and no required checks, it passes after a two-minute grace period.
 - When a gate fails and the step has `onFail`, the runner re-runs the named step with `{{failures}}` filled in and then continues forward, up to `maxRounds`. Without `onFail`, or after the last round, the run ends `failed`.
 - Red base: when a `command` gate fails on a step's first attempt, the runner runs the same command on the base commit in a temporary worktree. If it fails there too, the run ends `blocked` (kind `base-red`).
 - An agent that prints a line starting `ESCALATE:` ends the run `blocked`.

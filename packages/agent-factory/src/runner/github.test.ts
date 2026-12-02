@@ -67,7 +67,7 @@ describe('createGithubClient', () => {
   it('polls CI until the checks finish and reports the failed ones', async () => {
     let round = 0;
     const { github } = client({
-      [`GET ${base}/commits/${SHA}/check-runs?per_page=100`]: () => {
+      [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=1`]: () => {
         round += 1;
         return round === 1
           ? { check_runs: [{ name: 'ci', status: 'in_progress', conclusion: null }] }
@@ -93,19 +93,73 @@ describe('createGithubClient', () => {
       return clock;
     };
     const none = client(
-      { [`GET ${base}/commits/${SHA}/check-runs?per_page=100`]: () => ({ check_runs: [] }) },
+      { [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=1`]: () => ({ check_runs: [] }) },
       { now },
     );
     expect((await none.github.watchCi({ sha: SHA, timeoutMs: 60_000 })).summary).toBe('no CI checks reported');
     const pending = client(
       {
-        [`GET ${base}/commits/${SHA}/check-runs?per_page=100`]: () => ({
+        [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=1`]: () => ({
           check_runs: [{ name: 'ci', status: 'queued', conclusion: null }],
         }),
       },
       { now },
     );
     expect(await pending.github.watchCi({ sha: SHA, timeoutMs: 100 })).toMatchObject({ verdict: 'fail' });
+  });
+
+  it('pages through check runs and counts commit statuses', async () => {
+    const passing = Array.from({ length: 100 }, (_, i) => ({
+      name: `c${i}`,
+      status: 'completed',
+      conclusion: 'success',
+    }));
+    const { github, calls } = client({
+      [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=1`]: () => ({ total_count: 101, check_runs: passing }),
+      [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=2`]: () => ({
+        total_count: 101,
+        check_runs: [{ name: 'late', status: 'completed', conclusion: 'failure' }],
+      }),
+      [`GET ${base}/commits/${SHA}/status?per_page=100`]: () => ({ statuses: [{ context: 'legacy', state: 'error' }] }),
+    });
+    expect(await github.watchCi({ sha: SHA, timeoutMs: 60_000 })).toMatchObject({
+      verdict: 'fail',
+      summary: 'CI failed: late, legacy',
+    });
+    expect(calls.filter((c) => c.url.includes('check-runs'))).toHaveLength(2);
+  });
+
+  it('keeps waiting while a required check has not registered, then fails naming it', async () => {
+    let t = 0;
+    const now = () => (t += 40);
+    const lintOnly = { check_runs: [{ name: 'lint', status: 'completed', conclusion: 'success' }] };
+    const never = client(
+      {
+        [`GET ${base}/rules/branches/release/v2`]: () => [
+          { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'build' }] } },
+          { type: 'deletion' },
+        ],
+        [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=1`]: () => lintOnly,
+      },
+      { now },
+    );
+    expect(await never.github.watchCi({ sha: SHA, timeoutMs: 200, base: 'release/v2' })).toMatchObject({
+      verdict: 'fail',
+      summary: 'required checks never reported: build',
+    });
+    let polls = 0;
+    const arrives = client({
+      [`GET ${base}/branches/main/protection/required_status_checks`]: () => ({ contexts: ['legacy'], checks: [] }),
+      [`GET ${base}/commits/${SHA}/check-runs?per_page=100&page=1`]: () => ({ check_runs: [] }),
+      [`GET ${base}/commits/${SHA}/status?per_page=100`]: () => {
+        polls += 1;
+        return { statuses: polls < 3 ? [] : [{ context: 'legacy', state: 'success' }] };
+      },
+    });
+    expect(await arrives.github.watchCi({ sha: SHA, timeoutMs: 60_000, base: 'main' })).toMatchObject({
+      verdict: 'pass',
+    });
+    expect(polls).toBe(3);
   });
 
   it('enables auto-merge through GraphQL and surfaces GraphQL errors', async () => {

@@ -25,6 +25,31 @@ interface CheckRun {
 }
 
 const PASSING = new Set(['success', 'neutral', 'skipped']);
+const PAGE_SIZE = 100;
+const MAX_CHECK_PAGES = 10;
+
+interface CommitStatus {
+  context?: string;
+  state?: string;
+}
+
+interface BranchRule {
+  type?: string;
+  parameters?: { required_status_checks?: { context?: string }[] };
+}
+
+function statusAsCheckRun(status: CommitStatus): CheckRun {
+  return {
+    name: status.context,
+    status: status.state === 'pending' ? 'in_progress' : 'completed',
+    conclusion: status.state === 'success' ? 'success' : (status.state ?? 'failure'),
+  };
+}
+
+function missingChecks(runs: readonly CheckRun[], required: readonly string[]): string[] {
+  const seen = new Set(runs.map((run) => run.name));
+  return required.filter((name) => !seen.has(name));
+}
 const DEFAULT_POLL_MS = 30_000;
 const DEFAULT_NO_CHECKS_GRACE_MS = 120_000;
 
@@ -77,8 +102,9 @@ export function repoSlugFromRemote(url: string): string | undefined {
   return match ? `${match[1]}/${match[2]}` : undefined;
 }
 
-export function ciVerdict(runs: readonly CheckRun[]): CiVerdict | 'pending' | 'none' {
-  if (runs.length === 0) return 'none';
+export function ciVerdict(runs: readonly CheckRun[], required: readonly string[] = []): CiVerdict | 'pending' | 'none' {
+  if (runs.length === 0 && required.length === 0) return 'none';
+  if (missingChecks(runs, required).length > 0) return 'pending';
   if (runs.some((run) => run.status !== 'completed')) return 'pending';
   const failed = runs.filter((run) => !PASSING.has(run.conclusion ?? ''));
   if (failed.length === 0) return { verdict: 'pass', summary: `CI passed (${runs.length} checks)`, detail: '' };
@@ -112,6 +138,46 @@ export function createGithubClient(slug: string, options: GithubClientOptions): 
   }
 
   const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+  async function checkRuns(sha: string): Promise<CheckRun[]> {
+    const runs: CheckRun[] = [];
+    for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
+      const data = await call<{ total_count?: number; check_runs: CheckRun[] }>(
+        'GET',
+        `${base}/commits/${sha}/check-runs?per_page=${PAGE_SIZE}&page=${page}`,
+      );
+      runs.push(...data.check_runs);
+      if (data.check_runs.length < PAGE_SIZE || runs.length >= (data.total_count ?? runs.length)) break;
+    }
+    return runs;
+  }
+
+  async function commitStatuses(sha: string): Promise<CheckRun[]> {
+    const data = await call<{ statuses?: CommitStatus[] }>(
+      'GET',
+      `${base}/commits/${sha}/status?per_page=${PAGE_SIZE}`,
+    ).catch(() => ({ statuses: [] }));
+    return (data.statuses ?? []).map(statusAsCheckRun);
+  }
+
+  async function requiredChecks(branch: string | undefined): Promise<string[]> {
+    if (branch === undefined) return [];
+    const path = branch.split('/').map(encodeURIComponent).join('/');
+    const protection = await call<{ contexts?: string[]; checks?: { context?: string }[] }>(
+      'GET',
+      `${base}/branches/${path}/protection/required_status_checks`,
+    ).catch(() => ({ contexts: [], checks: [] }));
+    const rules = await call<BranchRule[]>('GET', `${base}/rules/branches/${path}`).catch((): BranchRule[] => []);
+    const names = [
+      ...(protection.contexts ?? []),
+      ...(protection.checks ?? []).map((check) => check.context),
+      ...rules
+        .filter((rule) => rule.type === 'required_status_checks')
+        .flatMap((rule) => (rule.parameters?.required_status_checks ?? []).map((check) => check.context)),
+    ];
+    return [...new Set(names.filter((name): name is string => typeof name === 'string' && name.length > 0))];
+  }
+
   return {
     async fetchIssue(issue) {
       const data = await call<{ title: string; body?: string | null }>(
@@ -134,20 +200,28 @@ export function createGithubClient(slug: string, options: GithubClientOptions): 
       });
       return { number: created.number, url: created.html_url };
     },
-    async watchCi({ sha, timeoutMs }) {
+    async watchCi({ sha, timeoutMs, base: baseBranch }) {
       if (!COMMIT_SHA.test(sha)) throw new Error('CI watch needs a full commit sha');
       const started = now();
       const grace = options.noChecksGraceMs ?? DEFAULT_NO_CHECKS_GRACE_MS;
+      const required = await requiredChecks(baseBranch);
       for (;;) {
-        const data = await call<{ check_runs: CheckRun[] }>('GET', `${base}/commits/${sha}/check-runs?per_page=100`);
-        const verdict = ciVerdict(data.check_runs);
+        const runs = [...(await checkRuns(sha)), ...(await commitStatuses(sha))];
+        const verdict = ciVerdict(runs, required);
         const elapsed = now() - started;
         if (typeof verdict === 'object') return verdict;
         if (verdict === 'none' && elapsed >= Math.min(grace, timeoutMs)) {
           return { verdict: 'pass', summary: 'no CI checks reported', detail: '' };
         }
         if (elapsed >= timeoutMs) {
-          return { verdict: 'fail', summary: 'CI did not finish in time', detail: 'CI checks were still pending.' };
+          const missing = missingChecks(runs, required);
+          return missing.length > 0
+            ? {
+                verdict: 'fail',
+                summary: `required checks never reported: ${missing.join(', ')}`,
+                detail: 'These required checks did not register on the commit before the CI gate timed out.',
+              }
+            : { verdict: 'fail', summary: 'CI did not finish in time', detail: 'CI checks were still pending.' };
         }
         await sleep(options.pollMs ?? DEFAULT_POLL_MS);
       }
