@@ -4,15 +4,16 @@ Software Factory is a TypeScript, ESM-only npm-workspaces monorepo that ships Gi
 
 ## Packages
 
-| Directory      | npm name                 | Published | Role                                                       |
-| -------------- | ------------------------ | --------- | ---------------------------------------------------------- |
-| `core`         | `@on-par/factory-core`   | Wave-1    | Engine: router, constitutions, checkers, phases            |
-| `cli`          | `@on-par/factory-cli`    | Wave-1    | The `factory` CLI (init, ship, run, triage, ...)           |
-| `config`       | `@on-par/factory-config` | Wave-1    | Shared JSON configs + product constitutions                |
-| `contracts`    | `@on-par/contracts`      | Wave-1    | Shared typed seam: Issue/Epic/Story/DesignArtifact schemas |
-| `tui`          | `@on-par/factory-tui`    | Wave-1    | Read-only Ink TUI for a live view of the current run       |
-| `adr-kit`      | `@on-par/adr-kit`        | Wave-1    | Pure ADR kernel, zero deps                                 |
-| `repo-context` | `@on-par/repo-context`   | Wave-1    | Read-only repo reader port, zero deps                      |
+| Directory       | npm name                 | Published | Role                                                                     |
+| --------------- | ------------------------ | --------- | ------------------------------------------------------------------------ |
+| `core`          | `@on-par/factory-core`   | Wave-1    | Engine: router, constitutions, checkers, phases                          |
+| `cli`           | `@on-par/factory-cli`    | Wave-1    | The `factory` CLI (init, ship, run, triage, ...)                         |
+| `config`        | `@on-par/factory-config` | Wave-1    | Shared JSON configs + product constitutions                              |
+| `contracts`     | `@on-par/contracts`      | Wave-1    | Shared typed seam: Issue/Epic/Story/DesignArtifact schemas               |
+| `tui`           | `@on-par/factory-tui`    | Wave-1    | Read-only Ink TUI for a live view of the current run                     |
+| `adr-kit`       | `@on-par/adr-kit`        | Wave-1    | Pure ADR kernel, zero deps                                               |
+| `repo-context`  | `@on-par/repo-context`   | Wave-1    | Read-only repo reader port, zero deps                                    |
+| `agent-factory` | `@on-par/agent-factory`  | No        | Isolated workflow runner (`agent-factory` bin); imports no other package |
 
 ## Package dependencies
 
@@ -25,7 +26,7 @@ repo-context ←  core
 
 ## Dependency edges
 
-One line per internal `@on-par/*` dependency in a package.json (dependencies, devDependencies, peerDependencies), by directory name. `scripts/agents-layout.test.ts` checks this list. `adr-kit`, `config`, `contracts` and `repo-context` have no internal edges.
+One line per internal `@on-par/*` dependency in a package.json (dependencies, devDependencies, peerDependencies), by directory name. `scripts/agents-layout.test.ts` checks this list. `adr-kit`, `agent-factory`, `config`, `contracts` and `repo-context` have no internal edges.
 
 - `cli` → `config`
 - `cli` → `core`

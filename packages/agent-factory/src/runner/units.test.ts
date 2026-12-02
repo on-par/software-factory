@@ -1,0 +1,173 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { createTempDirs } from '../support/temp-dirs.js';
+import { makeFixtureRepo } from '../test-support/workflow-fixtures.js';
+import { commandsOnBase } from './base-red.js';
+import { RunEventFinishedError, RunEventWriter, safeSummary, SUMMARY_MAX_CHARS } from './events.js';
+import { evaluateGate, type GateContext, parseReviewVerdict } from './gates.js';
+import { WORKFLOW_HARNESSES } from '../contracts/workflow.js';
+import { createHarnessResolver } from '../harness/registry.js';
+import { parseDeadline, RunLimits } from './limits.js';
+import { defaultGateCommandRunner } from './ports.js';
+import { prBody, prTitle } from './ship.js';
+import { renderFailuresBlock, renderShellTemplate, renderTemplate, type TemplateVars } from './template.js';
+
+const temps = createTempDirs();
+afterEach(() => temps.cleanup());
+
+const vars: TemplateVars = { issue: 'I', repo: 'acme/w', branch: "b'x", specPath: 's.md', standards: '', failures: '' };
+
+describe('RunEventWriter', () => {
+  it('numbers events from startSeq, redacts summaries and refuses events after run.finished', () => {
+    const lines: string[] = [];
+    const writer = new RunEventWriter({ run: 'r', sink: (l) => lines.push(l), startSeq: 5, now: () => new Date(0) });
+    writer.emit('log', { level: 'info', message: `token=ghp_${'a'.repeat(30)}` }, { step: 's', attempt: 1 });
+    writer.emit('run.finished', { outcome: 'completed', durationMs: 1, totalUsd: 0 });
+    expect(lines.map((l) => (JSON.parse(l) as { seq: number }).seq)).toEqual([5, 6]);
+    expect(lines[0]).not.toContain('ghp_');
+    expect(writer.lastSeq).toBe(6);
+    expect(writer.finished).toBe(true);
+    expect(() => writer.emit('log', { level: 'info', message: 'late' })).toThrow(RunEventFinishedError);
+  });
+
+  it('caps summaries', () => {
+    expect(safeSummary('x '.repeat(SUMMARY_MAX_CHARS))).toHaveLength(SUMMARY_MAX_CHARS);
+  });
+});
+
+describe('limits', () => {
+  it('parses ISO deadlines, epoch milliseconds and durations', () => {
+    expect(parseDeadline('2026-12-01T00:00:00Z', 0)).toBe(Date.parse('2026-12-01T00:00:00Z'));
+    expect(parseDeadline('1800000000000', 0)).toBe(1_800_000_000_000);
+    expect(parseDeadline('5000', 1000)).toBe(6000);
+    expect(() => parseDeadline('soon', 0)).toThrow(/ISO-8601/);
+  });
+
+  it('reports the earliest of maxMinutes and the deadline and a spent budget', () => {
+    let now = 0;
+    const limits = new RunLimits({ maxUsd: 1, maxMinutes: 1, deadlineMs: 30_000, startedAtMs: 0, now: () => now });
+    expect(limits.remainingMs()).toBe(30_000);
+    expect(limits.check()).toBeNull();
+    now = 30_000;
+    expect(limits.check()).toMatchObject({ kind: 'timeout' });
+    limits.addUsd(1);
+    expect(limits.check()).toMatchObject({ kind: 'budget' });
+    expect(new RunLimits({ startedAtMs: 0 }).remainingMs()).toBeUndefined();
+  });
+});
+
+describe('templates and helpers', () => {
+  it('renders known variables, shell-escapes in command gates and leaves unknown tokens', () => {
+    expect(renderTemplate('{{ branch }} {{nope}}', vars)).toBe("b'x {{nope}}");
+    expect(renderShellTemplate('echo {{branch}}', vars)).toBe(`echo 'b'\\''x'`);
+    expect(renderFailuresBlock([])).toBe('');
+  });
+
+  it('parses the last review verdict line', () => {
+    expect(parseReviewVerdict('VERDICT: FAIL\nfixed\n`VERDICT: PASS`')).toBe('pass');
+    expect(parseReviewVerdict('verdict: fail')).toBe('fail');
+    expect(parseReviewVerdict('nothing')).toBeUndefined();
+  });
+
+  it('builds the known harnesses once and names the known ones for an unknown id', () => {
+    const resolve = createHarnessResolver();
+    for (const id of WORKFLOW_HARNESSES) expect(resolve(id).id).toBe(id);
+    expect(createHarnessResolver({ stubAll: true })('claude-cli').id).toBe('stub');
+    expect(resolve('claude-cli')).toBe(resolve('claude-cli'));
+    expect(() => resolve('nope')).toThrow(/unknown harness nope \(known: claude-cli/);
+  });
+
+  it('titles and describes the pull request', () => {
+    expect(prTitle({ issue: 2, title: 'T', body: '' })).toBe('T (#2)');
+    const body = prBody({
+      work: { title: 'B', body: '' },
+      specFile: '/nonexistent',
+      workflowId: 'w',
+      workflowSha: 'a'.repeat(64),
+    });
+    expect(body).toContain('Brief: B');
+    expect(body).not.toContain('## Spec');
+  });
+});
+
+describe('gates against a fixture checkout', () => {
+  function ctx(repoDir: string, baseSha: string, more: Partial<GateContext> = {}): GateContext {
+    return {
+      repoDir,
+      baseSha,
+      vars,
+      runCommand: defaultGateCommandRunner,
+      runReview: async () => 'VERDICT: PASS',
+      headSha: async () => baseSha,
+      remainingMs: () => 5000,
+      ...more,
+    };
+  }
+
+  it('fails a file gate that leaves the checkout and a ci gate without a pull request', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    expect(await evaluateGate({ type: 'file', path: '../outside' }, ctx(repoDir, 'HEAD'))).toMatchObject({
+      verdict: 'fail',
+    });
+    expect(await evaluateGate({ type: 'ci' }, ctx(repoDir, 'HEAD'))).toMatchObject({
+      verdict: 'fail',
+      summary: 'no pull request to watch CI on',
+    });
+  });
+
+  it('skips an auto command with nothing to run and runs every lint command', async () => {
+    const { repoDir } = makeFixtureRepo(temps, {
+      'tsconfig.json': '{}',
+      'package.json': '{"scripts":{"lint":"exit 0"}}',
+    });
+    expect(await evaluateGate({ type: 'command', name: 'compile', run: 'auto' }, ctx(repoDir, 'HEAD'))).toMatchObject({
+      verdict: 'pass',
+      summary: 'no compile command found; skipped',
+    });
+    const lint = await evaluateGate({ type: 'command', name: 'lint', run: 'auto' }, ctx(repoDir, 'HEAD'));
+    expect(lint.commands).toEqual([
+      ['npm', 'run', 'lint'],
+      ['npx', 'tsc', '--noEmit'],
+    ]);
+  });
+
+  it('reports a timed-out command', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const slow = await evaluateGate(
+      { type: 'command', name: 'slow', run: 'sleep 5' },
+      ctx(repoDir, 'HEAD', { runCommand: async () => ({ exitCode: 0, output: 'x'.repeat(7000), timedOut: true }) }),
+    );
+    expect(slow).toMatchObject({ verdict: 'fail', summary: 'sh -c sleep 5 timed out' });
+    expect(slow.detail?.startsWith('...')).toBe(true);
+  });
+
+  it('says unknown when the base commit cannot be checked out or its install fails', async () => {
+    const { repoDir } = makeFixtureRepo(temps, { 'package.json': '{}' });
+    const missing = await commandsOnBase({
+      repoDir,
+      baseSha: 'f'.repeat(40),
+      commands: [['true']],
+      timeoutMs: 5000,
+      run: defaultGateCommandRunner,
+    });
+    expect(missing.verdict).toBe('unknown');
+    const head = (
+      await defaultGateCommandRunner(['git', 'rev-parse', 'HEAD'], { cwd: repoDir, timeoutMs: 5000 })
+    ).output.trim();
+    const install = await commandsOnBase({
+      repoDir,
+      baseSha: head,
+      commands: [['true']],
+      timeoutMs: 5000,
+      run: async (argv) => ({ exitCode: argv[0] === 'npm' ? 1 : 0, output: '', timedOut: false }),
+    });
+    expect(install).toMatchObject({
+      verdict: 'unknown',
+      summary: expect.stringContaining('dependency install failed'),
+    });
+    writeFileSync(join(repoDir, 'scratch.txt'), 'x');
+  });
+});

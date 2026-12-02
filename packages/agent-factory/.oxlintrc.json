@@ -1,0 +1,134 @@
+{
+  "$schema": "../../node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["dist/**", "coverage/**", ".factory/**"],
+  "plugins": ["typescript", "unicorn", "oxc", "promise"],
+  "jsPlugins": [
+    {
+      "name": "anti-slop",
+      "specifier": "../../tools/oxlint/anti-slop/index.ts"
+    }
+  ],
+  "rules": {
+    "max-lines": [
+      "error",
+      {
+        "max": 500,
+        "skipBlankLines": false,
+        "skipComments": false
+      }
+    ],
+    "no-empty": [
+      "error",
+      {
+        "allowEmptyCatch": true
+      }
+    ],
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ],
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "prefer": "type-imports",
+        "fixStyle": "separate-type-imports"
+      }
+    ],
+    "typescript/no-floating-promises": "error",
+    "typescript/return-await": "error",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-misused-spread": "error",
+    "typescript/require-array-sort-compare": "error",
+    "typescript/unbound-method": "off",
+    "unicorn/no-thenable": "off",
+    "typescript/ban-ts-comment": "error",
+    "typescript/prefer-ts-expect-error": "error",
+    "typescript/no-unnecessary-type-parameters": "error",
+    "typescript/no-unnecessary-type-arguments": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-inferrable-types": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/no-unsafe-enum-comparison": "error",
+    "typescript/no-non-null-asserted-nullish-coalescing": "error",
+    "typescript/no-confusing-non-null-assertion": "error",
+    "typescript/no-extraneous-class": "error",
+    "typescript/no-namespace": "error",
+    "typescript/consistent-type-assertions": "error",
+    "typescript/restrict-plus-operands": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/no-deprecated": "error",
+    "typescript/no-invalid-void-type": "error",
+    "preserve-caught-error": "error",
+    "typescript/no-misused-promises": "error",
+    "no-else-return": "error",
+    "no-useless-return": "error",
+    "no-useless-constructor": "error",
+    "no-useless-computed-key": "error",
+    "no-unneeded-ternary": "error",
+    "no-lonely-if": "error",
+    "prefer-const": "error",
+    "no-param-reassign": "error",
+    "no-useless-concat": "error",
+    "typescript/no-unnecessary-template-expression": "error",
+    "typescript/no-unnecessary-boolean-literal-compare": "error",
+    "unicorn/no-lonely-if": "error",
+    "unicorn/prefer-logical-operator-over-ternary": "error",
+    "no-extra-bind": "error",
+    "no-self-compare": "error",
+    "no-fallthrough": "error",
+    "array-callback-return": "error",
+    "no-implied-eval": "error",
+    "no-warning-comments": "error",
+    "unicorn/no-useless-switch-case": "error",
+    "unicorn/no-useless-error-capture-stack-trace": "error",
+    "unicorn/no-static-only-class": "error",
+    "unicorn/no-instanceof-array": "error",
+    "unicorn/prefer-array-some": "error",
+    "unicorn/prefer-set-has": "error",
+    "unicorn/prefer-array-find": "error",
+    "eqeqeq": [
+      "error",
+      "always",
+      {
+        "null": "ignore"
+      }
+    ],
+    "unicorn/prefer-array-flat-map": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/prefer-optional-catch-binding": "error",
+    "unicorn/throw-new-error": "error",
+    "unicorn/prefer-date-now": "error",
+    "unicorn/prefer-object-from-entries": "error",
+    "promise/no-nesting": "error",
+    "promise/no-multiple-resolved": "error",
+    "promise/no-promise-in-callback": "error",
+    "anti-slop/no-object-parameters": "error",
+    "anti-slop/no-reflect-apply": "error",
+    "anti-slop/no-reflect-get": "error",
+    "anti-slop/no-shape-in-symbol-names": "error",
+    "anti-slop/no-unknown-type-aliases": "error",
+    "anti-slop/no-widen-then-assert": "error",
+    "anti-slop/no-chained-type-assertions": "error",
+    "anti-slop/no-module-mocking": "error",
+    "anti-slop/no-direct-tmpdir-mkdtemp": "error",
+    "anti-slop/no-call-assertions": "error",
+    "anti-slop/no-comments": "error",
+    "anti-slop/package-boundaries": "error",
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": ["@on-par/*", "!@on-par/agent-factory", "**/packages/*/src/**", "**/packages/*/dist/**"],
+            "message": "agent-factory is isolated: it must not import another package of this monorepo. Copy the code into packages/agent-factory instead."
+          }
+        ]
+      }
+    ]
+  }
+}

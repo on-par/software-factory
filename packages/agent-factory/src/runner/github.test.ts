@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+
+import { ciVerdict, createGithubClient, type GithubFetch, parseRepoSlug, repoSlugFromRemote } from './github.js';
+
+interface Recorded {
+  method: string;
+  url: string;
+  body?: unknown;
+  auth?: string;
+}
+
+function fakeApi(routes: Record<string, (body: unknown) => unknown>): { fetch: GithubFetch; calls: Recorded[] } {
+  const calls: Recorded[] = [];
+  const fetch: GithubFetch = (url, init) => {
+    const method = init.method ?? 'GET';
+    const path = url.replace('https://api.example.test', '');
+    const body = typeof init.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    const headers = init.headers as Record<string, string>;
+    calls.push({ method, url: path, body, auth: headers.authorization });
+    const route = routes[`${method} ${path}`];
+    if (route === undefined) return Promise.resolve(new Response('missing', { status: 404 }));
+    return Promise.resolve(Response.json(route(body)));
+  };
+  return { fetch, calls };
+}
+
+const base = '/repos/acme/w';
+
+function client(routes: Record<string, (body: unknown) => unknown>, extra: { now?: () => number } = {}) {
+  const api = fakeApi(routes);
+  const github = createGithubClient('acme/w', {
+    token: 'tkn',
+    apiUrl: 'https://api.example.test/',
+    fetch: api.fetch,
+    sleep: () => Promise.resolve(),
+    pollMs: 1,
+    noChecksGraceMs: 50,
+    ...extra,
+  });
+  return { github, calls: api.calls };
+}
+
+describe('createGithubClient', () => {
+  it('fetches an issue as work and sends the bearer token', async () => {
+    const { github, calls } = client({ [`GET ${base}/issues/4`]: () => ({ title: 'T', body: null }) });
+    expect(await github.fetchIssue(4)).toEqual({ issue: 4, title: 'T', body: '' });
+    expect(calls[0].auth).toBe('Bearer tkn');
+  });
+
+  it('reuses an open pull request for the branch and creates a draft one otherwise', async () => {
+    const input = { branch: 'b', base: 'main', title: 't', body: 'x', draft: true };
+    const found = client({
+      [`GET ${base}/pulls?state=open&head=acme%3Ab`]: () => [{ number: 5, html_url: 'https://example.test/5' }],
+    });
+    expect(await found.github.openPr(input)).toEqual({ number: 5, url: 'https://example.test/5' });
+    const created = client({
+      [`GET ${base}/pulls?state=open&head=acme%3Ab`]: () => [],
+      [`POST ${base}/pulls`]: (body) => ({
+        number: 6,
+        html_url: `https://example.test/6?draft=${String((body as { draft: boolean }).draft)}`,
+      }),
+    });
+    expect(await created.github.openPr(input)).toEqual({ number: 6, url: 'https://example.test/6?draft=true' });
+  });
+
+  it('polls CI until the checks finish and reports the failed ones', async () => {
+    let round = 0;
+    const { github } = client({
+      [`GET ${base}/commits/abc/check-runs?per_page=100`]: () => {
+        round += 1;
+        return round === 1
+          ? { check_runs: [{ name: 'ci', status: 'in_progress', conclusion: null }] }
+          : {
+              check_runs: [
+                { name: 'ci', status: 'completed', conclusion: 'failure' },
+                { name: 'lint', status: 'completed', conclusion: 'success' },
+              ],
+            };
+      },
+    });
+    expect(await github.watchCi({ sha: 'abc', timeoutMs: 60_000 })).toEqual({
+      verdict: 'fail',
+      summary: 'CI failed: ci',
+      detail: '- ci: failure',
+    });
+  });
+
+  it('passes when no checks appear within the grace period and fails when checks stay pending', async () => {
+    let clock = 0;
+    const now = () => {
+      clock += 30;
+      return clock;
+    };
+    const none = client({ [`GET ${base}/commits/abc/check-runs?per_page=100`]: () => ({ check_runs: [] }) }, { now });
+    expect((await none.github.watchCi({ sha: 'abc', timeoutMs: 60_000 })).summary).toBe('no CI checks reported');
+    const pending = client(
+      {
+        [`GET ${base}/commits/abc/check-runs?per_page=100`]: () => ({
+          check_runs: [{ name: 'ci', status: 'queued', conclusion: null }],
+        }),
+      },
+      { now },
+    );
+    expect(await pending.github.watchCi({ sha: 'abc', timeoutMs: 100 })).toMatchObject({ verdict: 'fail' });
+  });
+
+  it('enables auto-merge through GraphQL and surfaces GraphQL errors', async () => {
+    const ok = client({
+      [`GET ${base}/pulls/7`]: () => ({ node_id: 'PR_7' }),
+      'POST /graphql': () => ({ data: {} }),
+    });
+    await ok.github.enableAutoMerge({ number: 7, url: 'u' });
+    expect(ok.calls.at(-1)?.body).toMatchObject({ variables: { id: 'PR_7' } });
+    const refused = client({
+      [`GET ${base}/pulls/7`]: () => ({ node_id: 'PR_7' }),
+      'POST /graphql': () => ({ errors: [{ message: 'auto-merge is not allowed' }] }),
+    });
+    await expect(refused.github.enableAutoMerge({ number: 7, url: 'u' })).rejects.toThrow(/not allowed/);
+  });
+
+  it('throws on an HTTP error', async () => {
+    const { github } = client({});
+    await expect(github.fetchIssue(1)).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+describe('github helpers', () => {
+  it('parses slugs and remotes', () => {
+    expect(parseRepoSlug('acme/w')).toEqual({ owner: 'acme', repo: 'w' });
+    expect(() => parseRepoSlug('nope')).toThrow(/owner\/name/);
+    expect(repoSlugFromRemote('git@github.com:acme/w.git')).toBe('acme/w');
+    expect(repoSlugFromRemote('https://github.com/acme/w')).toBe('acme/w');
+    expect(repoSlugFromRemote('/tmp/remote.git')).toBeUndefined();
+  });
+
+  it('classifies check runs', () => {
+    expect(ciVerdict([])).toBe('none');
+    expect(ciVerdict([{ status: 'queued' }])).toBe('pending');
+    expect(ciVerdict([{ status: 'completed', conclusion: 'skipped' }])).toMatchObject({ verdict: 'pass' });
+  });
+});

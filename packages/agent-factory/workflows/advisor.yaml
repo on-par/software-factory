@@ -1,0 +1,79 @@
+schemaVersion: 1
+id: advisor
+name: Advisor plan, delegated implementation
+description: A strong planner writes the spec; one implementer delegates focused work to sub-agents.
+steps:
+  - id: plan
+    label: Plan the change and freeze a spec
+    kind: agent
+    timeoutMinutes: 30
+    agent:
+      harness: claude-cli
+      model: claude-fable-5
+    prompt:
+      builtin: plan
+    gates:
+      - type: file
+        name: spec
+        path: '{{specPath}}'
+  - id: implement
+    label: Implement the spec with sub-agents
+    kind: agent
+    timeoutMinutes: 90
+    agent:
+      harness: claude-cli
+      model: claude-opus-5-5
+      subagents:
+        - name: test-writer
+          description: Writes or updates the colocated tests for one behaviour in the spec.
+          prompt: >-
+            You write focused tests. Read the spec and the code under test, then add or update
+            the colocated test file for the behaviour you are given. Assert observable behaviour,
+            not call counts. Run the narrowest test command that covers your file and report its
+            exact output.
+          model: claude-sonnet-5-5
+        - name: code-reader
+          description: Finds the files, functions and existing patterns a change must touch.
+          prompt: >-
+            You read and search only. Given a question about the codebase, name the exact files,
+            exported functions and existing patterns or tests that answer it, with short quotes.
+            Do not edit files.
+          model: claude-haiku-5-5
+    prompt:
+      builtin: implement
+  - id: checks
+    label: Run the repository checks and a review
+    kind: checks
+    gates:
+      - type: diff
+      - type: command
+        name: compile
+        run: auto
+      - type: command
+        name: tests
+        run: auto
+      - type: command
+        name: lint
+        run: auto
+      - type: review
+        name: review
+        agent:
+          harness: claude-cli
+          model: claude-opus-5-5
+        prompt:
+          builtin: review
+    onFail:
+      rework: implement
+      maxRounds: 3
+  - id: ship
+    label: Push the branch, open the pull request and watch CI
+    kind: ship
+    pr:
+      draft: true
+      merge: none
+    gates:
+      - type: ci
+        timeoutMinutes: 60
+    onFail:
+      rework: implement
+      maxRounds: 2

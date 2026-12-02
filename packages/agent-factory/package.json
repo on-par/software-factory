@@ -1,0 +1,58 @@
+{
+  "name": "@on-par/agent-factory",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Isolated workflow runner: runs a versioned workflow (ordered agent, checks and ship steps with gates and bounded rework) against one issue or brief and streams versioned NDJSON events.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "agent-factory": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "development": "./src/index.ts",
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./schemas/*": "./schemas/*"
+  },
+  "files": [
+    "dist",
+    "workflows",
+    "schemas",
+    "docs",
+    "!dist/.tsbuildinfo",
+    "!dist/**/*.test.*"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/on-par/software-factory.git",
+    "directory": "packages/agent-factory"
+  },
+  "homepage": "https://github.com/on-par/software-factory/tree/main/packages/agent-factory#readme",
+  "bugs": {
+    "url": "https://github.com/on-par/software-factory/issues"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives-severity=error .",
+    "check:boundaries": "node scripts/check-boundaries.ts",
+    "gen:schemas": "tsx scripts/gen-json-schemas.ts && prettier --write schemas",
+    "test": "vitest run --coverage",
+    "smoke": "bash scripts/smoke.sh",
+    "verify": "npm run check:boundaries && npm run lint && npm run typecheck && npm run test && npm run build && npm run smoke"
+  },
+  "dependencies": {
+    "yaml": "^2.9.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.7"
+  },
+  "license": "MIT"
+}

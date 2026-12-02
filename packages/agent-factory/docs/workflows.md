@@ -1,0 +1,197 @@
+# Workflows
+
+A workflow is an ordered list of steps, written as data, that `agent-factory` runs against one repository for one issue or brief. The runner streams versioned events while it works. It lives in its own package, `@on-par/agent-factory`, with its own `agent-factory` bin, and shares no code with the `factory` packages in this monorepo. See [ADR-0001](adr/0001-an-isolated-package-runs-a-workflow-as-versioned-data.md).
+
+## Commands
+
+```sh
+agent-factory workflow validate default
+agent-factory workflow validate path/to/workflow.yaml
+agent-factory workflow show advisor
+agent-factory workflow run --issue 42
+agent-factory workflow run --brief brief.md --workflow advisor --events -
+agent-factory workflow run --repo owner/name --clone ./work --issue 42 --events run.ndjson
+agent-factory workflow run --resume .factory/run/<run>/state.json
+agent-factory workflow run --stub --brief brief.md --events run.ndjson
+agent-factory workflow events run.ndjson
+agent-factory --version --json
+```
+
+- `run` takes exactly one of `--issue <n>` or `--brief <file>`. `--repo` defaults to the `origin` remote. `--clone <dir>` clones `--repo` first.
+- `--events -` writes NDJSON events to stdout and human progress to stderr. Without `--events`, events go to `.factory/run/<run>/events.ndjson`.
+- `--deadline` takes an ISO-8601 time, epoch milliseconds, or a number of milliseconds from now.
+- `--state-dir` moves the checkpoint state file.
+- `--stub` is a no-cost smoke run: every agent is a deterministic stub, nothing is pushed and no GitHub API is called. The run still commits to its local branch, so it exercises the whole event stream on a real checkout.
+- `validate` takes a file path or a workflow name (looked up like `--workflow`).
+- Exit codes: `0` for `pr-open` or `completed`, `1` for any other outcome, `2` for an invalid workflow or invalid flags.
+- `events <file>` checks a stream against the event schema and the ordering rules below.
+- `--version --json` prints `{"version": "...", "contracts": {"workflow": [1], "events": [1]}}`.
+
+A run works on a new branch, `factory/<issue>-<slug>` or `factory/brief-<slug>`, created from the checkout's `HEAD`. The checkout must be clean. Run scratch (the spec, the state file and the default event file) lives in `.factory/run/`, which the run adds to `.git/info/exclude`. The run commits only to its own branch.
+
+GitHub access comes from `GH_TOKEN` (or `GITHUB_TOKEN`). The agent CLIs use their own credentials, for example `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code.
+
+## Where the workflow comes from
+
+The first match wins:
+
+1. `--workflow <name|path|https-url>`. A name is looked up in `$XDG_CONFIG_HOME/factory/workflows/<name>.yaml` and then in the bundled workflows.
+2. `FACTORY_WORKFLOW_JSON`: the workflow itself, as JSON.
+3. `FACTORY_WORKFLOW_URL`: a remote workflow source over HTTPS. When `FACTORY_WORKFLOW_TOKEN` is set it is sent as a bearer token, to this URL only.
+4. `$XDG_CONFIG_HOME/factory/workflows/default.yaml` (default `~/.config/factory/workflows/default.yaml`).
+5. The bundled `default` workflow.
+
+The runner never reads a workflow from the target repository unless you pass its path with `--workflow`. A workflow from an env var or a URL cannot use `prompt: { file: ... }`.
+
+## Schema (v1)
+
+The zod contract is `src/contracts/workflow.ts`. The JSON Schema is checked in at `schemas/workflow-v1.schema.json` (regenerate with `npm run gen:schemas --workspace @on-par/agent-factory`).
+
+```yaml
+schemaVersion: 1
+id: my-flow # lower-case letters, digits, dashes
+name: My flow
+description: optional
+limits: { maxUsd: 20, maxMinutes: 120 } # optional
+steps: # 1 to 12
+  - id: plan
+    label: Plan
+    kind: agent # agent | checks | ship
+    timeoutMinutes: 30 # optional
+    agent:
+      harness: claude-cli # claude-cli | codex-cli | stub
+      model: claude-opus-5-5
+      effort: high # optional: low | medium | high | xhigh | max
+      subagents: # optional, claude-cli (and stub) only
+        - { name: reader, description: Reads code, prompt: You read only., model: claude-haiku-5-5 }
+    prompt: { builtin: plan } # or { text: "...", skill?: name, sha256?: hex } or { file: prompts/x.md, sha256?: hex }
+    gates:
+      - { type: file, path: '{{specPath}}' }
+  - id: checks
+    label: Checks
+    kind: checks
+    gates:
+      - { type: diff }
+      - { type: command, name: tests, run: auto } # auto works for compile, tests and lint
+      - { type: command, name: visual, run: 'npm run visual-proof', timeoutMinutes: 15 }
+      - {
+          type: review,
+          name: review,
+          agent: { harness: claude-cli, model: claude-opus-5-5 },
+          prompt: { builtin: review },
+        }
+    onFail: { rework: plan, maxRounds: 3 } # an earlier agent step, 1 to 5 rounds
+  - id: ship
+    label: Ship
+    kind: ship # must be last
+    pr: { draft: true, merge: none } # merge: none | auto
+    gates:
+      - { type: ci, timeoutMinutes: 60 } # ci gates only on a ship step
+```
+
+Rules the validator enforces:
+
+- Unknown keys are rejected at every level. There are no env, secret, argv, condition or parallel fields.
+- Step ids are unique. Gate names are unique within a step (a gate without a name is named by its type).
+- `onFail.rework` names an earlier `agent` step.
+- `harness` is one of `claude-cli`, `codex-cli` or `stub`.
+- `subagents` are allowed only on a harness that supports them (`claude-cli`, and `stub` for tests).
+- Prompts, `command` gate `run` strings and `file` gate paths may only use these template variables: `{{issue}}`, `{{repo}}`, `{{branch}}`, `{{specPath}}`, `{{standards}}`, `{{failures}}`. In a `command` gate each value is shell-quoted.
+- A prompt with `sha256` must match it. File prompts must stay inside the workflow file's directory.
+
+Template variables:
+
+| Variable        | Value                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------- |
+| `{{issue}}`     | The issue or brief title and body, wrapped as untrusted input                           |
+| `{{repo}}`      | `owner/name`, or the checkout directory name                                            |
+| `{{branch}}`    | The run's working branch                                                                |
+| `{{specPath}}`  | `.factory/run/<run>/spec.md`, relative to the checkout                                  |
+| `{{standards}}` | `.factory/constitution.md`, `AGENTS.md` and `CLAUDE.md` from the checkout, when present |
+| `{{failures}}`  | Empty, or the failed gates from the previous round, wrapped as untrusted checker output |
+
+## How a run behaves
+
+- Steps run one at a time, in order. An `agent` step runs its agent, then its gates. A `checks` step runs only its gates. A `ship` step commits any remaining changes, pushes the branch, opens (or reuses) the pull request, then runs its gates.
+- All gates in a step run. A `review` gate is skipped when an earlier gate in the same step already failed.
+- A `review` gate passes when the agent's last `VERDICT:` line says `PASS`.
+- When a gate fails and the step has `onFail`, the runner re-runs the named step with `{{failures}}` filled in and then continues forward, up to `maxRounds`. Without `onFail`, or after the last round, the run ends `failed`.
+- Red base: when a `command` gate fails on a step's first attempt, the runner runs the same command on the base commit in a temporary worktree. If it fails there too, the run ends `blocked` (kind `base-red`).
+- An agent that prints a line starting `ESCALATE:` ends the run `blocked`.
+- A harness failure (rate limit, auth, unavailable, context, timeout) ends the step with `failure: {kind, message, resetAt?}` and the run `failed` (kind `provider`).
+- `limits.maxUsd`, `limits.maxMinutes` and `--deadline` end the run `failed` with kind `budget` or `timeout`. Agent and gate timeouts never run past the deadline.
+- Checkpoints: after each successful step, and on SIGTERM or SIGINT, the runner saves the working tree to `refs/factory/wip/<run>` and writes `state.json`. `--resume <state.json>` restores that tree and continues after the recorded step. Resume refuses a workflow whose sha256 changed.
+
+## Bundled workflows
+
+- `default`: plan (`claude-opus-5-5`), build (`claude-sonnet-5-5`), checks (diff, compile, tests and lint with `run: auto`, plus a review gate; rework build up to 3 rounds), then ship with a CI gate (rework build up to 2 rounds).
+- `advisor`: plan (`claude-fable-5`), then implement (`claude-opus-5-5` with a `test-writer` and a `code-reader` sub-agent), then the same checks and ship.
+
+`agent-factory workflow show default` prints either one fully resolved, with its sha256. The YAML and prompts live in `workflows/` in this package and ship with it.
+
+## Event contract (v1)
+
+The zod contract is `src/contracts/run-events.ts`. The JSON Schema is checked in at `schemas/run-event-v1.schema.json`. Every line is one event:
+
+```json
+{
+  "v": 1,
+  "seq": 7,
+  "ts": "2026-12-01T10:00:00.000Z",
+  "run": "wf-...",
+  "kind": "gate.finished",
+  "step": "checks",
+  "attempt": 1,
+  "data": {
+    "gate": "tests",
+    "type": "command",
+    "verdict": "pass",
+    "summary": "1 command(s) passed",
+    "durationMs": 5321
+  }
+}
+```
+
+| Kind            | Data                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------- |
+| `run.started`   | `workflow {id, sha256, source}`, `work {issue? \| brief?}`, `repo`, `branch`, `baseSha`, `resumedFrom?` |
+| `step.started`  | `kind`, `label`                                                                                         |
+| `step.finished` | `ok`, `durationMs`, `failure? {kind, message, resetAt?}`                                                |
+| `gate.started`  | `gate`, `type`                                                                                          |
+| `gate.finished` | `gate`, `type`, `verdict` (`pass` \| `fail` \| `blocked`), `summary?`, `durationMs`                     |
+| `rework`        | `from`, `target`, `round`, `maxRounds`, `gates`                                                         |
+| `agent`         | `harness`, `model`, `role` (`step` \| `review`), `subagents?`, `summary?`                               |
+| `usage`         | `inputTokens`, `outputTokens`, `costUsd?`, `totalUsd`                                                   |
+| `artifact`      | `name`, `path?`, `url?`                                                                                 |
+| `checkpoint`    | `ref`, `sha`, `afterStep`, `stateFile`, `reason` (`step` \| `signal`)                                   |
+| `log`           | `level`, `message`                                                                                      |
+| `run.finished`  | `outcome`, `kind?`, `reason?`, `pr? {number, url}`, `durationMs`, `totalUsd`                            |
+
+Outcomes: `pr-open`, `completed`, `failed`, `blocked`, `stopped`, `interrupted`.
+
+Ordering rules (`agent-factory workflow events` checks them):
+
+- `seq` starts at 1 and has no gaps. One run id throughout.
+- The first event is `run.started` and the last is `run.finished`. There is exactly one terminal `run.finished`; an `interrupted` one may be followed by a resumed segment.
+- A later `run.started` must carry `resumedFrom`.
+- A step's events sit between its `step.started` and `step.finished`; steps never interleave.
+
+Events carry redacted summaries only, never prompt text or raw tool output.
+
+## Sub-agents
+
+For `claude-cli`, an agent step's `subagents` are passed to Claude Code as inline JSON with `--agents`. Claude Code ignores `--agents` under `--safe-mode` (it logs a warning and drops them), so a step that declares sub-agents runs with `--strict-mcp-config` instead of `--safe-mode`. Steps without sub-agents keep `--safe-mode`. Claude Code 2.1.308 supports `--agents` in print mode; releases before 2.1.327 can lose `--agents` definitions when plugins load, so use 2.1.327 or later for sub-agent steps.
+
+## Running in a container
+
+The runner needs Node 24, git, the agent CLI your workflow uses, and the environment variables above. Any container runtime works. With an image that has those and this package installed:
+
+```sh
+docker run --rm \
+  -e GH_TOKEN -e CLAUDE_CODE_OAUTH_TOKEN \
+  -e FACTORY_WORKFLOW_URL -e FACTORY_WORKFLOW_TOKEN \
+  <image> \
+  agent-factory workflow run --repo owner/name --clone /work/repo --issue 42 --events -
+```
+
+Read the NDJSON from stdout and the human progress from stderr. To make a run resumable across container restarts, mount a volume for the clone directory and pass `--resume` with its `state.json`.
