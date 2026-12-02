@@ -1,6 +1,7 @@
 import type { WorkflowTemplateVariable } from '../contracts/workflow.js';
 
 import { shellQuote } from '../support/shell.js';
+import { replaceTemplateTokens } from '../support/template-tokens.js';
 import {
   UNTRUSTED_CHECKER_OUTPUT_NOTICE,
   UNTRUSTED_ISSUE_BODY_NOTICE,
@@ -17,11 +18,11 @@ export interface WorkflowWork {
   body: string;
 }
 
-const TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
-
 export function renderTemplate(text: string, vars: TemplateVars, escape: (value: string) => string = (v) => v): string {
-  return text.replace(TOKEN, (match, name: string) =>
-    Object.hasOwn(vars, name) ? escape(vars[name as WorkflowTemplateVariable]) : match,
+  return replaceTemplateTokens(text, (token) =>
+    Object.hasOwn(vars, token.name)
+      ? escape(vars[token.name as WorkflowTemplateVariable])
+      : text.slice(token.start, token.end),
   );
 }
 

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { parseWorkflow, type Workflow } from '../contracts/workflow.js';
+import { isDnsHostName } from '../support/hosts.js';
 import { parse as parseYaml } from 'yaml';
 
 export class WorkflowLoadError extends Error {
@@ -35,16 +36,30 @@ export interface WorkflowSourceOptions {
 const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const MAX_REMOTE_BYTES = 256 * 1024;
 
+export function workflowUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new WorkflowLoadError('workflow URL is not a valid URL');
+  }
+  if (parsed.protocol !== 'https:') throw new WorkflowLoadError(`workflow URL must use https: ${parsed.protocol}`);
+  if (parsed.username || parsed.password) throw new WorkflowLoadError('workflow URL must not carry credentials');
+  if (!isDnsHostName(parsed.hostname)) throw new WorkflowLoadError('workflow URL needs a plain DNS host name');
+  if (parsed.hash) throw new WorkflowLoadError('workflow URL must not have a fragment');
+  return parsed.href;
+}
+
 function readSource(path: string, source: string, bundled: boolean): WorkflowSourceText {
   return { source, text: readFileSync(path, 'utf8'), baseDir: dirname(path), bundled };
 }
 
 async function fetchSource(
-  url: string,
+  raw: string,
   token: string | undefined,
   fetchFn: WorkflowFetch,
 ): Promise<WorkflowSourceText> {
-  if (!url.startsWith('https://')) throw new WorkflowLoadError(`workflow URL must use https: ${url}`);
+  const url = workflowUrl(raw);
   const headers: Record<string, string> = { accept: 'application/yaml, application/json, text/plain' };
   if (token) headers.authorization = `Bearer ${token}`;
   let response: Response;

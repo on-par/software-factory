@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { checkRunEventStream } from '../contracts/run-events.js';
 import type { CodingHarness, HarnessRequest, HarnessResult } from '../harness/types.js';
@@ -222,5 +222,40 @@ describe('workflow helpers', () => {
       data: { gate: 'tests', type: 'command', verdict: 'fail', durationMs: 1 },
     });
     expect(line).toBe('[agent-factory] 3 gate.finished checks#2 verdict=fail gate=tests\n');
+  });
+});
+
+describe('--repo and --clone validation', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('rejects option-like or malformed values before git runs, and passes -- before the clone arguments', async () => {
+    const outside = await temps.make('agent-factory-clone-');
+    const bin = await temps.make('agent-factory-fake-git-');
+    const log = join(bin, 'git.log');
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${log}'\nexit 1\n`);
+    chmodSync(join(bin, 'git'), 0o755);
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    const c = capture();
+    const deps = { ...c.deps, cwd: outside };
+    await expect(
+      cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: '--upload-pack=touch pwned' }, deps),
+    ).rejects.toThrow(/--repo must be owner\/name/);
+    await expect(cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: 'acme/w/../x' }, deps)).rejects.toThrow(
+      /--repo must be owner\/name/,
+    );
+    await expect(cmdWorkflowRun({ brief: 'b.md', clone: '--upload-pack=x', repo: 'acme/w' }, deps)).rejects.toThrow(
+      /--clone must be a directory/,
+    );
+    expect(existsSync(log)).toBe(false);
+    await expect(cmdWorkflowRun({ brief: 'b.md', clone: 'dest', repo: 'acme/widget' }, deps)).rejects.toThrow();
+    expect(readFileSync(log, 'utf8').split('\n').slice(0, -1)).toEqual([
+      'clone',
+      '--quiet',
+      '--',
+      'https://github.com/acme/widget.git',
+      join(outside, 'dest'),
+    ]);
   });
 });

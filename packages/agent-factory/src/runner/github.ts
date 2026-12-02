@@ -1,3 +1,4 @@
+import { isDnsHostName } from '../support/hosts.js';
 import type { CiVerdict, OpenPrInput, WorkflowGithub, WorkflowPr } from './ports.js';
 import type { WorkflowWork } from './template.js';
 
@@ -27,10 +28,48 @@ const PASSING = new Set(['success', 'neutral', 'skipped']);
 const DEFAULT_POLL_MS = 30_000;
 const DEFAULT_NO_CHECKS_GRACE_MS = 120_000;
 
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const REPO = /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,99}$/;
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+export class RepoSlugError extends Error {
+  constructor(slug: string) {
+    super(`--repo must be owner/name: ${JSON.stringify(slug)}`);
+    this.name = 'RepoSlugError';
+  }
+}
+
 export function parseRepoSlug(slug: string): { owner: string; repo: string } {
-  const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(slug.trim());
-  if (!match) throw new Error(`--repo must be owner/name: ${slug}`);
-  return { owner: match[1], repo: match[2] };
+  const [owner, repo, ...rest] = slug.trim().split('/');
+  const valid =
+    rest.length === 0 &&
+    owner !== undefined &&
+    repo !== undefined &&
+    OWNER.test(owner) &&
+    REPO.test(repo) &&
+    repo !== '.' &&
+    repo !== '..';
+  if (!valid) throw new RepoSlugError(slug);
+  return { owner, repo };
+}
+
+export function githubApiBase(apiUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(apiUrl);
+  } catch {
+    throw new Error(`GitHub API URL is not a URL: ${JSON.stringify(apiUrl)}`);
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !isDnsHostName(parsed.hostname)) {
+    throw new Error('GitHub API URL must be https://<host> without credentials');
+  }
+  if (parsed.search || parsed.hash) throw new Error('GitHub API URL must not have a query or a fragment');
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+function positiveInt(value: number, what: string): number {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${what} must be a positive integer`);
+  return value;
 }
 
 export function repoSlugFromRemote(url: string): string | undefined {
@@ -52,7 +91,7 @@ export function ciVerdict(runs: readonly CheckRun[]): CiVerdict | 'pending' | 'n
 
 export function createGithubClient(slug: string, options: GithubClientOptions): WorkflowGithubClient {
   const { owner, repo } = parseRepoSlug(slug);
-  const api = (options.apiUrl ?? 'https://api.github.com').replace(/\/$/, '');
+  const api = githubApiBase(options.apiUrl ?? 'https://api.github.com');
   const fetchFn = options.fetch ?? ((url, init) => fetch(url, init));
   const sleep = options.sleep ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms)));
   const now = options.now ?? Date.now;
@@ -72,10 +111,13 @@ export function createGithubClient(slug: string, options: GithubClientOptions): 
     return (await response.json()) as T;
   }
 
-  const base = `/repos/${owner}/${repo}`;
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   return {
     async fetchIssue(issue) {
-      const data = await call<{ title: string; body?: string | null }>('GET', `${base}/issues/${issue}`);
+      const data = await call<{ title: string; body?: string | null }>(
+        'GET',
+        `${base}/issues/${positiveInt(issue, 'issue')}`,
+      );
       return { issue, title: data.title, body: data.body ?? '' };
     },
     async openPr(input: OpenPrInput): Promise<WorkflowPr> {
@@ -93,6 +135,7 @@ export function createGithubClient(slug: string, options: GithubClientOptions): 
       return { number: created.number, url: created.html_url };
     },
     async watchCi({ sha, timeoutMs }) {
+      if (!COMMIT_SHA.test(sha)) throw new Error('CI watch needs a full commit sha');
       const started = now();
       const grace = options.noChecksGraceMs ?? DEFAULT_NO_CHECKS_GRACE_MS;
       for (;;) {
@@ -110,7 +153,7 @@ export function createGithubClient(slug: string, options: GithubClientOptions): 
       }
     },
     async enableAutoMerge(pr) {
-      const data = await call<{ node_id: string }>('GET', `${base}/pulls/${pr.number}`);
+      const data = await call<{ node_id: string }>('GET', `${base}/pulls/${positiveInt(pr.number, 'pull request')}`);
       const result = await call<{ errors?: { message: string }[] }>('POST', '/graphql', {
         query:
           'mutation($id: ID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) { clientMutationId } }',

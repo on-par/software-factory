@@ -25,6 +25,7 @@ function fakeApi(routes: Record<string, (body: unknown) => unknown>): { fetch: G
 }
 
 const base = '/repos/acme/w';
+const SHA = 'a1b2c3d4'.repeat(5);
 
 function client(routes: Record<string, (body: unknown) => unknown>, extra: { now?: () => number } = {}) {
   const api = fakeApi(routes);
@@ -66,7 +67,7 @@ describe('createGithubClient', () => {
   it('polls CI until the checks finish and reports the failed ones', async () => {
     let round = 0;
     const { github } = client({
-      [`GET ${base}/commits/abc/check-runs?per_page=100`]: () => {
+      [`GET ${base}/commits/${SHA}/check-runs?per_page=100`]: () => {
         round += 1;
         return round === 1
           ? { check_runs: [{ name: 'ci', status: 'in_progress', conclusion: null }] }
@@ -78,7 +79,7 @@ describe('createGithubClient', () => {
             };
       },
     });
-    expect(await github.watchCi({ sha: 'abc', timeoutMs: 60_000 })).toEqual({
+    expect(await github.watchCi({ sha: SHA, timeoutMs: 60_000 })).toEqual({
       verdict: 'fail',
       summary: 'CI failed: ci',
       detail: '- ci: failure',
@@ -91,17 +92,20 @@ describe('createGithubClient', () => {
       clock += 30;
       return clock;
     };
-    const none = client({ [`GET ${base}/commits/abc/check-runs?per_page=100`]: () => ({ check_runs: [] }) }, { now });
-    expect((await none.github.watchCi({ sha: 'abc', timeoutMs: 60_000 })).summary).toBe('no CI checks reported');
+    const none = client(
+      { [`GET ${base}/commits/${SHA}/check-runs?per_page=100`]: () => ({ check_runs: [] }) },
+      { now },
+    );
+    expect((await none.github.watchCi({ sha: SHA, timeoutMs: 60_000 })).summary).toBe('no CI checks reported');
     const pending = client(
       {
-        [`GET ${base}/commits/abc/check-runs?per_page=100`]: () => ({
+        [`GET ${base}/commits/${SHA}/check-runs?per_page=100`]: () => ({
           check_runs: [{ name: 'ci', status: 'queued', conclusion: null }],
         }),
       },
       { now },
     );
-    expect(await pending.github.watchCi({ sha: 'abc', timeoutMs: 100 })).toMatchObject({ verdict: 'fail' });
+    expect(await pending.github.watchCi({ sha: SHA, timeoutMs: 100 })).toMatchObject({ verdict: 'fail' });
   });
 
   it('enables auto-merge through GraphQL and surfaces GraphQL errors', async () => {
@@ -116,6 +120,31 @@ describe('createGithubClient', () => {
       'POST /graphql': () => ({ errors: [{ message: 'auto-merge is not allowed' }] }),
     });
     await expect(refused.github.enableAutoMerge({ number: 7, url: 'u' })).rejects.toThrow(/not allowed/);
+  });
+
+  it('refuses a slug, API URL, sha or number that could redirect the request, before anything is sent', async () => {
+    const api = fakeApi({});
+    const make = (slug: string, apiUrl = 'https://api.example.test') =>
+      createGithubClient(slug, { token: 't', apiUrl, fetch: api.fetch });
+    for (const slug of ['../evil', 'acme/..', 'acme/.', 'acme/w/extra', '-acme/w', 'acme/w?x=1', 'ac me/w', 'acme/']) {
+      expect(() => make(slug)).toThrow(/owner\/name/);
+    }
+    for (const apiUrl of [
+      'http://api.example.test',
+      'https://user:pw@api.example.test',
+      'https://api.example.test/?q=1',
+      'https://api.example.test/#x',
+      'https://exa_mple.test',
+      'not a url',
+    ]) {
+      expect(() => make('acme/w', apiUrl)).toThrow(/GitHub API URL/);
+    }
+    const github = make('acme/w');
+    await expect(github.watchCi({ sha: '../../../user', timeoutMs: 1 })).rejects.toThrow(/full commit sha/);
+    await expect(github.fetchIssue(-1)).rejects.toThrow(/positive integer/);
+    await expect(github.enableAutoMerge({ number: 1.5, url: 'u' })).rejects.toThrow(/positive integer/);
+    expect(api.calls).toEqual([]);
+    expect(make('acme/w.js', 'https://ghe.example.test/api/v3/')).toBeDefined();
   });
 
   it('throws on an HTTP error', async () => {

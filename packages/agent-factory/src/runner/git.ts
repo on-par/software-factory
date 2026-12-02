@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { runCommand } from '../support/exec.js';
@@ -26,10 +26,14 @@ export async function gitDir(cwd: string): Promise<string> {
 export async function excludeRunScratch(cwd: string): Promise<void> {
   const info = join(await gitDir(cwd), 'info');
   mkdirSync(info, { recursive: true });
-  const exclude = join(info, 'exclude');
-  const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-  if (current.split('\n').includes(`/${RUN_SCRATCH_DIR}/`)) return;
-  appendFileSync(exclude, `${current.length > 0 && !current.endsWith('\n') ? '\n' : ''}/${RUN_SCRATCH_DIR}/\n`);
+  const fd = openSync(join(info, 'exclude'), 'a+');
+  try {
+    const current = readFileSync(fd, 'utf8');
+    if (current.split('\n').includes(`/${RUN_SCRATCH_DIR}/`)) return;
+    writeSync(fd, `${current.length > 0 && !current.endsWith('\n') ? '\n' : ''}/${RUN_SCRATCH_DIR}/\n`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export async function workingChanges(cwd: string): Promise<string[]> {

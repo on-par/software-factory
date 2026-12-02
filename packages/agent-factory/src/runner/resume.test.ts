@@ -169,6 +169,17 @@ steps:
       }),
     ).rejects.toThrow(/already finished every step/);
     expect(() => loadCheckpoint(join(repoDir, 'missing.json'))).toThrow(/cannot read checkpoint/);
+    for (const patch of [
+      { branch: '--upload-pack=touch pwned' },
+      { headSha: '--orphan' },
+      { baseBranch: '-b' },
+      { runId: '../../x' },
+      { specPath: '../../etc/passwd' },
+      { wip: { ref: 'refs/heads/main', sha: state.wip.sha } },
+    ]) {
+      writeFileSync(join(repoDir, 'tampered.json'), JSON.stringify({ ...state, ...patch }));
+      expect(() => loadCheckpoint(join(repoDir, 'tampered.json'))).toThrow(/is invalid/);
+    }
     writeFileSync(join(repoDir, 'bad.json'), '{"version":2}');
     expect(() => loadCheckpoint(join(repoDir, 'bad.json'))).toThrow(/is invalid/);
     appendFileSync(join(repoDir, 'junk.ndjson'), 'not json\n{"seq":4}\n\n{"seq":2}\n');

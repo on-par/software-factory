@@ -5,23 +5,28 @@ import { z } from 'zod';
 
 import { git, snapshotCommit } from './git.js';
 
+const Sha = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/, 'must be a full commit sha');
+const RunId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, 'must be a run id');
+const WorkBranch = z.string().regex(/^factory\/[a-z0-9][a-z0-9-]{0,80}$/, 'must be a factory/ work branch');
+const BaseBranch = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._/-]{0,254}$/, 'must be a branch name');
+
 export const CheckpointStateSchema = z.strictObject({
   version: z.literal(1),
-  runId: z.string().min(1),
+  runId: RunId,
   workflowSha256: z.string().min(1),
   workflowSource: z.string().min(1),
   repoDir: z.string().min(1),
   repo: z.string().optional(),
-  branch: z.string().min(1),
-  baseSha: z.string().min(1),
-  baseBranch: z.string().min(1),
-  headSha: z.string().min(1),
-  wip: z.strictObject({ ref: z.string().min(1), sha: z.string().min(1) }),
+  branch: WorkBranch,
+  baseSha: Sha,
+  baseBranch: BaseBranch,
+  headSha: Sha,
+  wip: z.strictObject({ ref: z.string().regex(/^refs\/factory\/wip\/[A-Za-z0-9._-]+$/), sha: Sha }),
   afterStep: z.string().min(1),
   nextStep: z.number().int().nonnegative(),
   seq: z.number().int().positive(),
   eventsPath: z.string().optional(),
-  specPath: z.string().min(1),
+  specPath: z.string().regex(/^\.factory\/run\/[A-Za-z0-9._-]+\/spec\.md$/, 'must be the run spec path'),
   work: z.strictObject({
     issue: z.number().int().positive().optional(),
     brief: z.string().optional(),

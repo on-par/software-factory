@@ -8,7 +8,7 @@ import { BUNDLED_WORKFLOWS_DIR } from '../runner/bundled.js';
 import { type CheckpointState, loadCheckpoint } from '../runner/checkpoint.js';
 import { fileEventSink } from '../runner/events.js';
 import { RUN_SCRATCH_DIR } from '../runner/git.js';
-import { createGithubClient, repoSlugFromRemote, type WorkflowGithubClient } from '../runner/github.js';
+import { createGithubClient, parseRepoSlug, repoSlugFromRemote, type WorkflowGithubClient } from '../runner/github.js';
 import { parseDeadline } from '../runner/limits.js';
 import { loadWorkflowSource, type WorkflowFetch } from '../runner/loader.js';
 import { resolveWorkflow, type WorkflowBundle } from '../runner/resolver.js';
@@ -102,10 +102,14 @@ function defaultGithub(slug: string, token: string | undefined): WorkflowGithubC
 
 function repoDirFor(flags: WorkflowRunFlags, cwd: string): string {
   if (flags.clone) {
+    if (flags.clone.startsWith('-')) throw new WorkflowUsageError(`--clone must be a directory: ${flags.clone}`);
     const dir = resolve(cwd, flags.clone);
     if (!existsSync(join(dir, '.git'))) {
       if (!flags.repo) throw new WorkflowUsageError('--clone needs --repo <owner/name>');
-      execFileSync('git', ['clone', '--quiet', `https://github.com/${flags.repo}.git`, dir], { stdio: 'inherit' });
+      const { owner, repo } = parseRepoSlug(flags.repo);
+      execFileSync('git', ['clone', '--quiet', '--', `https://github.com/${owner}/${repo}.git`, dir], {
+        stdio: 'inherit',
+      });
     }
     return dir;
   }

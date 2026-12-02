@@ -6,6 +6,7 @@ import { childEnv, killActiveCommands, runCommand } from './exec.js';
 import { redactSecrets } from './redact.js';
 import { shellQuote } from './shell.js';
 import { slugify } from './slug.js';
+import { replaceTemplateTokens, templateTokens } from './template-tokens.js';
 import { createTempDirs } from './temp-dirs.js';
 import { wrapUntrustedCheckerOutput, wrapUntrustedIssueBody } from './untrusted.js';
 
@@ -133,6 +134,27 @@ describe('text helpers', () => {
     const redacted = redactSecrets(text);
     expect(redacted).not.toMatch(/ghp_|sk-b|abc\.def|hunter2|AKIA|x1x1/);
     expect(redactSecrets('plain words stay')).toBe('plain words stay');
+  });
+
+  it('slugs a long run of dashes in linear time', () => {
+    const started = Date.now();
+    expect(slugify(`${'-'.repeat(200_000)}a${'-'.repeat(200_000)}b`)).toBe('a-b');
+    expect(slugify(`x${' -'.repeat(200_000)}`)).toBe('x');
+    expect(slugify('--Hello, World!--')).toBe('hello-world');
+    expect(slugify('word '.repeat(20))).toBe('word-word-word-word-word-word-word-word');
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('finds template tokens in linear time and matches the old token rules', () => {
+    const started = Date.now();
+    expect(templateTokens(`{{{{${' '.repeat(200_000)}`)).toEqual([]);
+    expect(templateTokens(`${'{{'.repeat(100_000)}x}}`)).toEqual([{ start: 199_998, end: 200_003, name: 'x' }]);
+    expect(templateTokens(`{{ ${'a '.repeat(100_000)}`)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(templateTokens('{{ a }} {{b}}').map((t) => t.name)).toEqual(['a', 'b']);
+    expect(templateTokens('{{{x}}').map((t) => t.name)).toEqual(['x']);
+    expect(templateTokens('{{ {x} }} {{}} {{ y }').map((t) => t.name)).toEqual(['']);
+    expect(replaceTemplateTokens('a{{x}}b{{y}}c', (t) => t.name.toUpperCase())).toBe('aXbYc');
   });
 
   it('quotes shell values, slugs titles and wraps untrusted text so it cannot close its own block', () => {

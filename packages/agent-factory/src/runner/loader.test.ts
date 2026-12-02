@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BUNDLED_WORKFLOWS_DIR } from './bundled.js';
 
 import { createTempDirs } from '../support/temp-dirs.js';
-import { loadWorkflowSource, parseWorkflowText, type WorkflowFetch, WorkflowLoadError } from './loader.js';
+import { loadWorkflowSource, parseWorkflowText, type WorkflowFetch, WorkflowLoadError, workflowUrl } from './loader.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -129,6 +129,37 @@ describe('loadWorkflowSource ladder', () => {
 });
 
 describe('parseWorkflowText', () => {
+  it('validates a workflow URL from a flag, the environment or a checkpoint before fetching it', async () => {
+    const fetched: string[] = [];
+    const fetchFn = (url: string) => {
+      fetched.push(url);
+      return Promise.resolve(new Response('schemaVersion: 1'));
+    };
+    const bad = [
+      'https://user:secret@example.test/w.yaml',
+      'https://exa mple.test/w.yaml',
+      'https://-bad.example.test/w.yaml',
+      'https://localhost/w.yaml',
+      'https://10.0.0.1/w.yaml',
+      'https://example.test/w.yaml#frag',
+      'file:///etc/passwd',
+    ];
+    for (const workflow of bad) {
+      await expect(
+        loadWorkflowSource({ workflow, env: {}, bundledDir: BUNDLED_WORKFLOWS_DIR, fetch: fetchFn }),
+      ).rejects.toThrow(WorkflowLoadError);
+    }
+    await expect(
+      loadWorkflowSource({
+        env: { FACTORY_WORKFLOW_URL: 'https://user:secret@example.test/w' },
+        bundledDir: BUNDLED_WORKFLOWS_DIR,
+        fetch: fetchFn,
+      }),
+    ).rejects.toThrow(/must not carry credentials/);
+    expect(fetched).toEqual([]);
+    expect(workflowUrl('https://Example.test/a/../w.yaml?ref=main')).toBe('https://example.test/w.yaml?ref=main');
+  });
+
   it('parses YAML and JSON and reports schema errors with paths', () => {
     expect(parseWorkflowText(tiny('a'), 't').id).toBe('a');
     expect(

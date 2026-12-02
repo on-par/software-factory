@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +8,7 @@ import { makeFixtureRepo } from '../test-support/workflow-fixtures.js';
 import { commandsOnBase } from './base-red.js';
 import { RunEventFinishedError, RunEventWriter, safeSummary, SUMMARY_MAX_CHARS } from './events.js';
 import { evaluateGate, type GateContext, parseReviewVerdict } from './gates.js';
-import { git } from './git.js';
+import { excludeRunScratch, git, RUN_SCRATCH_DIR } from './git.js';
 import { WORKFLOW_HARNESSES } from '../contracts/workflow.js';
 import { createHarnessResolver } from '../harness/registry.js';
 import { parseDeadline, RunLimits } from './limits.js';
@@ -210,5 +210,19 @@ describe('GitHub tokens in child processes', () => {
       timeoutMs: 5000,
     });
     expect(gate.output.trim()).toBe('none');
+  });
+});
+
+describe('excludeRunScratch', () => {
+  it('adds the run scratch directory once, after existing lines, through one open file', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const exclude = join(repoDir, '.git/info/exclude');
+    rmSync(exclude, { force: true });
+    await excludeRunScratch(repoDir);
+    expect(readFileSync(exclude, 'utf8')).toBe(`/${RUN_SCRATCH_DIR}/\n`);
+    writeFileSync(exclude, '*.log');
+    await excludeRunScratch(repoDir);
+    await excludeRunScratch(repoDir);
+    expect(readFileSync(exclude, 'utf8')).toBe(`*.log\n/${RUN_SCRATCH_DIR}/\n`);
   });
 });

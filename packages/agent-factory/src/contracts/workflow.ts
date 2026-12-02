@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { templateTokens } from '../support/template-tokens.js';
+
 export const WORKFLOW_SCHEMA_VERSION = 1 as const;
 export const WORKFLOW_MAX_STEPS = 12;
 export const WORKFLOW_TEMPLATE_VARIABLES = ['issue', 'repo', 'branch', 'specPath', 'standards', 'failures'] as const;
@@ -27,10 +29,8 @@ const COMMAND_RUN_DESCRIPTION =
   'the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and ' +
   'AGENT_FACTORY_FAILURES environment variables.';
 
-const TEMPLATE_TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
-
 export function templateVariablesIn(text: string): string[] {
-  return [...text.matchAll(TEMPLATE_TOKEN)].map((match) => match[1] ?? '');
+  return templateTokens(text).map((token) => token.name);
 }
 
 export function unknownTemplateVariables(text: string): string[] {
