@@ -82,7 +82,8 @@ export class RunControl {
       );
     }
     await this.serialize(sequence.checkpoint).catch((err: unknown) => {
-      const message = `could not save the signal checkpoint: ${err instanceof Error ? err.message : String(err)}`;
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      const message = `could not save the signal checkpoint${typeof code === 'string' ? ` (${code})` : ''}`;
       this.writer.emit('log', { level: 'warn', message });
     });
     sequence.finish();

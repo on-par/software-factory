@@ -400,8 +400,9 @@ describe('checkpoint edge cases', () => {
     const tail = report.events.slice(-2);
     expect(tail[0]).toMatchObject({
       kind: 'log',
-      data: { level: 'warn', message: expect.stringContaining('could not save the signal checkpoint') },
+      data: { level: 'warn', message: expect.stringMatching(/^could not save the signal checkpoint \([A-Z]+\)$/) },
     });
+    expect(lines).not.toContain(blocker);
     expect(tail[1]).toMatchObject({ kind: 'run.finished', data: { outcome: 'interrupted' } });
   });
 });
