@@ -25,9 +25,12 @@ fail() {
 LIST="$ROOT/scripts/publish-workspaces.txt"
 PUBLISH_YML="$ROOT/.github/workflows/publish.yml"
 SMOKE="$ROOT/scripts/quickstart-smoke.sh"
+# These public workspaces are versioned and published on their own, so they stay out of
+# publish-workspaces.txt and the lockstep release scripts.
+SEPARATELY_VERSIONED=(@on-par/agent-factory)
 
 # (a) set equality + (b) topological order
-ROOT="$ROOT" node -e '
+ROOT="$ROOT" SEPARATELY_VERSIONED="${SEPARATELY_VERSIONED[*]}" node -e '
 const fs = require("fs");
 const path = require("path");
 const root = process.env.ROOT;
@@ -40,7 +43,16 @@ for (const d of fs.readdirSync(path.join(root, "packages"))) {
   const j = JSON.parse(fs.readFileSync(f, "utf8"));
   pkgs[j.name] = j;
 }
-const expected = Object.values(pkgs).filter((j) => j.private !== true).map((j) => j.name);
+const exempt = process.env.SEPARATELY_VERSIONED.split(" ").filter(Boolean);
+for (const n of exempt) {
+  if (!pkgs[n]) {
+    console.error("FAIL: SEPARATELY_VERSIONED names " + n + " but no workspace has that name");
+    process.exit(1);
+  }
+}
+const expected = Object.values(pkgs)
+  .filter((j) => j.private !== true && !exempt.includes(j.name))
+  .map((j) => j.name);
 const missing = expected.filter((n) => !list.includes(n));
 const extra = list.filter((n) => !expected.includes(n));
 if (missing.length || extra.length || new Set(list).size !== list.length) {
