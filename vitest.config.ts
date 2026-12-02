@@ -78,7 +78,7 @@ export default defineConfig({
       ? configDefaults.exclude
       : integrationOnly
         ? [...configDefaults.exclude, REAL_CLI_GLOB]
-        : [...configDefaults.exclude, INTEGRATION_GLOB, REAL_CLI_GLOB],
+        : [...configDefaults.exclude, INTEGRATION_GLOB, REAL_CLI_GLOB, 'packages/agent-factory/**'],
     coverage: {
       provider: 'v8',
       // 'text' prints the per-file table; 'text-summary' prints the totals line.
@@ -91,6 +91,7 @@ export default defineConfig({
         '**/*.test.{ts,tsx}',
         '**/*.d.ts',
         '**/dist/**',
+        'packages/agent-factory/**',
         // Types-only module (all `export type`/`export interface`, no executable
         // statements) — reports 0% and would only dilute the gate.
         'packages/core/src/types/**',

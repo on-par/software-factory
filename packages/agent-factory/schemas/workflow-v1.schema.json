@@ -1,0 +1,939 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,39}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "maxUsd": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "maxMinutes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1440
+        }
+      },
+      "additionalProperties": false
+    },
+    "steps": {
+      "minItems": 1,
+      "maxItems": 12,
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "timeoutMinutes": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 1440
+              },
+              "gates": {
+                "maxItems": 10,
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "command"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "run": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Shell command, or \"auto\" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and AGENT_FACTORY_FAILURES environment variables."
+                        },
+                        "timeoutMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1440
+                        }
+                      },
+                      "required": ["type", "name", "run"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "review"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "agent": {
+                          "type": "object",
+                          "properties": {
+                            "harness": {
+                              "type": "string",
+                              "enum": ["claude-cli", "codex-cli", "stub"]
+                            },
+                            "model": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "effort": {
+                              "type": "string",
+                              "enum": ["low", "medium", "high", "xhigh", "max"]
+                            },
+                            "subagents": {
+                              "minItems": 1,
+                              "maxItems": 8,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                                  },
+                                  "description": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 500
+                                  },
+                                  "prompt": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4000
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "tools": {
+                                    "description": "Allowlist of tools this sub-agent may use. Omit for the agent CLI default.",
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                                      "description": "An agent CLI tool name, for example Read, Grep, Glob, Edit or Bash."
+                                    }
+                                  },
+                                  "readOnly": {
+                                    "description": "When true, the sub-agent may only use Read, Grep and Glob.",
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": ["name", "description", "prompt"],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": ["harness", "model"],
+                          "additionalProperties": false
+                        },
+                        "prompt": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "builtin": {
+                                  "type": "string",
+                                  "enum": ["plan", "build", "implement", "review"]
+                                }
+                              },
+                              "required": ["builtin"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "skill": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": ["text"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": ["file"],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["type", "name", "agent", "prompt"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "file"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["type", "path"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "diff"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        }
+                      },
+                      "required": ["type"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "ci"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "timeoutMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1440
+                        }
+                      },
+                      "required": ["type"],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "onFail": {
+                "type": "object",
+                "properties": {
+                  "rework": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                  },
+                  "maxRounds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5
+                  }
+                },
+                "required": ["rework", "maxRounds"],
+                "additionalProperties": false
+              },
+              "kind": {
+                "type": "string",
+                "const": "agent"
+              },
+              "agent": {
+                "type": "object",
+                "properties": {
+                  "harness": {
+                    "type": "string",
+                    "enum": ["claude-cli", "codex-cli", "stub"]
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high", "xhigh", "max"]
+                  },
+                  "subagents": {
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "description": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "prompt": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4000
+                        },
+                        "model": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "tools": {
+                          "description": "Allowlist of tools this sub-agent may use. Omit for the agent CLI default.",
+                          "minItems": 1,
+                          "maxItems": 32,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                            "description": "An agent CLI tool name, for example Read, Grep, Glob, Edit or Bash."
+                          }
+                        },
+                        "readOnly": {
+                          "description": "When true, the sub-agent may only use Read, Grep and Glob.",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["name", "description", "prompt"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["harness", "model"],
+                "additionalProperties": false
+              },
+              "prompt": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "builtin": {
+                        "type": "string",
+                        "enum": ["plan", "build", "implement", "review"]
+                      }
+                    },
+                    "required": ["builtin"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "skill": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": ["file"],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": ["id", "label", "kind", "agent", "prompt"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "timeoutMinutes": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 1440
+              },
+              "gates": {
+                "maxItems": 10,
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "command"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "run": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Shell command, or \"auto\" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and AGENT_FACTORY_FAILURES environment variables."
+                        },
+                        "timeoutMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1440
+                        }
+                      },
+                      "required": ["type", "name", "run"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "review"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "agent": {
+                          "type": "object",
+                          "properties": {
+                            "harness": {
+                              "type": "string",
+                              "enum": ["claude-cli", "codex-cli", "stub"]
+                            },
+                            "model": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "effort": {
+                              "type": "string",
+                              "enum": ["low", "medium", "high", "xhigh", "max"]
+                            },
+                            "subagents": {
+                              "minItems": 1,
+                              "maxItems": 8,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                                  },
+                                  "description": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 500
+                                  },
+                                  "prompt": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4000
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "tools": {
+                                    "description": "Allowlist of tools this sub-agent may use. Omit for the agent CLI default.",
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                                      "description": "An agent CLI tool name, for example Read, Grep, Glob, Edit or Bash."
+                                    }
+                                  },
+                                  "readOnly": {
+                                    "description": "When true, the sub-agent may only use Read, Grep and Glob.",
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": ["name", "description", "prompt"],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": ["harness", "model"],
+                          "additionalProperties": false
+                        },
+                        "prompt": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "builtin": {
+                                  "type": "string",
+                                  "enum": ["plan", "build", "implement", "review"]
+                                }
+                              },
+                              "required": ["builtin"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "skill": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": ["text"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": ["file"],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["type", "name", "agent", "prompt"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "file"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["type", "path"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "diff"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        }
+                      },
+                      "required": ["type"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "ci"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "timeoutMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1440
+                        }
+                      },
+                      "required": ["type"],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "onFail": {
+                "type": "object",
+                "properties": {
+                  "rework": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                  },
+                  "maxRounds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5
+                  }
+                },
+                "required": ["rework", "maxRounds"],
+                "additionalProperties": false
+              },
+              "kind": {
+                "type": "string",
+                "const": "checks"
+              }
+            },
+            "required": ["id", "label", "kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "timeoutMinutes": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 1440
+              },
+              "gates": {
+                "maxItems": 10,
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "command"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "run": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Shell command, or \"auto\" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and AGENT_FACTORY_FAILURES environment variables."
+                        },
+                        "timeoutMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1440
+                        }
+                      },
+                      "required": ["type", "name", "run"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "review"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "agent": {
+                          "type": "object",
+                          "properties": {
+                            "harness": {
+                              "type": "string",
+                              "enum": ["claude-cli", "codex-cli", "stub"]
+                            },
+                            "model": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "effort": {
+                              "type": "string",
+                              "enum": ["low", "medium", "high", "xhigh", "max"]
+                            },
+                            "subagents": {
+                              "minItems": 1,
+                              "maxItems": 8,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                                  },
+                                  "description": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 500
+                                  },
+                                  "prompt": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4000
+                                  },
+                                  "model": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "tools": {
+                                    "description": "Allowlist of tools this sub-agent may use. Omit for the agent CLI default.",
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                                      "description": "An agent CLI tool name, for example Read, Grep, Glob, Edit or Bash."
+                                    }
+                                  },
+                                  "readOnly": {
+                                    "description": "When true, the sub-agent may only use Read, Grep and Glob.",
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": ["name", "description", "prompt"],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": ["harness", "model"],
+                          "additionalProperties": false
+                        },
+                        "prompt": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "builtin": {
+                                  "type": "string",
+                                  "enum": ["plan", "build", "implement", "review"]
+                                }
+                              },
+                              "required": ["builtin"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "skill": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": ["text"],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": ["file"],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["type", "name", "agent", "prompt"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "file"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["type", "path"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "diff"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        }
+                      },
+                      "required": ["type"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "ci"
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                        },
+                        "timeoutMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 1440
+                        }
+                      },
+                      "required": ["type"],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "onFail": {
+                "type": "object",
+                "properties": {
+                  "rework": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                  },
+                  "maxRounds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5
+                  }
+                },
+                "required": ["rework", "maxRounds"],
+                "additionalProperties": false
+              },
+              "kind": {
+                "type": "string",
+                "const": "ship"
+              },
+              "pr": {
+                "type": "object",
+                "properties": {
+                  "draft": {
+                    "type": "boolean"
+                  },
+                  "merge": {
+                    "type": "string",
+                    "enum": ["none", "auto"]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": ["id", "label", "kind"],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "required": ["schemaVersion", "id", "name", "steps"],
+  "additionalProperties": false
+}

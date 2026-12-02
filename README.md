@@ -30,6 +30,7 @@ An npm-workspaces monorepo:
 ```
 packages/
 ├── adr-kit/          @on-par/adr-kit            pure ADR kernel (zero deps)
+├── agent-factory/    @on-par/agent-factory      isolated workflow runner, the `agent-factory` command (unpublished)
 ├── cli/              @on-par/factory-cli        the `factory` command
 ├── config/           @on-par/factory-config     typed defaults + constitutions in TypeScript (zero deps)
 ├── contracts/        @on-par/contracts          shared zod schemas (Issue/Epic/Story/Design)

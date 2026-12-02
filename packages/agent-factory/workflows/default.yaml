@@ -1,0 +1,66 @@
+schemaVersion: 1
+id: default
+name: Plan, build, check, ship
+description: The factory's plan, build, check and ship loop as a workflow.
+limits:
+  maxUsd: 30
+  maxMinutes: 240
+steps:
+  - id: plan
+    label: Plan the change and freeze a spec
+    kind: agent
+    timeoutMinutes: 30
+    agent:
+      harness: claude-cli
+      model: claude-opus-5-5
+    prompt:
+      builtin: plan
+    gates:
+      - type: file
+        name: spec
+        path: '{{specPath}}'
+  - id: build
+    label: Build the change from the spec
+    kind: agent
+    timeoutMinutes: 60
+    agent:
+      harness: claude-cli
+      model: claude-sonnet-5-5
+    prompt:
+      builtin: build
+  - id: checks
+    label: Run the repository checks and a review
+    kind: checks
+    gates:
+      - type: diff
+      - type: command
+        name: compile
+        run: auto
+      - type: command
+        name: tests
+        run: auto
+      - type: command
+        name: lint
+        run: auto
+      - type: review
+        name: review
+        agent:
+          harness: claude-cli
+          model: claude-opus-5-5
+        prompt:
+          builtin: review
+    onFail:
+      rework: build
+      maxRounds: 3
+  - id: ship
+    label: Push the branch, open the pull request and watch CI
+    kind: ship
+    pr:
+      draft: true
+      merge: none
+    gates:
+      - type: ci
+        timeoutMinutes: 60
+    onFail:
+      rework: build
+      maxRounds: 2

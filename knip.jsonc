@@ -14,6 +14,10 @@
       "includeEntryExports": true,
       "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!**/test-support/**!"],
     },
+    "packages/agent-factory": {
+      "entry": ["src/cli.ts!", "src/index.ts!", "scripts/check-boundaries.ts!", "scripts/gen-json-schemas.ts!"],
+      "project": ["**/*.ts!", "!**/test-support/**!"],
+    },
     "packages/cli": {
       // `ollama` is an external runtime binary the CLI shells out to;
       // it is never an npm dependency.
