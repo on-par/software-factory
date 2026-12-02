@@ -1,4 +1,5 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
 
 import { runCommand } from '../support/exec.js';
@@ -13,10 +14,30 @@ export class WorkflowGitError extends Error {
   }
 }
 
-export async function git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const result = await runCommand(['git', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS, env, keepGithubToken: true });
+const NO_HOOKS = ['-c', `core.hooksPath=${devNull}`];
+
+async function runGit(
+  cwd: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv | undefined,
+  keepGithubToken: boolean,
+): Promise<string> {
+  const result = await runCommand(['git', ...NO_HOOKS, ...args], {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    env,
+    keepGithubToken,
+  });
   if (result.exitCode !== 0) throw new WorkflowGitError(args, (result.stderr || result.stdout).trim());
   return result.stdout.trim();
+}
+
+export function git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): Promise<string> {
+  return runGit(cwd, args, env, false);
+}
+
+export function gitNetwork(cwd: string, args: readonly string[]): Promise<string> {
+  return runGit(cwd, args, undefined, true);
 }
 
 export async function gitDir(cwd: string): Promise<string> {

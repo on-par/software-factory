@@ -48,6 +48,8 @@ export async function commandsOnBase(options: BaseCheckOptions): Promise<{ verdi
       run: options.run,
       ...(options.env ? { env: options.env } : {}),
     });
+    if (result.startFailed)
+      return { verdict: 'unknown', summary: `could not start on the base commit: ${result.summary}` };
     return result.ok
       ? { verdict: 'clean-on-base', summary: 'passes on the base commit' }
       : { verdict: 'fails-on-base', summary: `also fails on the base commit: ${result.summary}` };

@@ -18,6 +18,20 @@ function repoWith(files: Record<string, string>): string {
 }
 
 describe('runCommand', () => {
+  it('reports a command that cannot be started as a start failure instead of throwing', async () => {
+    const missing = await runCommand(['agent-factory-no-such-binary'], { cwd: process.cwd(), timeoutMs: 5000 });
+    expect(missing).toMatchObject({ exitCode: 127, startFailed: true });
+    const tooBig = await runCommand(['true'], {
+      cwd: process.cwd(),
+      timeoutMs: 5000,
+      env: { AGENT_FACTORY_HUGE: 'x'.repeat(4 * 1024 * 1024) },
+    });
+    expect(tooBig).toMatchObject({ exitCode: 127, startFailed: true });
+    const exits127 = await runCommand(['sh', '-c', 'exit 127'], { cwd: process.cwd(), timeoutMs: 5000 });
+    expect(exits127.exitCode).toBe(127);
+    expect(exits127.startFailed).toBeUndefined();
+  });
+
   it('captures output, passes stdin and env, and reports the exit code', async () => {
     const result = await runCommand(['sh', '-c', 'cat; echo "$GREETING" >&2; exit 3'], {
       cwd: process.cwd(),

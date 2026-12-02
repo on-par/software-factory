@@ -1,10 +1,11 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 
 export interface CommandResult {
   exitCode: number;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  startFailed?: boolean;
 }
 
 export interface CommandOptions {
@@ -68,23 +69,29 @@ export function runCommand(argv: readonly string[], options: CommandOptions): Pr
     let stderr = '';
     let timedOut = false;
     let settled = false;
-    const child = spawn(file, args, {
-      cwd: options.cwd,
-      env: childEnv(process.env, options.env, options.keepGithubToken === true),
-      detached: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(file, args, {
+        cwd: options.cwd,
+        env: childEnv(process.env, options.env, options.keepGithubToken === true),
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      resolve({ exitCode: 127, stdout: '', stderr: (err as Error).message, timedOut: false, startFailed: true });
+      return;
+    }
     if (child.pid !== undefined) active.add(child.pid);
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
     }, options.timeoutMs);
-    const settle = (exitCode: number, extra = ''): void => {
+    const settle = (exitCode: number, extra = '', startFailed = false): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (child.pid !== undefined) active.delete(child.pid);
-      resolve({ exitCode, stdout, stderr: `${stderr}${extra}`, timedOut });
+      resolve({ exitCode, stdout, stderr: `${stderr}${extra}`, timedOut, ...(startFailed ? { startFailed } : {}) });
     };
     child.stdout.on('data', (chunk: Buffer) => {
       stdout = appendCapped(stdout, chunk);
@@ -93,7 +100,7 @@ export function runCommand(argv: readonly string[], options: CommandOptions): Pr
       stderr = appendCapped(stderr, chunk);
     });
     child.stdin.on('error', () => undefined);
-    child.on('error', (err) => settle(127, err.message));
+    child.on('error', (err) => settle(127, err.message, child.pid === undefined));
     child.on('close', (code, signal) => settle(code ?? (signal === null ? 1 : 128)));
     child.stdin.end(options.stdin ?? '');
   });

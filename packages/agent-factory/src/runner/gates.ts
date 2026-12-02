@@ -18,7 +18,7 @@ import { renderShellTemplate, renderTemplate, type TemplateVars } from './templa
 export const DEFAULT_GATE_TIMEOUT_MINUTES = 30;
 export const DEFAULT_CI_TIMEOUT_MINUTES = 60;
 const DETAIL_TAIL_CHARS = 6000;
-const ENV_VALUE_MAX_CHARS = 60_000;
+const ENV_VALUE_MAX_BYTES = 100 * 1024;
 
 export interface GateResult {
   verdict: GateVerdict;
@@ -63,9 +63,17 @@ export function commandGateArgv(
   return isAutoGate(gate.name) ? detectCommands(gate.name, repoDir) : [];
 }
 
+function capBytes(value: string, maxBytes: number): string {
+  const bytes = Buffer.from(value, 'utf8');
+  if (bytes.length <= maxBytes) return value;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return bytes.subarray(0, end).toString('utf8');
+}
+
 export function commandGateEnv(vars: TemplateVars): Record<string, string> {
   return Object.fromEntries(
-    WORKFLOW_TEMPLATE_VARIABLES.map((name) => [COMMAND_GATE_ENV[name], vars[name].slice(0, ENV_VALUE_MAX_CHARS)]),
+    WORKFLOW_TEMPLATE_VARIABLES.map((name) => [COMMAND_GATE_ENV[name], capBytes(vars[name], ENV_VALUE_MAX_BYTES)]),
   );
 }
 
@@ -80,7 +88,7 @@ export interface RunCommandsOptions {
 export async function runCommands(
   commands: readonly string[][],
   options: RunCommandsOptions,
-): Promise<{ ok: boolean; summary: string; detail: string }> {
+): Promise<{ ok: boolean; summary: string; detail: string; startFailed?: boolean }> {
   for (const [index, argv] of commands.entries()) {
     const outcome = await options.run(argv, {
       cwd: options.cwd,
@@ -88,12 +96,17 @@ export async function runCommands(
       ...(options.env ? { env: options.env } : {}),
     });
     if (outcome.exitCode !== 0 || outcome.timedOut) {
-      const how = outcome.timedOut ? 'timed out' : `exited ${outcome.exitCode}`;
+      const how = outcome.startFailed
+        ? 'could not be started'
+        : outcome.timedOut
+          ? 'timed out'
+          : `exited ${outcome.exitCode}`;
       const which = commands.length > 1 ? ` (command ${index + 1} of ${commands.length})` : '';
       return {
         ok: false,
         summary: `${options.label}${which} ${how}`,
         detail: `Command: ${argv.join(' ')}\n\n${tail(outcome.output)}`,
+        ...(outcome.startFailed ? { startFailed: true } : {}),
       };
     }
   }

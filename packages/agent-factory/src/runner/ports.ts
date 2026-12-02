@@ -29,6 +29,7 @@ export interface CommandOutcome {
   exitCode: number;
   output: string;
   timedOut: boolean;
+  startFailed?: boolean;
 }
 
 export interface GateCommandOptions {
@@ -48,5 +49,10 @@ export const defaultGateCommandRunner: GateCommandRunner = async (argv, options)
     timeoutMs: options.timeoutMs,
     ...(options.env ? { env: options.env } : {}),
   });
-  return { exitCode: result.exitCode, output: `${result.stdout}${result.stderr}`, timedOut: result.timedOut };
+  return {
+    exitCode: result.exitCode,
+    output: `${result.stdout}${result.stderr}`,
+    timedOut: result.timedOut,
+    ...(result.startFailed ? { startFailed: true } : {}),
+  };
 };

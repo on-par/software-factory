@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,8 +7,8 @@ import { createTempDirs } from '../support/temp-dirs.js';
 import { makeFixtureRepo } from '../test-support/workflow-fixtures.js';
 import { commandsOnBase } from './base-red.js';
 import { RunEventFinishedError, RunEventWriter, safeSummary, SUMMARY_MAX_CHARS } from './events.js';
-import { evaluateGate, type GateContext, parseReviewVerdict } from './gates.js';
-import { excludeRunScratch, git, RUN_SCRATCH_DIR } from './git.js';
+import { commandGateEnv, evaluateGate, type GateContext, parseReviewVerdict } from './gates.js';
+import { commitAll, excludeRunScratch, git, gitNetwork, RUN_SCRATCH_DIR } from './git.js';
 import { WORKFLOW_HARNESSES } from '../contracts/workflow.js';
 import { createHarnessResolver } from '../harness/registry.js';
 import { parseDeadline, RunLimits } from './limits.js';
@@ -212,6 +212,36 @@ describe('gates against a fixture checkout', () => {
     expect(passing).toMatchObject({ verdict: 'pass', summary: 'echoes: 1 command(s) passed' });
   });
 
+  it('caps each AGENT_FACTORY_* value at 100 KiB of UTF-8 without splitting a character', () => {
+    const issue = '\u20ac'.repeat(60_000);
+    const env = commandGateEnv({ ...vars, issue, standards: 'short' });
+    const capped = env.AGENT_FACTORY_ISSUE;
+    expect(Buffer.byteLength(capped, 'utf8')).toBeLessThanOrEqual(100 * 1024);
+    expect(Buffer.byteLength(capped, 'utf8')).toBeGreaterThan(100 * 1024 - 3);
+    expect(issue.startsWith(capped)).toBe(true);
+    expect(env.AGENT_FACTORY_STANDARDS).toBe('short');
+  });
+
+  it('does not call a command that cannot be started on the base commit a red base', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const head = await git(repoDir, ['rev-parse', 'HEAD']);
+    const base = await commandsOnBase({
+      repoDir,
+      baseSha: head,
+      commands: [['agent-factory-no-such-binary']],
+      timeoutMs: 5000,
+      run: defaultGateCommandRunner,
+    });
+    expect(base).toMatchObject({ verdict: 'unknown', summary: expect.stringContaining('could not start') });
+    const gate = await evaluateGate(
+      { type: 'command', name: 'gone', run: 'auto' },
+      ctx(repoDir, head, {
+        runCommand: async () => ({ exitCode: 127, output: 'spawn E2BIG', timedOut: false, startFailed: true }),
+      }),
+    );
+    expect(gate.verdict).toBe('pass');
+  });
+
   it('says unknown when the base commit cannot be checked out or its install fails', async () => {
     const { repoDir } = makeFixtureRepo(temps, { 'package.json': '{}' });
     const missing = await commandsOnBase({
@@ -245,15 +275,35 @@ describe('GitHub tokens in child processes', () => {
     vi.unstubAllEnvs();
   });
 
-  it('reach the runner git commands but not a command gate', async () => {
+  it('reach only the runner network git commands, not local git commands or a command gate', async () => {
     vi.stubEnv('GH_TOKEN', 'gh-token-value');
+    vi.stubEnv('GITHUB_TOKEN', 'github-token-value');
     const { repoDir } = makeFixtureRepo(temps);
-    expect(await git(repoDir, ['-c', 'alias.token=!printenv GH_TOKEN', 'token'])).toBe('gh-token-value');
+    const alias = ['-c', 'alias.token=!echo "${GH_TOKEN:-none} ${GITHUB_TOKEN:-none}"', 'token'];
+    expect(await gitNetwork(repoDir, alias)).toBe('gh-token-value github-token-value');
+    expect(await git(repoDir, alias)).toBe('none none');
     const gate = await defaultGateCommandRunner(['sh', '-c', 'printenv GH_TOKEN || echo none'], {
       cwd: repoDir,
       timeoutMs: 5000,
     });
     expect(gate.output.trim()).toBe('none');
+  });
+});
+
+describe('runner git hooks', () => {
+  it('do not run for the runner commits, checkouts or pushes', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const marker = join(repoDir, '..', 'hook-ran');
+    for (const hook of ['pre-commit', 'post-commit', 'post-checkout', 'pre-push']) {
+      const file = join(repoDir, '.git/hooks', hook);
+      writeFileSync(file, `#!/bin/sh\necho ${hook} >> '${marker}'\n`);
+      chmodSync(file, 0o755);
+    }
+    writeFileSync(join(repoDir, 'new.txt'), 'x');
+    expect(await commitAll(repoDir, 'runner commit')).toBe(true);
+    await git(repoDir, ['checkout', '--quiet', '-b', 'factory/hooks']);
+    await gitNetwork(repoDir, ['push', '--quiet', 'origin', 'HEAD:refs/heads/factory/hooks']);
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

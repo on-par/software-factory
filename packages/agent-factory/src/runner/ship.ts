@@ -1,15 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
 
-import { commitAll, commitsAhead, git } from './git.js';
+import { commitAll, commitsAhead, git, gitNetwork } from './git.js';
 import type { BranchPusher, WorkflowGithub, WorkflowPr } from './ports.js';
 import type { WorkflowWork } from './template.js';
 
 const SPEC_BODY_MAX_CHARS = 20_000;
 export const defaultBranchPusher: BranchPusher = async (cwd, branch) => {
   try {
-    await git(cwd, ['push', '-u', 'origin', `HEAD:refs/heads/${branch}`]);
+    await gitNetwork(cwd, ['push', '-u', 'origin', `HEAD:refs/heads/${branch}`]);
     const local = await git(cwd, ['rev-parse', 'HEAD']);
-    const remote = (await git(cwd, ['ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] ?? '';
+    const remote = (await gitNetwork(cwd, ['ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] ?? '';
     if (remote !== local)
       return { ok: false, reason: `the remote head of ${branch} is ${remote || 'missing'}, not ${local}` };
     return { ok: true, sha: local };
