@@ -15,6 +15,8 @@ export interface BaseCheckOptions {
   commands: readonly string[][];
   timeoutMs: number;
   run: GateCommandRunner;
+  label?: string;
+  env?: Record<string, string>;
   makeTempDir?: () => Promise<string>;
 }
 
@@ -30,11 +32,22 @@ export async function commandsOnBase(options: BaseCheckOptions): Promise<{ verdi
   try {
     const install = dependencyInstallCommand(worktree);
     if (install) {
-      const installed = await runCommands([install], worktree, DEPENDENCY_INSTALL_TIMEOUT_MS, options.run);
+      const installed = await runCommands([install], {
+        label: 'dependency install',
+        cwd: worktree,
+        timeoutMs: DEPENDENCY_INSTALL_TIMEOUT_MS,
+        run: options.run,
+      });
       if (!installed.ok)
         return { verdict: 'unknown', summary: `dependency install failed on base: ${installed.summary}` };
     }
-    const result = await runCommands(options.commands, worktree, options.timeoutMs, options.run);
+    const result = await runCommands(options.commands, {
+      label: options.label ?? 'the command',
+      cwd: worktree,
+      timeoutMs: options.timeoutMs,
+      run: options.run,
+      ...(options.env ? { env: options.env } : {}),
+    });
     return result.ok
       ? { verdict: 'clean-on-base', summary: 'passes on the base commit' }
       : { verdict: 'fails-on-base', summary: `also fails on the base commit: ${result.summary}` };

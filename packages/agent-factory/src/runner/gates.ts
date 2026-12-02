@@ -2,7 +2,12 @@ import { existsSync, statSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
 import type { GateVerdict } from '../contracts/run-events.js';
-import { AUTO_COMMAND_GATES, type WorkflowAgent } from '../contracts/workflow.js';
+import {
+  AUTO_COMMAND_GATES,
+  COMMAND_GATE_ENV,
+  WORKFLOW_TEMPLATE_VARIABLES,
+  type WorkflowAgent,
+} from '../contracts/workflow.js';
 
 import { type AutoCommandGate, detectCommands } from '../support/detect-commands.js';
 import { changedSinceBase } from './git.js';
@@ -13,6 +18,7 @@ import { renderShellTemplate, renderTemplate, type TemplateVars } from './templa
 export const DEFAULT_GATE_TIMEOUT_MINUTES = 30;
 export const DEFAULT_CI_TIMEOUT_MINUTES = 60;
 const DETAIL_TAIL_CHARS = 6000;
+const ENV_VALUE_MAX_CHARS = 60_000;
 
 export interface GateResult {
   verdict: GateVerdict;
@@ -56,27 +62,54 @@ export function commandGateArgv(
   return isAutoGate(gate.name) ? detectCommands(gate.name, repoDir) : [];
 }
 
+export function commandGateEnv(vars: TemplateVars): Record<string, string> {
+  return Object.fromEntries(
+    WORKFLOW_TEMPLATE_VARIABLES.map((name) => [COMMAND_GATE_ENV[name], vars[name].slice(0, ENV_VALUE_MAX_CHARS)]),
+  );
+}
+
+export interface RunCommandsOptions {
+  label: string;
+  cwd: string;
+  timeoutMs: number;
+  run: GateCommandRunner;
+  env?: Record<string, string>;
+}
+
 export async function runCommands(
   commands: readonly string[][],
-  cwd: string,
-  timeoutMs: number,
-  run: GateCommandRunner,
+  options: RunCommandsOptions,
 ): Promise<{ ok: boolean; summary: string; detail: string }> {
-  for (const argv of commands) {
-    const outcome = await run(argv, { cwd, timeoutMs });
+  for (const [index, argv] of commands.entries()) {
+    const outcome = await options.run(argv, {
+      cwd: options.cwd,
+      timeoutMs: options.timeoutMs,
+      ...(options.env ? { env: options.env } : {}),
+    });
     if (outcome.exitCode !== 0 || outcome.timedOut) {
       const how = outcome.timedOut ? 'timed out' : `exited ${outcome.exitCode}`;
-      return { ok: false, summary: `${argv.join(' ')} ${how}`, detail: tail(outcome.output) };
+      const which = commands.length > 1 ? ` (command ${index + 1} of ${commands.length})` : '';
+      return {
+        ok: false,
+        summary: `${options.label}${which} ${how}`,
+        detail: `Command: ${argv.join(' ')}\n\n${tail(outcome.output)}`,
+      };
     }
   }
-  return { ok: true, summary: `${commands.length} command(s) passed`, detail: '' };
+  return { ok: true, summary: `${options.label}: ${commands.length} command(s) passed`, detail: '' };
 }
 
 async function commandGate(gate: Extract<ResolvedGate, { type: 'command' }>, ctx: GateContext): Promise<GateResult> {
   const commands = commandGateArgv(gate, ctx.repoDir, ctx.vars);
   if (commands.length === 0) return { verdict: 'pass', summary: `no ${gate.name} command found; skipped` };
   const timeoutMs = boundedMs(gate.timeoutMinutes ?? DEFAULT_GATE_TIMEOUT_MINUTES, ctx);
-  const result = await runCommands(commands, ctx.repoDir, timeoutMs, ctx.runCommand);
+  const result = await runCommands(commands, {
+    label: gate.name,
+    cwd: ctx.repoDir,
+    timeoutMs,
+    run: ctx.runCommand,
+    env: commandGateEnv(ctx.vars),
+  });
   return { verdict: result.ok ? 'pass' : 'fail', summary: result.summary, detail: result.detail, commands };
 }
 

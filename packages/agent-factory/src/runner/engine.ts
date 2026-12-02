@@ -4,7 +4,7 @@ import type { HarnessResolver } from '../harness/registry.js';
 import { type AgentRole, type CodingHarness, HarnessError, type HarnessResult } from '../harness/types.js';
 import { commandsOnBase } from './base-red.js';
 import { type RunEventEmitter, RunInterruptedError, safeSummary } from './events.js';
-import { evaluateGate, type GateContext, type GateResult } from './gates.js';
+import { commandGateEnv, evaluateGate, type GateContext, type GateResult } from './gates.js';
 import { git } from './git.js';
 import type { RunLimits } from './limits.js';
 import type { BranchPusher, GateCommandRunner, WorkflowGithub, WorkflowPr } from './ports.js';
@@ -200,6 +200,8 @@ export class WorkflowEngine {
       commands: result.commands,
       timeoutMs: this.timeoutMs(gate.timeoutMinutes ?? 30),
       run: this.o.runCommand,
+      label: gate.name,
+      env: commandGateEnv(this.vars()),
     });
     if (base.verdict !== 'fails-on-base') return result;
     return { ...result, verdict: 'blocked', summary: `${result.summary}; ${base.summary}` };

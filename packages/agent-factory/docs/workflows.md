@@ -96,7 +96,8 @@ Rules the validator enforces:
 - `onFail.rework` names an earlier `agent` step.
 - `harness` is one of `claude-cli`, `codex-cli` or `stub`.
 - `subagents` are allowed only on a harness that supports them (`claude-cli`, and `stub` for tests).
-- Prompts, `command` gate `run` strings and `file` gate paths may only use these template variables: `{{issue}}`, `{{repo}}`, `{{branch}}`, `{{specPath}}`, `{{standards}}`, `{{failures}}`. In a `command` gate each value is shell-quoted.
+- Prompts and `file` gate paths may only use these template variables: `{{issue}}`, `{{repo}}`, `{{branch}}`, `{{specPath}}`, `{{standards}}`, `{{failures}}`.
+- A `command` gate's `run` string may only use `{{repo}}`, `{{branch}}` and `{{specPath}}`. Each value is shell-quoted. `{{issue}}`, `{{failures}}` and `{{standards}}` are rejected there, because they carry untrusted text and shell quoting is not safe when an author wraps a variable in double quotes. The command reads them from the environment instead (see below).
 - A prompt with `sha256` must match it. File prompts must stay inside the workflow file's directory.
 
 Template variables:
@@ -109,6 +110,19 @@ Template variables:
 | `{{specPath}}`  | `.factory/run/<run>/spec.md`, relative to the checkout                                  |
 | `{{standards}}` | `.factory/constitution.md`, `AGENTS.md` and `CLAUDE.md` from the checkout, when present |
 | `{{failures}}`  | Empty, or the failed gates from the previous round, wrapped as untrusted checker output |
+
+Every `command` gate also gets the template values as environment variables, each capped at 60,000 characters. Quote them when you use them (`"$AGENT_FACTORY_ISSUE"`):
+
+| Variable                  | Value                   |
+| ------------------------- | ----------------------- |
+| `AGENT_FACTORY_ISSUE`     | Same as `{{issue}}`     |
+| `AGENT_FACTORY_REPO`      | Same as `{{repo}}`      |
+| `AGENT_FACTORY_BRANCH`    | Same as `{{branch}}`    |
+| `AGENT_FACTORY_SPEC_PATH` | Same as `{{specPath}}`  |
+| `AGENT_FACTORY_STANDARDS` | Same as `{{standards}}` |
+| `AGENT_FACTORY_FAILURES`  | Same as `{{failures}}`  |
+
+A `command` gate's `gate.finished` summary names the gate and its exit status or timeout (for example `tests exited 1`). It never repeats the command line. The command line and the output tail go only into `{{failures}}` for the next rework round.
 
 ## How a run behaves
 

@@ -73,7 +73,8 @@
                         },
                         "run": {
                           "type": "string",
-                          "minLength": 1
+                          "minLength": 1,
+                          "description": "Shell command, or \"auto\" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and AGENT_FACTORY_FAILURES environment variables."
                         },
                         "timeoutMinutes": {
                           "type": "integer",
@@ -410,7 +411,8 @@
                         },
                         "run": {
                           "type": "string",
-                          "minLength": 1
+                          "minLength": 1,
+                          "description": "Shell command, or \"auto\" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and AGENT_FACTORY_FAILURES environment variables."
                         },
                         "timeoutMinutes": {
                           "type": "integer",
@@ -649,7 +651,8 @@
                         },
                         "run": {
                           "type": "string",
-                          "minLength": 1
+                          "minLength": 1,
+                          "description": "Shell command, or \"auto\" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and AGENT_FACTORY_FAILURES environment variables."
                         },
                         "timeoutMinutes": {
                           "type": "integer",

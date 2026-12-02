@@ -9,7 +9,23 @@ export const AUTO_COMMAND_GATES = ['compile', 'tests', 'lint'] as const;
 export const BUILTIN_PROMPTS = ['plan', 'build', 'implement', 'review'] as const;
 export const AGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
+export const COMMAND_TEMPLATE_VARIABLES = ['repo', 'branch', 'specPath'] as const;
+
 export type WorkflowTemplateVariable = (typeof WORKFLOW_TEMPLATE_VARIABLES)[number];
+
+export const COMMAND_GATE_ENV: Readonly<Record<WorkflowTemplateVariable, string>> = {
+  issue: 'AGENT_FACTORY_ISSUE',
+  repo: 'AGENT_FACTORY_REPO',
+  branch: 'AGENT_FACTORY_BRANCH',
+  specPath: 'AGENT_FACTORY_SPEC_PATH',
+  standards: 'AGENT_FACTORY_STANDARDS',
+  failures: 'AGENT_FACTORY_FAILURES',
+};
+
+const COMMAND_RUN_DESCRIPTION =
+  'Shell command, or "auto" for the compile, tests and lint gates. It may use only {{repo}}, {{branch}} and {{specPath}}; ' +
+  'the issue, the standards and the failures reach the command as the AGENT_FACTORY_ISSUE, AGENT_FACTORY_STANDARDS and ' +
+  'AGENT_FACTORY_FAILURES environment variables.';
 
 const TEMPLATE_TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
 
@@ -66,7 +82,7 @@ export const WorkflowGateSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('command'),
     name: IdSchema,
-    run: z.string().min(1),
+    run: z.string().min(1).meta({ description: COMMAND_RUN_DESCRIPTION }),
     timeoutMinutes: MinutesSchema.optional(),
   }),
   z.strictObject({
@@ -148,6 +164,19 @@ function templateIssues(texts: string[], path: (string | number)[], ctx: z.Refin
   }
 }
 
+function commandTemplateIssues(run: string, path: (string | number)[], ctx: z.RefinementCtx): void {
+  const allowed = new Set<string>(COMMAND_TEMPLATE_VARIABLES);
+  for (const name of new Set(templateVariablesIn(run))) {
+    if (allowed.has(name) || !(WORKFLOW_TEMPLATE_VARIABLES as readonly string[]).includes(name)) continue;
+    const env = COMMAND_GATE_ENV[name as WorkflowTemplateVariable];
+    ctx.addIssue({
+      code: 'custom',
+      path: [...path, 'run'],
+      message: `{{${name}}} is not allowed in a command gate's run string (only {{repo}}, {{branch}} and {{specPath}} are); read the ${env} environment variable instead`,
+    });
+  }
+}
+
 function gateIssues(step: WorkflowStep, index: number, ctx: z.RefinementCtx): void {
   const gates = step.gates ?? [];
   const names = gates.map(gateName);
@@ -168,6 +197,7 @@ function gateIssues(step: WorkflowStep, index: number, ctx: z.RefinementCtx): vo
         });
       }
       templateIssues([gate.run], path, ctx);
+      commandTemplateIssues(gate.run, path, ctx);
     }
     if (gate.type === 'file') templateIssues([gate.path], path, ctx);
     if (gate.type === 'review') {

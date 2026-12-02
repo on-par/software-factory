@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -140,8 +140,31 @@ describe('gates against a fixture checkout', () => {
       { type: 'command', name: 'slow', run: 'sleep 5' },
       ctx(repoDir, 'HEAD', { runCommand: async () => ({ exitCode: 0, output: 'x'.repeat(7000), timedOut: true }) }),
     );
-    expect(slow).toMatchObject({ verdict: 'fail', summary: 'sh -c sleep 5 timed out' });
-    expect(slow.detail?.startsWith('...')).toBe(true);
+    expect(slow).toMatchObject({ verdict: 'fail', summary: 'slow timed out' });
+    expect(slow.detail).toMatch(/^Command: sh -c sleep 5\n\n\.\.\./);
+  });
+
+  it('passes the issue, standards and failures to a command gate as environment variables, never in the summary', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const hostile = {
+      ...vars,
+      issue: '"; touch pwned; echo "',
+      failures: '$(touch pwned2)',
+      standards: '`touch pwned3`',
+    };
+    const gate = {
+      type: 'command' as const,
+      name: 'echoes',
+      run: 'printf "%s|%s|%s|%s" "$AGENT_FACTORY_ISSUE" "$AGENT_FACTORY_FAILURES" "$AGENT_FACTORY_STANDARDS" "$AGENT_FACTORY_BRANCH" > seen.txt; exit 3',
+    };
+    const result = await evaluateGate(gate, ctx(repoDir, 'HEAD', { vars: hostile }));
+    expect(result).toMatchObject({ verdict: 'fail', summary: 'echoes exited 3' });
+    expect(readFileSync(join(repoDir, 'seen.txt'), 'utf8')).toBe(
+      `${hostile.issue}|${hostile.failures}|${hostile.standards}|b'x`,
+    );
+    expect(['pwned', 'pwned2', 'pwned3'].filter((f) => existsSync(join(repoDir, f)))).toEqual([]);
+    const passing = await evaluateGate({ ...gate, run: 'true' }, ctx(repoDir, 'HEAD'));
+    expect(passing).toMatchObject({ verdict: 'pass', summary: 'echoes: 1 command(s) passed' });
   });
 
   it('says unknown when the base commit cannot be checked out or its install fails', async () => {

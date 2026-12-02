@@ -102,6 +102,19 @@ describe('parseWorkflow', () => {
     expect(errorsOf(withStep(1, { gates: [review] })).join()).toMatch(/\{\{token\}\}/);
   });
 
+  it('rejects {{issue}}, {{failures}} and {{standards}} in a command gate and names the environment variable', () => {
+    const run = (text: string) => errorsOf(withStep(1, { gates: [{ type: 'command', name: 'x', run: text }] }));
+    expect(run('echo "{{issue}}"')).toEqual([
+      "steps.1.gates.0.run: {{issue}} is not allowed in a command gate's run string (only {{repo}}, {{branch}} and {{specPath}} are); read the AGENT_FACTORY_ISSUE environment variable instead",
+    ]);
+    expect(run('grep x {{ failures }}').join()).toMatch(/\{\{failures\}\} is not allowed.*AGENT_FACTORY_FAILURES/);
+    expect(run('echo {{standards}} {{standards}}')).toHaveLength(1);
+    expect(run('echo {{standards}}').join()).toMatch(/AGENT_FACTORY_STANDARDS/);
+    expect(run('test -f {{specPath}} && git log {{branch}} -- {{repo}}')).toEqual([]);
+    const review = { type: 'review', name: 'review', agent, prompt: { text: '{{issue}} {{failures}} {{standards}}' } };
+    expect(errorsOf(withStep(1, { gates: [review] }))).toEqual([]);
+  });
+
   it('rejects subagents on a harness that does not support them, in steps and review gates', () => {
     const sub = [{ name: 'a', description: 'd', prompt: 'p' }];
     expect(errorsOf(withStep(0, { agent: { harness: 'codex-cli', model: 'm', subagents: sub } }))).toEqual([

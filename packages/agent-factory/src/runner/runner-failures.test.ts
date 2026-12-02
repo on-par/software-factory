@@ -59,7 +59,10 @@ describe('runWorkflow failure paths', () => {
       1, 2,
     ]);
     expect(kinds(r.events).filter((k) => k === 'step.started:build')).toHaveLength(3);
-    expect(r.harness.prompts[1]).toContain('! test -f bad.txt exited 1');
+    expect(r.harness.prompts[1]).toContain('never exited 1');
+    expect(r.harness.prompts[1]).toContain('Command: sh -c ! test -f bad.txt');
+    const summaries = r.events.flatMap((e) => (e.kind === 'gate.finished' ? [e.data.summary ?? ''] : []));
+    expect(summaries.filter((text) => text.includes('test -f'))).toEqual([]);
     expect(r.harness.prompts[2]).toContain('<untrusted-checker-output>');
   });
 
