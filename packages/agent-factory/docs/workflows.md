@@ -25,7 +25,7 @@ agent-factory --version --json
 - `validate` takes a file path or a workflow name (looked up like `--workflow`).
 - Exit codes: `0` for `pr-open` or `completed`, `1` for any other outcome, `2` for an invalid workflow or invalid flags.
 - `events <file>` checks a stream against the event schema and the ordering rules below.
-- `--version --json` prints `{"version": "...", "contracts": {"workflow": [1], "events": [1]}}`.
+- `--version --json` prints `{"version": "...", "contracts": {"workflow": [1], "events": [1]}, "harnesses": {...}}`. `harnesses` reports each agent harness as `{"ready": true, "credential": "<name>"}` or `{"ready": false, "problem": "<message>"}`, using the rules in [agent credentials](#agent-credentials). It names a credential and never prints its value.
 
 A run works on a new branch, `factory/<issue>-<slug>` or `factory/brief-<slug>`, created from the checkout's `HEAD`. The checkout must be clean. Run scratch (the spec, the state file and the default event file) lives in `.factory/run/`, which the run adds to `.git/info/exclude`. The run commits only to its own branch.
 
@@ -33,7 +33,35 @@ A run works on a new branch, `factory/<issue>-<slug>` or `factory/brief-<slug>`,
 - A run refuses to start when its branch already exists. It never resets an existing branch. Delete the branch, or resume its run.
 - When the run ends (any outcome except `interrupted`) with a clean working tree, the runner checks out the branch or commit it started from. When uncommitted changes are left, it stays on the work branch so the changes stay with it.
 
-GitHub access comes from `GH_TOKEN` (or `GITHUB_TOKEN`). The agent CLIs use their own credentials, for example `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code.
+GitHub access comes from `GH_TOKEN` (or `GITHUB_TOKEN`). The agent CLIs use their own credentials, described next.
+
+## Agent credentials
+
+The runner accepts the same agent credentials as the software-factory CLI, under the same names and in the same order. If software-factory already runs on a machine, the runner needs nothing more there.
+
+| Harness      | Accepted credentials, first match wins                                                                                                                                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-cli` | `ANTHROPIC_API_KEY`, then `CLAUDE_CODE_OAUTH_TOKEN` (the token `claude setup-token` prints), then a stored Claude Code login: the macOS keychain entry, or `.credentials.json` in `CLAUDE_CONFIG_DIR` or `~/.claude` |
+| `codex-cli`  | `CODEX_API_KEY`, then a Codex login that `codex login status` accepts, including an API key saved with `codex login --with-api-key`                                                                                  |
+
+- A blank value counts as not set. A stored login whose saved session has expired and cannot be refreshed does not count.
+- The runner passes these variables to the agent CLI unchanged. It does not choose one or remove the others. When both Claude variables are set, the runner reports `ANTHROPIC_API_KEY` as the credential in use, as software-factory does.
+- `OPENAI_API_KEY` alone does not make `codex-cli` ready, as in software-factory. Save the key with `codex login --with-api-key`, or set `CODEX_API_KEY`.
+- A step with sub-agents runs Claude Code with an empty config directory (see [sub-agents](#sub-agents)), so a stored login does not work there. Set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
+
+Before a run starts, and again before a resumed run continues, the runner checks the credentials of every harness the workflow uses. When one has nothing usable, the run stops before any agent starts, exits `2`, and prints the same message software-factory gives:
+
+- `agent-factory workflow: claude-cli: no ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN or stored login`
+- `agent-factory workflow: claude-cli: missing required environment: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY (...)` for a sub-agent step
+- `agent-factory workflow: codex-cli: no CODEX_API_KEY or codex login; API billing: codex login --with-api-key; headless: codex login --device-auth`
+
+`--stub` runs skip the check. Each agent step checks again before its CLI starts, and fails with failure kind `auth` when the credential has gone, so a caller of `runWorkflow` gets the same rule.
+
+Every one of these values is a secret:
+
+- Their exact values are redacted from events, progress lines and the final summary line, whatever the variable name looks like (see [the event contract](#event-contract-v1)).
+- The runner never writes them to `state.json`. If the issue or brief quotes one, the stored title and body hold `<secret>` in its place, and so do the work branch name and the pull request title and body.
+- The checkpoint commit is a snapshot of the working tree. The runner adds nothing to it, but a file that an agent writes into the checkout is in it.
 
 ## The environment of child processes
 
@@ -153,7 +181,7 @@ A `command` gate's `gate.finished` summary names the gate and its exit status or
 - `limits.maxMinutes` counts active time only: the time the runner process spent on the run. A checkpoint stores the active time so far, and a resumed run starts its clock again from that figure, so the time between an interruption and its resume does not count. `run.finished.durationMs` is the same active time, summed over every segment of the run. After a hard kill, which writes no checkpoint, the active time since the last checkpoint is not counted. `--deadline` is an absolute time and is not adjusted on resume.
 - Checkpoints: after each successful step, and on SIGTERM or SIGINT, the runner saves the working tree to `refs/factory/wip/<run>` and writes `state.json`. `--resume <state.json>` restores that tree and continues after the recorded step. Resume refuses a workflow whose sha256 changed.
 - Resume needs the same checkout on the same disk. `state.json` records the checkout's absolute path, the work branch, the base and head commits, the event log path and the spec path inside `.factory/run/`; the work tree itself is in the `refs/factory/wip/<run>` commit of that checkout. It does not hold the spec text or the failures of an unfinished rework round, so a resumed rework step starts without `{{failures}}`. In a container, keep the clone directory on a volume and resume in the same path.
-- `state.json` is not redacted. It holds the workflow source, including the query of a workflow URL, and the issue or brief title and body in clear. Treat it like the checkout itself. On resume of a workflow loaded from `FACTORY_WORKFLOW_URL`, the runner sends `FACTORY_WORKFLOW_TOKEN` again when the stored URL is the same as `FACTORY_WORKFLOW_URL`.
+- `state.json` is not redacted in general. It holds the workflow source, including the query of a workflow URL, and the issue or brief title and body. Only the exact values of [agent credentials](#agent-credentials) and other secret-looking variables are replaced with `<secret>` in the title and body. Treat it like the checkout itself. On resume of a workflow loaded from `FACTORY_WORKFLOW_URL`, the runner sends `FACTORY_WORKFLOW_TOKEN` again when the stored URL is the same as `FACTORY_WORKFLOW_URL`.
 
 ## Signals
 
@@ -225,7 +253,7 @@ Ordering rules (`agent-factory workflow events` checks them):
 Events carry redacted summaries only, never prompt text or raw tool output:
 
 - Every string field is capped at 2,000 characters before it is validated.
-- Free-text fields are redacted: known token formats, `Bearer` values, `key=value` credentials, credentials inside URLs, long key-like strings, and the exact values of environment variables whose names look secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `AUTH` as a whole word and similar; `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` do not count). Full commit shas and slash-separated paths whose parts are short and not random-looking are not treated as long key-like strings, so a relative path or a commit in a summary stays readable.
+- Free-text fields are redacted: known token formats, `Bearer` values, `key=value` credentials, credentials inside URLs, long key-like strings, and the exact values of environment variables whose names look secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `AUTH` as a whole word and similar; `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` do not count). The agent credentials `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY` and `OPENAI_API_KEY` are always included by name. Exact-value redaction skips values shorter than 8 characters. Full commit shas and slash-separated paths whose parts are short and not random-looking are not treated as long key-like strings, so a relative path or a commit in a summary stays readable.
 - `url` and `path` fields are not run through the long-key rule. A `url` loses its user name, password, query and fragment; both keep the token-format and exact-value redaction. A pull request URL is reported exactly as the host returned it.
 - `run.started.workflow.source` is `bundled:<name>`, `env:FACTORY_WORKFLOW_JSON`, `file:<file name>` or the URL without its query. `checkpoint.stateFile` is relative to the checkout. Neither carries an absolute local path.
 - A step failure says which CLI failed and how (`claude exited 1 (rate-limit)`), not what the CLI printed.
@@ -255,13 +283,13 @@ What a sub-agent step does not isolate:
 - It keeps every built-in tool, and the network.
 - It can read the checkout, and Claude Code may still read `CLAUDE.md` from it.
 - Admin-managed (policy) settings and managed plugins still apply.
-- Because the config directory is empty, the CLI cannot use a login saved in a user config directory or keychain. Pass the CLI's credential in the environment, for example `CLAUDE_CODE_OAUTH_TOKEN`.
+- Because the config directory is empty, the CLI cannot use a login saved in a user config directory or keychain. Pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in the environment; the run refuses to start without one (see [agent credentials](#agent-credentials)).
 
 Run sub-agent steps in a disposable container when you need more isolation than that.
 
 ## Running in a container
 
-The runner needs Node 24, git, the agent CLI your workflow uses, and the environment variables above. Any container runtime works. With an image that has those and this package installed:
+The runner needs Node 24, git, the agent CLI your workflow uses, and the environment variables above. A container has no stored login, so pass an [agent credential](#agent-credentials) in the environment. Any container runtime works. With an image that has those and this package installed:
 
 ```sh
 docker run --rm \
