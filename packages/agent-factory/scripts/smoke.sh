@@ -7,7 +7,13 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/agent-factory-smoke.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "== agent-factory --version --json"
-"${BIN[@]}" --version --json
+mkdir -p "$WORK/no-tools"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/no-tools/security"
+cp "$WORK/no-tools/security" "$WORK/no-tools/codex"
+chmod +x "$WORK/no-tools/security" "$WORK/no-tools/codex"
+env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CODEX_API_KEY \
+  PATH="$WORK/no-tools:$PATH" HOME="$WORK" CLAUDE_CONFIG_DIR="$WORK/claude-config" CODEX_HOME="$WORK/codex-home" \
+  "${BIN[@]}" --version --json
 
 for name in default advisor; do
   echo "== agent-factory workflow validate $name"

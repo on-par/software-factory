@@ -13,11 +13,16 @@ import { WORKFLOW_HARNESSES } from '../contracts/workflow.js';
 import { createHarnessResolver } from '../harness/registry.js';
 import { parseDeadline, RunLimits } from './limits.js';
 import { defaultGateCommandRunner } from './ports.js';
+import { FAKE_OAUTH_TOKEN } from '../test-support/fake-agent.js';
+import { workflowBranch } from './runner.js';
 import { prBody, prTitle } from './ship.js';
 import { renderFailuresBlock, renderShellTemplate, renderTemplate, type TemplateVars } from './template.js';
 
 const temps = createTempDirs();
-afterEach(() => temps.cleanup());
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await temps.cleanup();
+});
 
 const vars: TemplateVars = { issue: 'I', repo: 'acme/w', branch: "b'x", specPath: 's.md', standards: '', failures: '' };
 
@@ -135,6 +140,19 @@ describe('templates and helpers', () => {
     });
     expect(body).toContain('Brief: B');
     expect(body).not.toContain('## Spec');
+  });
+
+  it('keeps a harness credential out of the branch name, pull request title and body', async () => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', FAKE_OAUTH_TOKEN);
+    const dir = await temps.make('agent-factory-spec-');
+    const specFile = join(dir, 'spec.md');
+    writeFileSync(specFile, `Uses ${FAKE_OAUTH_TOKEN} to sign in.\n`);
+    const work = { title: `Rotate ${FAKE_OAUTH_TOKEN}`, body: '' };
+    expect(workflowBranch(work)).toBe('factory/brief-rotate-secret');
+    expect(prTitle({ ...work, issue: 3 })).toBe('Rotate <secret> (#3)');
+    const body = prBody({ work, specFile, workflowId: 'w', workflowSha: 'a'.repeat(64) });
+    expect(body.includes(FAKE_OAUTH_TOKEN)).toBe(false);
+    expect(body).toContain('Uses <secret> to sign in.');
   });
 });
 

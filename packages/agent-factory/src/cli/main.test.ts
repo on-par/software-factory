@@ -3,9 +3,13 @@ import { EventEmitter } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { checkRunEventStream } from '../contracts/run-events.js';
+import { ClaudeCliHarness } from '../harness/claude-cli.js';
+import { CodexCliHarness } from '../harness/codex-cli.js';
+import { CLAUDE_NO_CREDENTIAL, CODEX_NO_CREDENTIAL, type CredentialProbes } from '../harness/credentials.js';
+import { createHarnessResolver } from '../harness/registry.js';
 import { STUB_CHANGE_FILE } from '../harness/stub.js';
 import { STUB_PR_URL } from '../runner/stub-github.js';
 import { createTempDirs } from '../support/temp-dirs.js';
@@ -14,7 +18,21 @@ import { packageVersion } from '../support/version.js';
 import { BIN_NAME, main, onTerminate, SIGNAL_EXIT_CODE, USAGE, versionJson } from './main.js';
 
 const temps = createTempDirs();
-afterEach(() => temps.cleanup());
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await temps.cleanup();
+});
+
+const NO_STORED_LOGIN: CredentialProbes = {
+  platform: 'linux',
+  home: () => '/nonexistent-home',
+  exists: () => false,
+  read: () => {
+    throw new Error('no file');
+  },
+  succeeds: () => false,
+  now: () => 0,
+};
 
 const io = captureIo;
 
@@ -23,12 +41,28 @@ describe(`${BIN_NAME} entry point`, () => {
     const plain = io();
     expect(await main(['--version'], plain.deps)).toBe(0);
     expect(plain.out.join('')).toBe(`${packageVersion()}\n`);
+    for (const name of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY']) vi.stubEnv(name, undefined);
     const json = io();
-    expect(await main(['--version', '--json'], json.deps)).toBe(0);
+    const harnessFor = createHarnessResolver({
+      overrides: {
+        'claude-cli': new ClaudeCliHarness(NO_STORED_LOGIN),
+        'codex-cli': new CodexCliHarness(NO_STORED_LOGIN),
+      },
+    });
+    expect(await main(['--version', '--json'], { ...json.deps, harnessFor })).toBe(0);
     expect(JSON.parse(json.out.join(''))).toEqual({
       version: packageVersion(),
       contracts: { workflow: [1], events: [1] },
+      harnesses: {
+        'claude-cli': { ready: false, problem: CLAUDE_NO_CREDENTIAL },
+        'codex-cli': { ready: false, problem: CODEX_NO_CREDENTIAL },
+      },
     });
+    const stubbed = io();
+    expect(
+      await main(['--version', '--json'], { ...stubbed.deps, harnessFor: createHarnessResolver({ stubAll: true }) }),
+    ).toBe(0);
+    expect(JSON.parse(stubbed.out.join(''))).not.toHaveProperty('harnesses.claude-cli');
     expect(versionJson('9.9.9')).toBe('{"version":"9.9.9","contracts":{"workflow":[1],"events":[1]}}');
   });
 

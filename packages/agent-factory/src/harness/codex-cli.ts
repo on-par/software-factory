@@ -1,10 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { runCommand } from '../support/exec.js';
+import { childEnv, runCommand } from '../support/exec.js';
 import { createTempDirs } from '../support/temp-dirs.js';
+import { codexCredentials, type CredentialProbes, SYSTEM_PROBES } from './credentials.js';
 import { commandFailure } from './provider-failure.js';
-import { type CodingHarness, HarnessError, type HarnessRequest, type HarnessResult } from './types.js';
+import {
+  type CodingHarness,
+  type CredentialCheck,
+  type CredentialRequest,
+  HarnessError,
+  type HarnessRequest,
+  type HarnessResult,
+} from './types.js';
 
 export function codexArgv(request: HarnessRequest, outFile: string): string[] {
   return [
@@ -27,6 +35,18 @@ export function codexArgv(request: HarnessRequest, outFile: string): string[] {
 
 export class CodexCliHarness implements CodingHarness {
   readonly id = 'codex-cli';
+
+  constructor(private readonly probes: CredentialProbes = SYSTEM_PROBES) {}
+
+  credentials(request: CredentialRequest): CredentialCheck {
+    return codexCredentials(childEnv(process.env, request.env), this.probes);
+  }
+
+  preflight(request: HarnessRequest): Promise<string[]> {
+    const check = this.credentials(request);
+    if (!check.ready) return Promise.reject(new HarnessError({ kind: 'auth', message: check.problem }));
+    return Promise.resolve([]);
+  }
 
   async run(request: HarnessRequest): Promise<HarnessResult> {
     const temps = createTempDirs();

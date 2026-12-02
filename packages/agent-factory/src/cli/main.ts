@@ -1,6 +1,8 @@
 import { parseArgs } from 'node:util';
 
 import { RUN_EVENTS_VERSION } from '../contracts/run-events.js';
+import { createHarnessResolver } from '../harness/registry.js';
+import type { CredentialCheck } from '../harness/types.js';
 import { killActiveCommands } from '../support/exec.js';
 import { packageVersion } from '../support/version.js';
 import { WORKFLOW_SCHEMA_VERSION } from '../contracts/workflow.js';
@@ -31,7 +33,7 @@ Commands:
   workflow validate <file|name>  Validate a workflow and its prompts; exit 2 when invalid
   workflow show <name>           Print a resolved workflow with its sha256
   workflow events <file>         Check an NDJSON event stream against the v1 schema and ordering rules
-  --version [--json]             Print the version, or the version and supported contract versions
+  --version [--json]             Print the version, or the version, contract versions and harness credentials
 
 Exit codes: 0 pr-open or completed, 1 any other run outcome, 2 invalid workflow or flags.
 `;
@@ -49,8 +51,24 @@ const RUN_OPTIONS = {
   stub: { type: 'boolean' },
 } as const;
 
-export function versionJson(version: string): string {
-  return JSON.stringify({ version, contracts: { workflow: [WORKFLOW_SCHEMA_VERSION], events: [RUN_EVENTS_VERSION] } });
+export const CREDENTIAL_HARNESSES = ['claude-cli', 'codex-cli'] as const;
+
+export function versionJson(version: string, harnesses?: Record<string, CredentialCheck>): string {
+  return JSON.stringify({
+    version,
+    contracts: { workflow: [WORKFLOW_SCHEMA_VERSION], events: [RUN_EVENTS_VERSION] },
+    ...(harnesses ? { harnesses } : {}),
+  });
+}
+
+function harnessCredentials(deps: WorkflowCliDeps): Record<string, CredentialCheck> {
+  const harnessFor = deps.harnessFor ?? createHarnessResolver();
+  return Object.fromEntries(
+    CREDENTIAL_HARNESSES.flatMap((id) => {
+      const check = harnessFor(id).credentials?.({});
+      return check ? [[id, check]] : [];
+    }),
+  );
 }
 
 function runWorkflowCommand(args: string[], deps: WorkflowCliDeps): Promise<ExitCode> {
@@ -91,7 +109,8 @@ export async function main(args: string[], deps: WorkflowCliDeps = {}): Promise<
   const out = deps.out ?? ((text: string) => process.stdout.write(text));
   const err = deps.err ?? ((text: string) => process.stderr.write(text));
   if (args.includes('--version') || args.includes('-V')) {
-    out(`${args.includes('--json') ? versionJson(packageVersion()) : packageVersion()}\n`);
+    const json = args.includes('--json');
+    out(`${json ? versionJson(packageVersion(), harnessCredentials(deps)) : packageVersion()}\n`);
     return 0;
   }
   if (args.length === 0 || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {

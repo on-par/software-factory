@@ -46,8 +46,13 @@ export class HarnessError extends Error {
   }
 }
 
+export type CredentialCheck = { ready: true; credential: string } | { ready: false; problem: string };
+
+export type CredentialRequest = Pick<HarnessRequest, 'env' | 'subagents'>;
+
 export interface CodingHarness {
   readonly id: string;
+  credentials?(request: CredentialRequest): CredentialCheck;
   preflight?(request: HarnessRequest): Promise<string[]>;
   run(request: HarnessRequest): Promise<HarnessResult>;
 }

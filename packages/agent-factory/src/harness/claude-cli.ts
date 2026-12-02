@@ -1,8 +1,11 @@
-import { runCommand } from '../support/exec.js';
+import { childEnv, runCommand } from '../support/exec.js';
 import { createTempDirs } from '../support/temp-dirs.js';
+import { claudeCredentials, type CredentialProbes, SYSTEM_PROBES } from './credentials.js';
 import { classifyFailure, commandFailure, withoutOutput } from './provider-failure.js';
 import {
   type CodingHarness,
+  type CredentialCheck,
+  type CredentialRequest,
   HarnessError,
   type HarnessRequest,
   type HarnessResult,
@@ -143,7 +146,15 @@ export class ClaudeCliHarness implements CodingHarness {
   readonly id = 'claude-cli';
   private checkedVersion: Promise<void> | undefined;
 
+  constructor(private readonly probes: CredentialProbes = SYSTEM_PROBES) {}
+
+  credentials(request: CredentialRequest): CredentialCheck {
+    return claudeCredentials(childEnv(process.env, request.env), (request.subagents ?? []).length > 0, this.probes);
+  }
+
   async preflight(request: HarnessRequest): Promise<string[]> {
+    const check = this.credentials(request);
+    if (!check.ready) throw new HarnessError({ kind: 'auth', message: check.problem });
     if ((request.subagents ?? []).length === 0) return [];
     this.checkedVersion ??= this.checkVersion(request);
     await this.checkedVersion;

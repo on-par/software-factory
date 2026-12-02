@@ -1,0 +1,7 @@
+export const CLAUDE_CREDENTIAL_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'] as const;
+export const CODEX_CREDENTIAL_ENV = ['CODEX_API_KEY'] as const;
+export const HARNESS_CREDENTIAL_ENV: readonly string[] = [
+  ...CLAUDE_CREDENTIAL_ENV,
+  ...CODEX_CREDENTIAL_ENV,
+  'OPENAI_API_KEY',
+];

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { checkRunEventStream } from '../contracts/run-events.js';
 import { createTempDirs } from '../support/temp-dirs.js';
 import {
+  FAKE_OAUTH_TOKEN,
   HANGING_WORKFLOW,
   processAlive,
   readPid,
@@ -45,6 +46,7 @@ async function startHungRun(): Promise<HungRun> {
     PATH: `${tools}:${process.env.PATH ?? ''}`,
     HOME: tools,
     XDG_CONFIG_HOME: join(tools, 'xdg'),
+    CLAUDE_CODE_OAUTH_TOKEN: FAKE_OAUTH_TOKEN,
     FAKE_HANG: '1',
     FAKE_AGENT_PID: pidFile,
   };

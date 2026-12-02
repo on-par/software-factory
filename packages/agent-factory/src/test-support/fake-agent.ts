@@ -5,6 +5,21 @@ import { join } from 'node:path';
 import { BIN_PATH } from './build-bin.js';
 
 export const FAKE_CLAUDE_VERSION = '2.1.331';
+export const FAKE_OAUTH_TOKEN = 'fake-oauth-setup-value-for-tests';
+export const FAKE_API_KEY = 'fake-api-key-value-for-tests';
+export const SEEN_CREDENTIAL_ENV = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const;
+
+function seenCredentialLines(): string[] {
+  const record = (name: string): string =>
+    `  if [ -n "\${${name}+x}" ]; then printf '%s' "$${name}" > "$FAKE_ENV_SEEN/${name}"; fi`;
+  return ['if [ -n "$FAKE_ENV_SEEN" ]; then', ...SEEN_CREDENTIAL_ENV.map(record), 'fi'];
+}
+
+export function writeFailingTool(dir: string, name: string): void {
+  const bin = join(dir, name);
+  writeFileSync(bin, '#!/bin/sh\nexit 1\n');
+  chmodSync(bin, 0o755);
+}
 
 export const HANGING_WORKFLOW = `schemaVersion: 1
 id: hang
@@ -22,6 +37,7 @@ export function writeFakeClaude(dir: string, version = FAKE_CLAUDE_VERSION): str
     [
       '#!/bin/sh',
       `case " $* " in *" --version "*) echo "${version} (Claude Code)"; exit 0;; esac`,
+      ...seenCredentialLines(),
       'prompt=$(cat)',
       'case "$prompt" in',
       '  BUILD*)',

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 
 import type { RunEvent } from '../contracts/run-events.js';
 import { createHarnessResolver, type HarnessResolver } from '../harness/registry.js';
+import type { CredentialRequest } from '../harness/types.js';
 import { BUNDLED_WORKFLOWS_DIR } from '../runner/bundled.js';
 import { type CheckpointState, loadCheckpoint } from '../runner/checkpoint.js';
 import { fileEventSink, safeSummary, safeUrl } from '../runner/events.js';
@@ -11,7 +12,7 @@ import { RUN_SCRATCH_DIR } from '../runner/git.js';
 import { createGithubClient, parseRepoSlug, repoSlugFromRemote, type WorkflowGithubClient } from '../runner/github.js';
 import { parseDeadline } from '../runner/limits.js';
 import { loadWorkflowSource, type WorkflowFetch } from '../runner/loader.js';
-import { resolveWorkflow, type WorkflowBundle } from '../runner/resolver.js';
+import { type ResolvedWorkflow, resolveWorkflow, type WorkflowBundle } from '../runner/resolver.js';
 import { INTERRUPTED_REASON, newRunId, type RunHandle, runWorkflow, type RunWorkflowResult } from '../runner/runner.js';
 import { createStubGithub, stubPusher } from '../runner/stub-github.js';
 import type { WorkflowWork } from '../runner/template.js';
@@ -100,6 +101,26 @@ export async function loadBundle(workflow: string | undefined, deps: WorkflowCli
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
   return resolveWorkflow(source, BUNDLED_WORKFLOWS_DIR);
+}
+
+function workflowAgents(workflow: ResolvedWorkflow): Array<CredentialRequest & { harness: string }> {
+  return workflow.steps.flatMap((step) => [
+    ...(step.kind === 'agent' ? [step.agent] : []),
+    ...(step.gates ?? []).flatMap((gate) => (gate.type === 'review' ? [gate.agent] : [])),
+  ]);
+}
+
+export function credentialProblem(workflow: ResolvedWorkflow, harnessFor: HarnessResolver): string | undefined {
+  const seen = new Set<string>();
+  for (const agent of workflowAgents(workflow)) {
+    const request: CredentialRequest = agent.subagents ? { subagents: agent.subagents } : {};
+    const key = `${agent.harness}:${(agent.subagents ?? []).length > 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const check = harnessFor(agent.harness).credentials?.(request);
+    if (check && !check.ready) return `${agent.harness}: ${check.problem}`;
+  }
+  return undefined;
 }
 
 function readBrief(path: string): WorkflowWork {
@@ -232,6 +253,9 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
       flags.workflow ?? (resumeState ? workflowFlagFromSource(resumeState.workflowSource) : undefined),
       deps,
     );
+    const harnessFor = deps.harnessFor ?? createHarnessResolver({ stubAll: flags.stub === true });
+    const problem = credentialProblem(bundle.workflow, harnessFor);
+    if (problem !== undefined) throw new WorkflowUsageError(problem);
     const repoDir = resumeState?.repoDir ?? repoDirFor(flags, cwd);
     const slug =
       flags.repo ?? resumeState?.repo ?? repoSlugFromRemote(gitOut(repoDir, ['remote', 'get-url', 'origin']) ?? '');
@@ -265,7 +289,7 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
       eventsPath,
       ...(flags.stateDir ? { stateDir: resolve(cwd, flags.stateDir) } : {}),
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
-      harnessFor: deps.harnessFor ?? createHarnessResolver({ stubAll: flags.stub === true }),
+      harnessFor,
       ...(github ? { github } : {}),
       ...(flags.stub ? { push: stubPusher } : {}),
       runId,

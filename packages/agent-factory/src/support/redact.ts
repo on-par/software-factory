@@ -1,3 +1,5 @@
+import { HARNESS_CREDENTIAL_ENV } from './credential-env.js';
+
 const SECRET = '<secret>';
 
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -42,13 +44,18 @@ const SECRET_ENV_MIN_CHARS = 8;
 
 export function secretEnvValues(env: NodeJS.ProcessEnv): string[] {
   const values = Object.entries(env)
-    .filter(([name, value]) => SECRET_ENV_NAME.test(name) && (value?.trim().length ?? 0) >= SECRET_ENV_MIN_CHARS)
+    .filter(([name]) => HARNESS_CREDENTIAL_ENV.includes(name) || SECRET_ENV_NAME.test(name))
+    .filter(([, value]) => (value?.trim().length ?? 0) >= SECRET_ENV_MIN_CHARS)
     .map(([, value]) => (value ?? '').trim());
   return [...new Set(values)].sort((a, b) => b.length - a.length);
 }
 
+export function redactSecretValues(input: string, env: NodeJS.ProcessEnv = process.env): string {
+  return secretEnvValues(env).reduce((text, value) => text.split(value).join(SECRET), input);
+}
+
 function redactKnownSecrets(input: string, env: NodeJS.ProcessEnv): string {
-  const exact = secretEnvValues(env).reduce((text, value) => text.split(value).join(SECRET), input);
+  const exact = redactSecretValues(input, env);
   return SECRET_PATTERNS.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), exact);
 }
 

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 
 import { z } from 'zod';
 
+import { redactSecretValues } from '../support/redact.js';
 import { git, snapshotCommit } from './git.js';
 
 const Sha = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/, 'must be a full commit sha');
@@ -46,6 +47,12 @@ export const CheckpointStateSchema = z.strictObject({
 export type CheckpointState = z.infer<typeof CheckpointStateSchema>;
 export type CheckpointInput = Omit<CheckpointState, 'version' | 'headSha' | 'wip'>;
 
+function workWithoutSecrets(work: CheckpointState['work']): CheckpointState['work'] {
+  return Object.fromEntries(
+    Object.entries(work).map(([key, value]) => [key, typeof value === 'string' ? redactSecretValues(value) : value]),
+  ) as CheckpointState['work'];
+}
+
 export function wipRef(runId: string): string {
   return `refs/factory/wip/${runId}`;
 }
@@ -67,7 +74,7 @@ export async function saveCheckpoint(
   const parsed = CheckpointStateSchema.safeParse({ version: 1, ...input, headSha, wip: { ref, sha } });
   if (!parsed.success) throw new Error(`cannot save checkpoint: ${parsed.error.issues[0].message}`);
   const state = parsed.data;
-  writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  writeFileSync(stateFile, `${JSON.stringify({ ...state, work: workWithoutSecrets(state.work) }, null, 2)}\n`);
   return { state, ref, sha };
 }
 

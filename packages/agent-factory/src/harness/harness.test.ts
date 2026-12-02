@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTempDirs } from '../support/temp-dirs.js';
+import { FAKE_OAUTH_TOKEN } from '../test-support/fake-agent.js';
 import {
   claudeArgv,
   ClaudeCliHarness,
@@ -111,6 +112,7 @@ describe('ClaudeCliHarness against a fake claude CLI', () => {
   });
 
   it('checks the CLI version before a sub-agent step and warns that it runs without safe mode', async () => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', FAKE_OAUTH_TOKEN);
     const subagents = [{ name: 'reader', description: 'reads', prompt: 'read' }];
     const fresh = await temps.make('agent-factory-claude-');
     const ok = new ClaudeCliHarness();

@@ -13,7 +13,7 @@ import {
 } from '../test-support/workflow-fixtures.js';
 import { MIN_SUBAGENT_CLI_VERSION, NO_SAFE_MODE_NOTICE } from '../harness/claude-cli.js';
 import { createHarnessResolver } from '../harness/registry.js';
-import { writeFakeClaude } from '../test-support/fake-agent.js';
+import { FAKE_OAUTH_TOKEN, writeFakeClaude } from '../test-support/fake-agent.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -259,7 +259,7 @@ steps:
       repoDir,
       work,
       harnessFor: createHarnessResolver(),
-      env: { PATH: `${tools}:${process.env.PATH ?? ''}` },
+      env: { PATH: `${tools}:${process.env.PATH ?? ''}`, CLAUDE_CODE_OAUTH_TOKEN: FAKE_OAUTH_TOKEN },
     });
   }
 

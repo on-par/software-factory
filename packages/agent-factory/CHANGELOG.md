@@ -8,6 +8,7 @@ All notable changes to `@on-par/agent-factory` are recorded here. The package is
 
 - First version of the isolated workflow runner and its `agent-factory` bin: `workflow run`, `validate`, `show` and `events`, and `--version --json`. It runs a versioned workflow (ordered agent, checks and ship steps with gates and bounded rework) against one issue or brief and streams v1 NDJSON events. It keeps red-base detection, step checkpoints with `--resume`, and project checks as ordinary command gates.
 - Workflow v1 and run event v1 contracts (zod, with JSON Schema in `schemas/`), the bundled `default` and `advisor` workflows, and the `claude-cli`, `codex-cli` and `stub` harnesses. `claude-cli` passes a step's sub-agents with `--agents`.
+- The `claude-cli` and `codex-cli` harnesses accept the agent credentials the software-factory CLI accepts, under the same names and in the same order: `ANTHROPIC_API_KEY`, then `CLAUDE_CODE_OAUTH_TOKEN`, then a stored Claude Code login; `CODEX_API_KEY`, then a `codex login`. A run checks them before any agent starts and exits 2 with the software-factory message when nothing usable is set; `--version --json` reports each harness's credential by name.
 - `--stub` for a no-cost end-to-end run, and an import-boundary check (`npm run check:boundaries` plus a lint rule) that keeps the package free of imports from the rest of the monorepo.
 
 ### Security
@@ -17,6 +18,7 @@ All notable changes to `@on-par/agent-factory` are recorded here. The package is
 - Sub-agent steps run with an empty agent config directory, no setting sources, hooks off and no MCP servers, after a CLI version check, and emit a `warn` event. Sub-agents can carry a `tools` allowlist or `readOnly`.
 - `--repo`, `--clone`, checkpoint fields, GitHub request parts and workflow URLs are validated before they reach `git` or the network. Template scanning and slugs run in linear time.
 - Redaction covers URL credentials and the values of secret-looking environment variables; events carry no absolute local paths or raw agent CLI output. `url` and `path` fields skip the long-key rule, so pull request URLs and relative paths are reported intact, and `GIT_AUTHOR_*` values are no longer treated as secrets.
+- The exact values of `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY` and `OPENAI_API_KEY` are redacted by name, and are replaced with `<secret>` in the title and body stored in `state.json`, in the work branch name and in the pull request title and body.
 - The boundary check also rejects local dependency sources, non-literal dynamic loads, escaping `tsconfig` fields and vitest aliases.
 
 ### Changed

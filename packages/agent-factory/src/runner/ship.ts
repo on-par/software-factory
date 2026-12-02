@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 
+import { redactSecretValues } from '../support/redact.js';
 import { commitAll, commitsAhead, git, gitNetwork } from './git.js';
 import type { BranchPusher, WorkflowGithub, WorkflowPr } from './ports.js';
 import type { WorkflowWork } from './template.js';
@@ -19,7 +20,7 @@ export const defaultBranchPusher: BranchPusher = async (cwd, branch) => {
 };
 
 export function prTitle(work: WorkflowWork): string {
-  return work.issue === undefined ? work.title : `${work.title} (#${work.issue})`;
+  return redactSecretValues(work.issue === undefined ? work.title : `${work.title} (#${work.issue})`);
 }
 
 export function prBody(input: {
@@ -35,7 +36,7 @@ export function prBody(input: {
       ? ''
       : `\n\n## Spec\n\n${spec.length > SPEC_BODY_MAX_CHARS ? `${spec.slice(0, SPEC_BODY_MAX_CHARS)}\n\n(truncated)` : spec}`;
   const footer = `Opened by the factory workflow runner: workflow \`${input.workflowId}\` (sha256 ${input.workflowSha.slice(0, 12)}).`;
-  return `${lead}${specSection}\n\n---\n\n${footer}\n`;
+  return redactSecretValues(`${lead}${specSection}\n\n---\n\n${footer}\n`);
 }
 
 export interface ShipInput {

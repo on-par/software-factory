@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 import type { RunFailureKind, RunOutcomeKind } from '../contracts/run-events.js';
 import type { HarnessResolver } from '../harness/registry.js';
 import { killActiveCommands } from '../support/exec.js';
+import { redactSecretValues } from '../support/redact.js';
 import { slugify } from '../support/slug.js';
 import { packageVersion } from '../support/version.js';
 import { type CheckpointState, restoreCheckpoint, saveCheckpoint } from './checkpoint.js';
@@ -109,7 +110,7 @@ const WORK_BRANCH_PREFIX = 'factory/';
 
 export function workflowBranch(work: WorkflowWork): string {
   const key = work.issue === undefined ? 'brief' : String(work.issue);
-  return `${WORK_BRANCH_PREFIX}${key}-${slugify(work.title) || 'work'}`;
+  return `${WORK_BRANCH_PREFIX}${key}-${slugify(redactSecretValues(work.title)) || 'work'}`;
 }
 
 async function branchExists(repoDir: string, branch: string): Promise<boolean> {
