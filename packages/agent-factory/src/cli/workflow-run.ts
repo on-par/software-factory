@@ -6,7 +6,7 @@ import type { RunEvent } from '../contracts/run-events.js';
 import { createHarnessResolver, type HarnessResolver } from '../harness/registry.js';
 import { BUNDLED_WORKFLOWS_DIR } from '../runner/bundled.js';
 import { type CheckpointState, loadCheckpoint } from '../runner/checkpoint.js';
-import { fileEventSink } from '../runner/events.js';
+import { fileEventSink, safeSummary } from '../runner/events.js';
 import { RUN_SCRATCH_DIR } from '../runner/git.js';
 import { createGithubClient, parseRepoSlug, repoSlugFromRemote, type WorkflowGithubClient } from '../runner/github.js';
 import { parseDeadline } from '../runner/limits.js';
@@ -212,7 +212,7 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
   const report = (outcome: string, reason: string | undefined, pr: string, stateFile: string): void => {
     if (reported) return;
     reported = true;
-    err(`[agent-factory] ${outcome}${reason ? `: ${reason}` : ''}${pr}\n`);
+    err(`[agent-factory] ${safeSummary(`${outcome}${reason ? `: ${reason}` : ''}${pr}`)}\n`);
     err(`[agent-factory] events: ${eventsPath}\n[agent-factory] state: ${stateFile}\n`);
   };
   const signals = watchSignals(

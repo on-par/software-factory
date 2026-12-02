@@ -154,22 +154,42 @@ describe('ClaudeCliHarness against a fake claude CLI', () => {
 
   it('maps a usage-limit failure to a rate-limit step failure with its reset time', async () => {
     const dir = await temps.make('agent-factory-claude-');
-    const env = fakeBin(dir, 'claude', `cat > /dev/null\necho 'Claude AI usage limit reached|1767225600' >&2\nexit 1`);
+    const env = fakeBin(
+      dir,
+      'claude',
+      `cat > /dev/null\necho 'Claude AI usage limit reached|1767225600 for private-detail' >&2\nexit 1`,
+    );
     const error = await new ClaudeCliHarness().run(request(dir, { env })).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HarnessError);
-    expect((error as HarnessError).failure).toMatchObject({ kind: 'rate-limit', resetAt: '2026-01-01T00:00:00.000Z' });
+    expect((error as HarnessError).failure).toEqual({
+      kind: 'rate-limit',
+      message: 'claude exited 1 (rate-limit)',
+      resetAt: '2026-01-01T00:00:00.000Z',
+    });
   });
 
-  it('maps an error envelope and a missing envelope to failures', () => {
+  it('maps an error envelope and a missing envelope to failures without copying the CLI output', () => {
+    const failureOf = (stdout: string): HarnessError => {
+      try {
+        parseClaudeResult(stdout);
+      } catch (e) {
+        return e as HarnessError;
+      }
+      throw new Error('expected a failure');
+    };
     const errorEnvelope =
-      '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Not logged in"}';
-    expect(() => parseClaudeResult(errorEnvelope)).toThrow(/Not logged in/);
-    try {
-      parseClaudeResult(errorEnvelope);
-    } catch (e) {
-      expect((e as HarnessError).failure.kind).toBe('auth');
-    }
-    expect(() => parseClaudeResult('garbage')).toThrow(/no result envelope/);
+      '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Not logged in, key private-detail"}';
+    expect(failureOf(errorEnvelope).failure).toEqual({
+      kind: 'auth',
+      message: 'claude reported error_during_execution (auth)',
+    });
+    expect(failureOf('{"type":"result","subtype":"$(x)","is_error":true,"result":"x"}').failure.message).toBe(
+      'claude reported error (error)',
+    );
+    expect(failureOf('garbage private-detail').failure).toEqual({
+      kind: 'error',
+      message: 'claude printed no result envelope (error)',
+    });
     expect(parseClaudeResult('{"type":"result","result":"ok"}')).toEqual({ output: 'ok' });
   });
 

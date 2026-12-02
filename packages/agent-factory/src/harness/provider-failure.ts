@@ -28,10 +28,14 @@ export function classifyFailure(text: string): ProviderFailure {
   return { kind, message: message || 'the agent CLI failed without output', ...(resetAt ? { resetAt } : {}) };
 }
 
+export function withoutOutput(failure: ProviderFailure, message: string): ProviderFailure {
+  return { kind: failure.kind, message, ...(failure.resetAt ? { resetAt: failure.resetAt } : {}) };
+}
+
 export function commandFailure(cli: string, result: CommandResult, timeoutMs: number): ProviderFailure {
   if (result.timedOut) {
     return { kind: 'timeout', message: `${cli} did not finish within ${Math.round(timeoutMs / 1000)}s` };
   }
   const failure = classifyFailure(`${result.stderr}\n${result.stdout}`);
-  return { ...failure, message: `${cli} exited ${result.exitCode}: ${failure.message}` };
+  return withoutOutput(failure, `${cli} exited ${result.exitCode} (${failure.kind})`);
 }

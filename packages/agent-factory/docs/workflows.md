@@ -210,7 +210,13 @@ Ordering rules (`agent-factory workflow events` checks them):
 - A later `run.started` must carry `resumedFrom`.
 - A step's events sit between its `step.started` and `step.finished`; steps never interleave.
 
-Events carry redacted summaries only, never prompt text or raw tool output.
+Events carry redacted summaries only, never prompt text or raw tool output:
+
+- Every string field is capped at 2,000 characters before it is validated.
+- Free-text fields are redacted: known token formats, `Bearer` values, `key=value` credentials, credentials inside URLs, long key-like strings, and the exact values of environment variables whose names look secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*` and similar).
+- `run.started.workflow.source` is `bundled:<name>`, `env:FACTORY_WORKFLOW_JSON`, `file:<file name>` or the URL without its query. `checkpoint.stateFile` is relative to the checkout. Neither carries an absolute local path.
+- A step failure says which CLI failed and how (`claude exited 1 (rate-limit)`), not what the CLI printed.
+- The final summary line on stderr is redacted the same way.
 
 ## Sub-agents
 

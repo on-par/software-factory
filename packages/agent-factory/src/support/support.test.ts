@@ -157,6 +157,15 @@ describe('text helpers', () => {
     expect(replaceTemplateTokens('a{{x}}b{{y}}c', (t) => t.name.toUpperCase())).toBe('aXbYc');
   });
 
+  it('redacts URL credentials and the exact values of secret environment variables', () => {
+    expect(redactSecrets('clone https://user:p4ss@example.test/r.git and git://tok@host/x', {})).toBe(
+      'clone https://<secret>@example.test/r.git and git://<secret>@host/x',
+    );
+    const env = { MY_DEPLOY_TOKEN: 'plain words here', SHORT_SECRET: 'abc', HOME: 'plain words here too' };
+    expect(redactSecrets('the value is plain words here.', env)).toBe('the value is <secret>.');
+    expect(redactSecrets('abc stays', env)).toBe('abc stays');
+  });
+
   it('quotes shell values, slugs titles and wraps untrusted text so it cannot close its own block', () => {
     expect(shellQuote("it's")).toBe(`'it'\\''s'`);
     expect(slugify('  Add a Hello -- File!  ')).toBe('add-a-hello-file');

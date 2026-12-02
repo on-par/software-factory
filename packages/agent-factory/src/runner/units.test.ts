@@ -34,6 +34,14 @@ describe('RunEventWriter', () => {
     expect(() => writer.emit('log', { level: 'info', message: 'late' })).toThrow(RunEventFinishedError);
   });
 
+  it('caps every free-text field before validation, not only summaries', () => {
+    const lines: string[] = [];
+    const writer = new RunEventWriter({ run: 'r', sink: (line) => lines.push(line) });
+    const event = writer.emit('artifact', { name: 'n'.repeat(5000), path: 'p'.repeat(5000) });
+    expect(event.kind === 'artifact' && event.data.name.length).toBe(SUMMARY_MAX_CHARS);
+    expect(event.kind === 'artifact' && event.data.path?.length).toBe(SUMMARY_MAX_CHARS);
+  });
+
   it('caps summaries', () => {
     expect(safeSummary('x '.repeat(SUMMARY_MAX_CHARS))).toHaveLength(SUMMARY_MAX_CHARS);
   });

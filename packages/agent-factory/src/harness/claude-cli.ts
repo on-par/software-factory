@@ -1,6 +1,6 @@
 import { runCommand } from '../support/exec.js';
 import { createTempDirs } from '../support/temp-dirs.js';
-import { classifyFailure, commandFailure } from './provider-failure.js';
+import { classifyFailure, commandFailure, withoutOutput } from './provider-failure.js';
 import {
   type CodingHarness,
   HarnessError,
@@ -62,10 +62,14 @@ function usageFrom(envelope: ResultEnvelope): HarnessUsage | undefined {
 export function parseClaudeResult(stdout: string): HarnessResult {
   const envelope = envelopeFrom(stdout);
   if (envelope === undefined || typeof envelope.result !== 'string') {
-    throw new HarnessError(classifyFailure(`claude printed no result envelope: ${stdout.slice(-400)}`));
+    const failure = classifyFailure(stdout.slice(-4000));
+    throw new HarnessError(withoutOutput(failure, `claude printed no result envelope (${failure.kind})`));
   }
   if (envelope.is_error === true) {
-    throw new HarnessError(classifyFailure(`${String(envelope.subtype ?? 'error')}: ${envelope.result}`));
+    const subtype =
+      typeof envelope.subtype === 'string' && /^[a-z_]{1,40}$/.test(envelope.subtype) ? envelope.subtype : 'error';
+    const failure = classifyFailure(envelope.result);
+    throw new HarnessError(withoutOutput(failure, `claude reported ${subtype} (${failure.kind})`));
   }
   const usage = usageFrom(envelope);
   return { output: envelope.result, ...(usage ? { usage } : {}) };

@@ -14,15 +14,19 @@ import { redactSecrets } from '../support/redact.js';
 export type RunEventSink = (line: string) => void;
 
 export const SUMMARY_MAX_CHARS = 2000;
-const SANITIZED_KEYS = new Set(['summary', 'message', 'reason', 'source', 'brief']);
+const SANITIZED_KEYS = new Set(['summary', 'message', 'reason', 'source', 'brief', 'label', 'url', 'path']);
+
+function truncate(text: string): string {
+  return text.length > SUMMARY_MAX_CHARS ? `${text.slice(0, SUMMARY_MAX_CHARS - 3)}...` : text;
+}
 
 export function safeSummary(text: string): string {
-  const redacted = redactSecrets(text);
-  return redacted.length > SUMMARY_MAX_CHARS ? `${redacted.slice(0, SUMMARY_MAX_CHARS - 3)}...` : redacted;
+  return truncate(redactSecrets(text));
 }
 
 function sanitize(value: unknown, key?: string): unknown {
-  if (typeof value === 'string') return key !== undefined && SANITIZED_KEYS.has(key) ? safeSummary(value) : value;
+  if (typeof value === 'string')
+    return key !== undefined && SANITIZED_KEYS.has(key) ? safeSummary(value) : truncate(value);
   if (Array.isArray(value)) return value.map((item) => sanitize(item));
   if (typeof value === 'object' && value !== null) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitize(v, k)]));

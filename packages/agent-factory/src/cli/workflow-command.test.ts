@@ -112,6 +112,30 @@ describe('agent-factory workflow run', () => {
     expect(report.events.filter((e) => e.kind === 'run.finished')).toHaveLength(1);
     expect(c.err.join('')).toContain('[agent-factory] 1 run.started');
     expect(c.err.join('')).toContain('outcome=completed');
+    const stream = c.out.join('');
+    expect(stream).not.toContain(repo);
+    expect(report.events[0]).toMatchObject({ data: { workflow: { source: 'file:wf.yaml' } } });
+    expect(report.events.find((e) => e.kind === 'checkpoint')).toMatchObject({
+      data: { stateFile: `.factory/run/${result.runId}/state.json` },
+    });
+  });
+
+  it('redacts secrets in the final summary line on stderr', async () => {
+    const repo = fixtureRepo();
+    writeFileSync(join(repo, 'wf.yaml'), localWorkflow);
+    writeFileSync(join(repo, 'brief.md'), '# Leak\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'add workflow'], { cwd: repo });
+    const token = `ghp_${'z9'.repeat(15)}`;
+    const leaking: CodingHarness = { id: 'stub', run: () => Promise.reject(new Error(`push failed with ${token}`)) };
+    const c = capture();
+    const result = await cmdWorkflowRun(
+      { brief: 'brief.md', workflow: './wf.yaml', events: '-' },
+      { ...c.deps, cwd: repo, harnessFor: () => leaking },
+    );
+    expect(result.outcome).toBe('failed');
+    expect(c.err.join('')).toMatch(/\[agent-factory\] failed: push failed with <secret>/);
+    expect(c.err.join('') + c.out.join('')).not.toContain(token);
   });
 
   it('writes events to a file, stops on a signal and resumes from the checkpoint state file', async () => {

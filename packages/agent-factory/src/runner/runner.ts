@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 
 import type { RunFailureKind, RunOutcomeKind } from '../contracts/run-events.js';
 import type { HarnessResolver } from '../harness/registry.js';
@@ -80,6 +80,24 @@ export function readStandards(repoDir: string): string {
   if (sections.length === 0) return '';
   const text = `## Standards for this repository\n\n${sections.join('\n\n')}`;
   return text.length > STANDARDS_MAX_CHARS ? `${text.slice(0, STANDARDS_MAX_CHARS)}\n\n(truncated)` : text;
+}
+
+export function publicSource(source: string): string {
+  if (source.startsWith('bundled:') || source.startsWith('env:')) return source;
+  if (/^https:\/\//i.test(source)) {
+    try {
+      const url = new URL(source);
+      return `${url.origin}${url.pathname}`;
+    } catch {
+      return 'url';
+    }
+  }
+  return `file:${basename(source)}`;
+}
+
+function publicPath(repoDir: string, path: string): string {
+  const rel = relative(repoDir, path);
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel) ? rel : basename(path);
 }
 
 export function newRunId(now: number): string {
@@ -182,7 +200,7 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
       id: o.bundle.workflow.id,
       name: o.bundle.workflow.name,
       sha256: o.bundle.sha256,
-      source: o.bundle.source,
+      source: publicSource(o.bundle.source),
       steps: o.bundle.workflow.steps.map((step) => ({ id: step.id, kind: step.kind })),
     },
     work: p.work.issue === undefined ? { brief: p.work.title } : { issue: p.work.issue },
@@ -219,7 +237,13 @@ export async function runWorkflow(o: RunWorkflowOptions): Promise<RunWorkflowRes
       stateFile,
     );
     const emitter = reason === 'signal' ? writer : control.events;
-    emitter.emit('checkpoint', { ref: saved.ref, sha: saved.sha, afterStep, stateFile, reason });
+    emitter.emit('checkpoint', {
+      ref: saved.ref,
+      sha: saved.sha,
+      afterStep,
+      stateFile: publicPath(o.repoDir, stateFile),
+      reason,
+    });
   };
   const checkpoint = (afterStep: string, reason: 'step' | 'signal'): Promise<void> =>
     control.serialize(() => saveAndEmit(afterStep, reason));
