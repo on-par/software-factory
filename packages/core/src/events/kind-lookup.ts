@@ -23,7 +23,7 @@ export function severityOf(type: string): LogLevel {
   return severity === 'unknown' ? 'info' : severity;
 }
 
-/** Whether this kind counts toward human-intervention/park KPIs. */
+/** Whether this kind counts toward human-intervention/park metrics. */
 export function isParkKind(type: string): boolean {
   return eventTraitsFor(type).isPark;
 }

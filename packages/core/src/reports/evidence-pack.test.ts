@@ -1,28 +1,21 @@
 import { workKeyFromIssue } from '../work/work-key.js';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { createTempDirs } from '@on-par/factory-core/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderDesignArtifact } from '../design/index.js';
 import type { CheckSummary, FactoryEvent } from '../types/index.js';
 import { gatherEvidencePack, renderEvidencePack } from './evidence-pack.js';
 
-const tempDirs: string[] = [];
+const tempDirs = createTempDirs();
 
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await tempDirs.cleanup();
 });
 
-function mkdtemp(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-evidence-pack-'));
-  tempDirs.push(dir);
-  return dir;
-}
+const mkdtemp = (): string => tempDirs.makeSync('factory-evidence-pack-');
 
 const checkSummary: CheckSummary = {
   failures: 1,
@@ -42,10 +35,12 @@ const events: FactoryEvent[] = [
   { ts: '2026-07-20T10:06:00Z', type: 'ship', issue: '385', msg: 'Starting ship phase' },
 ];
 
+const empty = { issue: workKeyFromIssue(385), events: [], logFiles: [] };
+
 describe('renderEvidencePack', () => {
   it('renders stored evidence outcomes safely, keeps duplicate claims, and omits legacy evidence sections', () => {
     const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(3264),
+      ...empty,
       checkSummary: {
         ...checkSummary,
         results: [
@@ -61,29 +56,24 @@ describe('renderEvidencePack', () => {
           },
         ],
       },
-      events: [],
-      logFiles: [],
     });
     expect(markdown.match(/<summary>Evidence plan<\/summary>/g)).toHaveLength(1);
     expect(markdown).toContain('AC \\`one\\` \\|unsafe\\| [command] PASS: all good');
     expect(markdown).toContain('AC \\`one\\` \\|unsafe\\| [command] SKIP: not allowlisted');
-    const legacy = renderEvidencePack({ issue: workKeyFromIssue(3264), checkSummary, events: [], logFiles: [] });
-    expect(legacy).not.toContain('<summary>Evidence plan</summary>');
+    expect(renderEvidencePack({ ...empty, checkSummary })).not.toContain('<summary>Evidence plan</summary>');
     const skipped = renderEvidencePack({
-      issue: workKeyFromIssue(3264),
+      ...empty,
       checkSummary: {
         ...checkSummary,
         results: [{ checker: 'evidence_plan', result: 'SKIP', details: 'disabled by constitution' }],
       },
-      events: [],
-      logFiles: [],
     });
     expect(skipped).toContain('- disabled by constitution');
   });
 
-  it('renders a full pack with checker verdicts, rework, and logs', () => {
+  it('renders a full pack with checker verdicts, truncated details, rework, failure count, and logs', () => {
     const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(385),
+      ...empty,
       checkSummary,
       reworkRounds: 2,
       events,
@@ -93,54 +83,37 @@ describe('renderEvidencePack', () => {
     expect(markdown).toContain('## 🔎 Evidence pack');
     expect(markdown).toContain('Checkers: 1 pass, 1 fail, 1 skip');
     expect(markdown).toContain('Rework rounds: 2');
+    expect(markdown).toContain('Final result: 1 failure(s) remain');
     expect(markdown).toContain('✅ PASS `compile`');
-    expect(markdown).toContain('❌ FAIL `tests`');
     expect(markdown).toContain('⚪ SKIP `links`');
-    for (const event of events) {
-      expect(markdown).toContain(`${event.type}: ${event.msg}`);
-    }
+    const failLine = markdown.split('\n').find((line) => line.includes('❌ FAIL `tests`'));
+    expect(failLine!.length).toBeLessThan(250);
+    expect(failLine).toContain('…');
+    for (const event of events) expect(markdown).toContain(`${event.type}: ${event.msg}`);
     expect(markdown).toContain('issue-385.build.log');
     expect(markdown).toContain('issue-385.check.log');
+    expect(markdown).not.toContain('Frozen spec');
     expect(markdown.match(/<details>/g)?.length).toBe(4);
     expect(markdown.match(/<\/details>/g)?.length).toBe(4);
   });
 
-  it('truncates long checker details to ~200 characters', () => {
-    const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(385),
-      checkSummary,
-      events: [],
-      logFiles: [],
-    });
-    const failLine = markdown.split('\n').find((line) => line.includes('FAIL `tests`'));
-    expect(failLine).toBeDefined();
-    expect(failLine!.length).toBeLessThan(250);
-    expect(failLine).toContain('…');
-  });
+  it('falls back cleanly when checkSummary, events, logFiles, and design are all absent', () => {
+    const markdown = renderEvidencePack(empty);
 
-  it('falls back cleanly when checkSummary, events, and logFiles are all absent', () => {
-    const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(385),
-      events: [],
-      logFiles: [],
-    });
-
-    expect(markdown).toContain('## 🔎 Evidence pack');
     expect(markdown).toContain('No verification data available.');
     expect(markdown).toContain('No checker results recorded.');
     expect(markdown).toContain('- No per-issue log files found.');
+    expect(markdown).toContain('- No design artifact recorded.');
     expect(markdown).not.toContain('Frozen spec');
     expect(markdown).not.toContain('Event timeline');
-    expect(markdown.length).toBeGreaterThan(0);
   });
 
-  it('preserves rework rounds and shows a final passed verdict when failures are zero (AC-2)', () => {
+  it('shows a final passed verdict when failures are zero (AC-2)', () => {
     const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(385),
+      ...empty,
       checkSummary: { failures: 0, passes: 3, skips: 0, total: 3, results: [] },
       reworkRounds: 1,
       events,
-      logFiles: [],
     });
 
     expect(markdown).toContain('Rework rounds: 1');
@@ -148,58 +121,19 @@ describe('renderEvidencePack', () => {
     expect(markdown).toContain('Final result: all checkers passed');
   });
 
-  it('shows the remaining failure count in the final verdict when failures are non-zero', () => {
-    const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(385),
-      checkSummary,
-      events: [],
-      logFiles: [],
-    });
-
-    expect(markdown).toContain('Final result: 1 failure(s) remain');
-  });
-
-  it('includes designMarkdown in the Design artifact section when provided (#422)', () => {
-    const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(422),
-      events: [],
-      logFiles: [],
-      designMarkdown: '## Design artifact (#422)\n\nRestated problem here.',
-    });
-
-    expect(markdown).toContain('Design artifact');
-    expect(markdown).toContain('- Design artifact has no Behavior contract or Verification plan.');
-    expect(markdown).not.toContain('Restated problem here.');
-  });
-
-  it('falls back when designMarkdown is an empty string', () => {
-    const markdown = renderEvidencePack({ issue: workKeyFromIssue(422), events: [], logFiles: [], designMarkdown: '' });
-
-    expect(markdown).toContain('- Design artifact has no Behavior contract or Verification plan.');
-  });
-
-  it('never renders a Frozen spec section (#2249)', () => {
-    const markdown = renderEvidencePack({
-      issue: workKeyFromIssue(1),
-      checkSummary,
-      reworkRounds: 1,
-      events,
-      logFiles: [],
-    });
-
-    expect(markdown).not.toContain('Frozen spec');
-  });
-
-  it('falls back to "No design artifact recorded." when designMarkdown is absent (#422)', () => {
-    const markdown = renderEvidencePack({ issue: workKeyFromIssue(422), events: [], logFiles: [] });
-
-    expect(markdown).toContain('- No design artifact recorded.');
-  });
+  it.each(['## Design artifact (#422)\n\nRestated problem here.', ''])(
+    'falls back when designMarkdown %j has no kept sections (#422)',
+    (designMarkdown) => {
+      const markdown = renderEvidencePack({ ...empty, designMarkdown });
+      expect(markdown).toContain('- Design artifact has no Behavior contract or Verification plan.');
+      expect(markdown).not.toContain('Restated problem here.');
+    },
+  );
 });
 
 describe('renderEvidencePack — walkthrough (#3623)', () => {
   it('renders byte-identical output when no walkthrough is given and appends a PR walkthrough section when one is', () => {
-    const input = { issue: workKeyFromIssue(385), checkSummary, reworkRounds: 1, events, logFiles: ['a.log'] };
+    const input = { ...empty, checkSummary, reworkRounds: 1, events, logFiles: ['a.log'] };
     const baseline = renderEvidencePack(input);
     expect(renderEvidencePack({ ...input, walkthrough: undefined })).toBe(baseline);
     expect(baseline).not.toContain('PR walkthrough');
@@ -214,15 +148,13 @@ describe('renderEvidencePack — walkthrough (#3623)', () => {
 });
 
 describe('renderEvidencePack — review routing (#1724)', () => {
-  const base = { issue: workKeyFromIssue(1), events: [], logFiles: [] };
-
   it('has no Review routing section when no routing is given', () => {
-    expect(renderEvidencePack(base)).not.toContain('Review routing');
+    expect(renderEvidencePack(empty)).not.toContain('Review routing');
   });
 
   it('lists the floor, gate reason and each fired rule with its paths', () => {
     const md = renderEvidencePack({
-      ...base,
+      ...empty,
       reviewRouting: {
         floor: 'C',
         gated: true,
@@ -233,7 +165,6 @@ describe('renderEvidencePack — review routing (#1724)', () => {
         ],
       },
     });
-    expect(md).toContain('Review routing');
     expect(md).toContain('- Floor: **C**');
     expect(md).toContain('- Gate: held for a human — `classifier:floor:C:workflows`');
     expect(md).toContain('- `workflows` (C): `.github/workflows/ci.yml`, `b.yml`');
@@ -241,7 +172,7 @@ describe('renderEvidencePack — review routing (#1724)', () => {
   });
 
   it('renders an A floor as auto-merge eligible with no rules', () => {
-    const md = renderEvidencePack({ ...base, reviewRouting: { floor: 'A', gated: false, rules: [] } });
+    const md = renderEvidencePack({ ...empty, reviewRouting: { floor: 'A', gated: false, rules: [] } });
     expect(md).toContain('- Floor: **A**');
     expect(md).toContain('- Gate: none — auto-merge eligible');
     expect(md).toContain('- No rules fired.');
@@ -249,7 +180,7 @@ describe('renderEvidencePack — review routing (#1724)', () => {
 
   it('renders a classifier error as unavailable', () => {
     const md = renderEvidencePack({
-      ...base,
+      ...empty,
       reviewRouting: { floor: null, gated: true, reason: 'classifier:error', error: 'boom', rules: [] },
     });
     expect(md).toContain('- Floor: unavailable (classifier error: boom)');
@@ -258,26 +189,18 @@ describe('renderEvidencePack — review routing (#1724)', () => {
 });
 
 describe('gatherEvidencePack', () => {
-  it('reads a spec file, extracts the Goal section, filters events, and lists matching log files', () => {
-    const dir = mkdtemp();
-    const specPath = join(dir, 'issue-7.md');
-    writeFileSync(
-      specPath,
-      [
-        '---',
-        'route: codex',
-        '---',
-        '# Spec: something (#7)',
-        '',
-        '## Goal',
-        'Make the widget spin faster than before.',
-        '',
-        '## Files',
-        'not part of the goal',
-        '',
-      ].join('\n'),
-    );
+  const writeSpec = (name: string, body: string): string => {
+    const specPath = join(mkdtemp(), name);
+    writeFileSync(specPath, body);
+    return specPath;
+  };
 
+  it('extracts no spec body, filters events, and lists matching log files', () => {
+    const specPath = writeSpec(
+      'issue-7.md',
+      '---\nroute: codex\n---\n# Spec: something (#7)\n\n## Goal\nMake the widget spin faster.\n\n## Files\nnot part of the goal\n',
+    );
+    const dir = join(specPath, '..');
     const eventsFile = join(dir, 'events.ndjson');
     writeFileSync(
       eventsFile,
@@ -287,12 +210,10 @@ describe('gatherEvidencePack', () => {
         JSON.stringify({ ts: '2026-07-20T09:06:00Z', type: 'plan', issue: '9', msg: 'other issue' }),
       ].join('\n'),
     );
-
     const logsDir = join(dir, 'logs');
     mkdirSync(logsDir);
-    writeFileSync(join(logsDir, 'issue-7.build.log'), 'log contents');
-    writeFileSync(join(logsDir, 'issue-70.build.log'), 'unrelated issue');
-    writeFileSync(join(logsDir, 'other.log'), 'unrelated file');
+    for (const name of ['issue-7.build.log', 'issue-70.build.log', 'other.log'])
+      writeFileSync(join(logsDir, name), 'x');
 
     const markdown = gatherEvidencePack({
       issue: workKeyFromIssue(7),
@@ -302,7 +223,7 @@ describe('gatherEvidencePack', () => {
       logsDir,
     });
 
-    expect(markdown).not.toContain('Make the widget spin faster than before.');
+    expect(markdown).not.toContain('Make the widget spin faster.');
     expect(markdown).not.toContain('not part of the goal');
     expect(markdown).toContain('check: checked');
     expect(markdown).not.toContain('other issue');
@@ -312,44 +233,23 @@ describe('gatherEvidencePack', () => {
   });
 
   it('falls back cleanly with no throw when all optional paths are omitted', () => {
-    expect(() => gatherEvidencePack({ issue: workKeyFromIssue(385) })).not.toThrow();
     const markdown = gatherEvidencePack({ issue: workKeyFromIssue(385) });
     expect(markdown).toContain('## 🔎 Evidence pack');
     expect(markdown).not.toContain('Frozen spec');
   });
 
-  it('does not render the spec body when the spec has no Goal section', () => {
-    const dir = mkdtemp();
-    const specPath = join(dir, 'issue-8.md');
-    writeFileSync(specPath, '# Spec: no goal section\n\nJust some body text describing the change.\n');
-
+  it('does not render the spec body when the spec has no Goal section, and notes no design artifact', () => {
+    const specPath = writeSpec('issue-8.md', '# Spec: no goal section\n\nJust some body text.\n');
     const markdown = gatherEvidencePack({ issue: workKeyFromIssue(8), specPath });
-
-    expect(markdown).not.toContain('Just some body text describing the change.');
+    expect(markdown).not.toContain('Just some body text.');
+    expect(markdown).toContain('- No design artifact recorded.');
   });
 
   it('picks up a .design.md on disk beside the spec (#422)', () => {
-    const dir = mkdtemp();
-    const specPath = join(dir, 'issue-422.md');
-    writeFileSync(specPath, '---\nroute: codex\n---\n# Spec\n');
+    const specPath = writeSpec('issue-422.md', '---\nroute: codex\n---\n# Spec\n');
     writeFileSync(
-      join(dir, 'issue-422.design.md'),
-      [
-        '## Design artifact (#422)',
-        '',
-        '### Restated problem',
-        '',
-        'Restated problem text.',
-        '',
-        '### Behavior contract',
-        '',
-        '- Contract text.',
-        '',
-        '### Verification plan',
-        '',
-        '- Plan text.',
-        '',
-      ].join('\n'),
+      join(specPath, '..', 'issue-422.design.md'),
+      '## Design artifact (#422)\n\n### Restated problem\n\nRestated problem text.\n\n### Behavior contract\n\n- Contract text.\n\n### Verification plan\n\n- Plan text.\n',
     );
 
     const markdown = gatherEvidencePack({ issue: workKeyFromIssue(422), specPath });
@@ -357,16 +257,6 @@ describe('gatherEvidencePack', () => {
     expect(markdown).toContain('Contract text.');
     expect(markdown).toContain('Plan text.');
     expect(markdown).not.toContain('Restated problem text.');
-  });
-
-  it('falls back to "No design artifact recorded." when no .design.md exists (#422)', () => {
-    const dir = mkdtemp();
-    const specPath = join(dir, 'issue-423.md');
-    writeFileSync(specPath, '---\nroute: codex\n---\n# Spec\n');
-
-    const markdown = gatherEvidencePack({ issue: workKeyFromIssue(423), specPath });
-
-    expect(markdown).toContain('- No design artifact recorded.');
   });
 });
 

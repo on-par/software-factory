@@ -27,45 +27,6 @@ Run only that case with:
 npm run eval -- --stub --filter local-small-first-green --no-judge
 ```
 
-## Local-small scoreboard
-
-The local-small scoreboard is file-based and can run without cloud credentials.
-Collect one JSON row per model/scenario run:
-
-```json
-{
-  "runs": [
-    {
-      "scenario": "local-small-first-green",
-      "runtime": "local-small",
-      "model": "qwen2.5-coder:7b",
-      "patchApplied": true,
-      "testsPassed": true,
-      "diffSize": 5,
-      "repairCount": 0,
-      "durationMs": 900,
-      "reviewerGrade": 9
-    }
-  ]
-}
-```
-
-Render Markdown locally:
-
-```
-npm run local-small-scoreboard -- --input runs.json --output scoreboard.md
-```
-
-Compare against a previous baseline:
-
-```
-npm run local-small-scoreboard -- --input runs.json --baseline baseline-runs.json
-```
-
-The committed baseline input for `--baseline` is
-[`evals/local-small/baseline-runs.json`](local-small/baseline-runs.json) — see
-`docs/research/local-only-baseline-run.md` for the run it records.
-
 ## Weekly prompt regression eval run
 
 The `Weekly Prompt Evals` workflow (`.github/workflows/nightly-evals.yml`) runs

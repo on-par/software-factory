@@ -30,6 +30,23 @@ const TABLE_WITH_GAP = `| Number | Title | Status |
 | [0003](0003-c.md) | Third | Accepted |
 `;
 
+function thrown(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
+function expectIndexError(fn: () => unknown): void {
+  const error = thrown(fn);
+  expect(error).toBeInstanceOf(AdrKitError);
+  expect((error as AdrKitError).code).toBe('index');
+}
+
+const oneRowTable = (row: string) => `| Number | Title | Status |\n| --- | --- | --- |\n${row}\n`;
+
 describe('parseIndexTable', () => {
   it('parses the real docs/adr/README.md table shape', () => {
     const rows = parseIndexTable(REAL_TABLE);
@@ -47,28 +64,15 @@ describe('parseIndexTable', () => {
     expect(parseIndexTable('# No table here\n\nJust prose.\n')).toEqual([]);
   });
 
-  it('unescapes a literal pipe inside a cell', () => {
-    const table = `| Number | Title | Status |
-| --- | --- | --- |
-| [0001](0001-x.md) | A \\| B | Accepted |
-`;
-    expect(parseIndexTable(table)[0].title).toBe('A | B');
-  });
-
-  it('falls back to a bare integer with an empty href when the first cell is not a link', () => {
-    const table = `| Number | Title | Status |
-| --- | --- | --- |
-| 7 | Bare number row | Accepted |
-`;
-    expect(parseIndexTable(table)[0]).toEqual({ number: 7, title: 'Bare number row', status: 'Accepted', href: '' });
-  });
-
-  it('skips a row whose first cell yields no number', () => {
-    const table = `| Number | Title | Status |
-| --- | --- | --- |
-| not-a-number | Skipped row | Accepted |
-`;
-    expect(parseIndexTable(table)).toEqual([]);
+  it.each([
+    [
+      '| [0001](0001-x.md) | A \\| B | Accepted |',
+      [{ number: 1, title: 'A | B', status: 'Accepted', href: '0001-x.md' }],
+    ],
+    ['| 7 | Bare number row | Accepted |', [{ number: 7, title: 'Bare number row', status: 'Accepted', href: '' }]],
+    ['| not-a-number | Skipped row | Accepted |', []],
+  ])('parses %s', (row, expected) => {
+    expect(parseIndexTable(oneRowTable(row))).toEqual(expected);
   });
 });
 
@@ -96,6 +100,8 @@ describe('upsertIndexRow', () => {
       href: '0001-boss-worker-checker-pipeline.md',
     });
     const rows = parseIndexTable(updated);
+    expect(updated.startsWith('# Architecture Decision Records')).toBe(true);
+    expect(updated.trimEnd().endsWith('Trailing text after the table.')).toBe(true);
     expect(rows).toHaveLength(2);
     expect(rows[1]).toEqual({
       number: 4,
@@ -126,61 +132,19 @@ describe('upsertIndexRow', () => {
     expect(twice).toBe(once);
   });
 
-  it('inserts a new row in ascending order when the number is between existing rows', () => {
-    const inserted = upsertIndexRow(TABLE_WITH_GAP, {
-      number: 2,
-      title: 'Second',
-      status: 'Accepted',
-      href: '0002-b.md',
-    });
+  it.each([
+    [TABLE_WITH_GAP, 2, [1, 2, 3]],
+    [REAL_TABLE, 0, [0, 1, 2]],
+    [REAL_TABLE, 9, [1, 2, 9]],
+  ])('inserts new row case %# in ascending order', (table, number, numbers) => {
+    const inserted = upsertIndexRow(table, { number, title: 'New', status: 'Accepted', href: `000${number}-new.md` });
     const rows = parseIndexTable(inserted);
-    expect(rows.map((row) => row.number)).toEqual([1, 2, 3]);
-    expect(rows[1].title).toBe('Second');
-  });
-
-  it('inserts a new lowest-numbered row at the start', () => {
-    const inserted = upsertIndexRow(REAL_TABLE, {
-      number: 0,
-      title: 'Zeroth',
-      status: 'Accepted',
-      href: '0000-zeroth.md',
-    });
-    const rows = parseIndexTable(inserted);
-    expect(rows.map((row) => row.number)).toEqual([0, 1, 2]);
-  });
-
-  it('inserts a new highest-numbered row at the end', () => {
-    const inserted = upsertIndexRow(REAL_TABLE, {
-      number: 9,
-      title: 'Ninth',
-      status: 'Accepted',
-      href: '0009-ninth.md',
-    });
-    const rows = parseIndexTable(inserted);
-    expect(rows.map((row) => row.number)).toEqual([1, 2, 9]);
-  });
-
-  it('leaves text before and after the table unchanged', () => {
-    const updated = upsertIndexRow(REAL_TABLE, {
-      number: 9,
-      title: 'Ninth',
-      status: 'Accepted',
-      href: '0009-ninth.md',
-    });
-    expect(updated.startsWith('# Architecture Decision Records')).toBe(true);
-    expect(updated.trimEnd().endsWith('Trailing text after the table.')).toBe(true);
+    expect(rows.map((row) => row.number)).toEqual(numbers);
+    expect(rows.find((row) => row.number === number)?.title).toBe('New');
   });
 
   it('throws AdrKitError with code index when there is no table', () => {
-    expect(() => upsertIndexRow('# No table\n', { number: 1, title: 'x', status: 'x', href: 'x.md' })).toThrow(
-      AdrKitError,
-    );
-    try {
-      upsertIndexRow('# No table\n', { number: 1, title: 'x', status: 'x', href: 'x.md' });
-      expect.unreachable();
-    } catch (error) {
-      expect((error as AdrKitError).code).toBe('index');
-    }
+    expectIndexError(() => upsertIndexRow('# No table\n', { number: 1, title: 'x', status: 'x', href: 'x.md' }));
   });
 });
 
@@ -208,31 +172,15 @@ describe('buildIndexRows', () => {
     expect(buildIndexRows([file, file])).toHaveLength(2);
   });
 
-  it('names the file when there is no H1', () => {
-    expect(() => buildIndexRows([{ filename: '0003-x.md', source: 'no heading\n' }])).toThrow(/0003-x\.md/);
-    try {
-      buildIndexRows([{ filename: '0003-x.md', source: 'no heading\n' }]);
-    } catch (error) {
-      expect(error).toBeInstanceOf(AdrKitError);
-    }
-  });
-
-  it('names the file when no number is available', () => {
-    expect(() => buildIndexRows([{ filename: 'x.md', source: '# Title\n\n- Status: Accepted\n' }])).toThrow(
-      /x\.md: ADR has no number/,
-    );
-  });
-
-  it('names the file when the title is empty', () => {
-    expect(() => buildIndexRows([{ filename: '0004-x.md', source: '# ADR-0004:   \n\n- Status: Accepted\n' }])).toThrow(
-      /0004-x\.md/,
-    );
-  });
-
-  it('names the file when the status is missing', () => {
-    expect(() => buildIndexRows([{ filename: '0005-x.md', source: '# ADR-0005: T\n\nbody\n' }])).toThrow(
-      /0005-x\.md: ADR has no Status line/,
-    );
+  it.each([
+    ['0003-x.md', 'no heading\n', /0003-x\.md/],
+    ['x.md', '# Title\n\n- Status: Accepted\n', /x\.md: ADR has no number/],
+    ['0004-x.md', '# ADR-0004:   \n\n- Status: Accepted\n', /0004-x\.md/],
+    ['0005-x.md', '# ADR-0005: T\n\nbody\n', /0005-x\.md: ADR has no Status line/],
+  ])('names %s when its ADR is malformed', (filename, source, message) => {
+    const error = thrown(() => buildIndexRows([{ filename, source }]));
+    expect(error).toBeInstanceOf(AdrKitError);
+    expect((error as Error).message).toMatch(message);
   });
 });
 
@@ -262,12 +210,7 @@ describe('replaceIndexBlock', () => {
     ['duplicate end', `${ADR_INDEX_START}\n${ADR_INDEX_END}\n${ADR_INDEX_END}\n`],
     ['end before start', `${ADR_INDEX_END}\n${ADR_INDEX_START}\n`],
   ])('throws an index error for %s', (_name, markdown) => {
-    expect(() => replaceIndexBlock(markdown, table)).toThrow(AdrKitError);
-    try {
-      replaceIndexBlock(markdown, table);
-    } catch (error) {
-      expect((error as AdrKitError).code).toBe('index');
-    }
+    expectIndexError(() => replaceIndexBlock(markdown, table));
   });
 
   it('adds exactly one row, in number order, when a new ADR appears', () => {
@@ -315,17 +258,13 @@ describe('diffIndexRows', () => {
 });
 
 describe('renderIndexTable escaping', () => {
-  it('escapes pipes so parseIndexTable round-trips', () => {
-    const rows = [{ number: 1, title: 'A | B', status: 'Accepted | x', href: '0001-a.md' }];
+  it.each([
+    ['A | B', 'Accepted | x', 'A \\| B'],
+    ['C:\\dir\\ | a\\|b ends\\', 'Accepted', 'C:\\\\dir\\\\ \\| a\\\\\\|b ends\\\\'],
+  ])('escapes %s so parseIndexTable round-trips', (title, status, escaped) => {
+    const rows = [{ number: 1, title, status, href: '0001-a.md' }];
     const table = renderIndexTable(rows);
-    expect(table).toContain('A \\| B');
-    expect(parseIndexTable(table)).toEqual(rows);
-  });
-
-  it('escapes backslashes so a title with \\ and | round-trips', () => {
-    const rows = [{ number: 1, title: 'C:\\dir\\ | a\\|b ends\\', status: 'Accepted', href: '0001-a.md' }];
-    const table = renderIndexTable(rows);
-    expect(table).toContain('C:\\\\dir\\\\ \\| a\\\\\\|b ends\\\\');
+    expect(table).toContain(escaped);
     expect(parseIndexTable(table)).toEqual(rows);
   });
 

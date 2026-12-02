@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { collectDesignDiff, type DiffRunner } from '../checkers/design-smells.js';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import { phaseOfCostEntry } from '../kpis/index.js';
+import { phaseOfTask } from '../harness/phase.js';
 import { ModelRouter } from '../router/index.js';
 import type { SandboxPolicy } from '../sandbox/index.js';
 import { StubModelExecutor } from '../router/stub.js';
@@ -139,7 +139,7 @@ describe('classifyPrShadow', () => {
     await classifyPrShadow(input(router, { onLog: (m) => lines.push(m), sandbox }), deps);
     expect(seen[0]).toMatchObject({ sandbox });
     expect(rows).toHaveLength(1);
-    expect(phaseOfCostEntry({ ...(rows[0] as Omit<CostEntry, 'issue' | 'ts'>), issue: '1', ts: '' })).toBe('ship');
+    expect(phaseOfTask(rows[0].task)).toBe('ship');
     expect(lines.length).toBeGreaterThan(0);
   });
 

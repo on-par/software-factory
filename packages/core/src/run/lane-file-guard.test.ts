@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { Octokit } from '@octokit/rest';
@@ -7,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fakeOctokit } from '../test-support/index.js';
 import { recordArgs } from '../test-support/recorders.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import type { DesignArtifact } from '../types/index.js';
 import {
   createGithubLaneClaimStalenessProbe,
@@ -17,171 +17,75 @@ import {
 } from './lane-file-guard.js';
 import { workKeyFromIssue } from '../work/work-key.js';
 
-const tempDirs = new Set<string>();
-
-afterEach(async () => {
-  for (const dir of tempDirs) await rm(dir, { recursive: true, force: true });
-  tempDirs.clear();
-});
+const temp = createTempDirs();
+afterEach(() => temp.cleanup());
 
 async function tmpFile(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'lane-file-guard-test-'));
-  tempDirs.add(dir);
-  return join(dir, 'lane-files.json');
+  return join(await temp.make('lane-file-guard-test-'), 'lane-files.json');
 }
 
-function baseDesign(overrides: Partial<Pick<DesignArtifact, 'targetTypes' | 'signatures'>> = {}) {
-  return {
-    targetTypes: [],
-    signatures: [],
-    ...overrides,
-  };
-}
+const sig = (file: string) => ({ symbol: 'foo', file, signature: '() => void' });
+
+type Target = DesignArtifact['targetTypes'][number];
+const target = (file: string, kind: Target['kind']): Target => ({ name: 'Foo', file, kind });
 
 describe('touchedFilesFrom', () => {
-  it('dedups repeated files across targetTypes and signatures', () => {
-    const files = touchedFilesFrom(
-      baseDesign({
-        targetTypes: [{ name: 'Foo', file: 'src/a.ts', kind: 'changed' }],
-        signatures: [{ symbol: 'foo', file: 'src/a.ts', signature: '() => void' }],
-      }),
-    );
-    expect(files).toEqual(['src/a.ts']);
-  });
-
-  it('excludes a targetTypes entry with kind: read', () => {
-    const files = touchedFilesFrom(
-      baseDesign({
-        targetTypes: [{ name: 'Foo', file: 'src/read-only.ts', kind: 'read' }],
-      }),
-    );
-    expect(files).toEqual([]);
-  });
-
-  it('includes targetTypes entries with kind changed or added', () => {
-    const files = touchedFilesFrom(
-      baseDesign({
-        targetTypes: [
-          { name: 'Foo', file: 'src/changed.ts', kind: 'changed' },
-          { name: 'Bar', file: 'src/added.ts', kind: 'added' },
-        ],
-      }),
-    );
-    expect(files.sort()).toEqual(['src/added.ts', 'src/changed.ts']);
-  });
-
-  it('includes every signatures entry regardless of kind (signatures has no kind field)', () => {
-    const files = touchedFilesFrom(
-      baseDesign({
-        signatures: [{ symbol: 'foo', file: 'src/sig.ts', signature: '() => void' }],
-      }),
-    );
-    expect(files).toEqual(['src/sig.ts']);
+  it.each<[string, Target[], ReturnType<typeof sig>[], string[]]>([
+    ['dedups across targetTypes and signatures', [target('src/a.ts', 'changed')], [sig('src/a.ts')], ['src/a.ts']],
+    ['excludes kind: read', [target('src/r.ts', 'read')], [], []],
+    [
+      'includes kind changed or added',
+      [target('src/changed.ts', 'changed'), target('src/added.ts', 'added')],
+      [],
+      ['src/added.ts', 'src/changed.ts'],
+    ],
+    ['includes every signatures entry', [], [sig('src/sig.ts')], ['src/sig.ts']],
+  ])('%s', (_name, targetTypes, signatures, expected) => {
+    expect(touchedFilesFrom({ targetTypes, signatures }).sort()).toEqual(expected);
   });
 });
 
 describe('LaneFileGuard', () => {
-  it('findCollision returns the colliding issue+file when another repo-scoped claim overlaps', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
+  it.each([
+    ['acme/repo', 200, ['src/shared.ts', 'src/other.ts'], { issue: '100', file: 'src/shared.ts' }],
+    ['acme/repo', 200, ['src/unrelated.ts'], undefined],
+    ['acme/repo', 100, ['src/shared.ts'], undefined],
+    ['acme/repo-b', 200, ['src/shared.ts'], undefined],
+  ] as const)('findCollision(%s, #%s, %j) against a #100 claim in acme/repo', async (repo, issue, files, expected) => {
+    const guard = new LaneFileGuard(await tmpFile());
     await guard.register('acme/repo', workKeyFromIssue(100), ['src/shared.ts']);
-    const collision = await guard.findCollision('acme/repo', workKeyFromIssue(200), ['src/shared.ts', 'src/other.ts']);
-
-    expect(collision).toEqual({ issue: '100', file: 'src/shared.ts' });
+    expect(await guard.findCollision(repo, workKeyFromIssue(issue), [...files])).toEqual(expected);
   });
 
-  it('findCollision returns undefined for a disjoint file set', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
-    await guard.register('acme/repo', workKeyFromIssue(100), ['src/shared.ts']);
-    const collision = await guard.findCollision('acme/repo', workKeyFromIssue(200), ['src/unrelated.ts']);
-
-    expect(collision).toBeUndefined();
-  });
-
-  it('findCollision excludes the same repo+issue that registered the claim', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
-    await guard.register('acme/repo', workKeyFromIssue(100), ['src/shared.ts']);
-    const collision = await guard.findCollision('acme/repo', workKeyFromIssue(100), ['src/shared.ts']);
-
-    expect(collision).toBeUndefined();
-  });
-
-  it('findCollision is scoped to a single repo — an overlapping file in a different repo does not collide', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
-    await guard.register('acme/repo-a', workKeyFromIssue(100), ['src/shared.ts']);
-    const collision = await guard.findCollision('acme/repo-b', workKeyFromIssue(200), ['src/shared.ts']);
-
-    expect(collision).toBeUndefined();
-  });
-
-  it('register is a no-op for an empty file set', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
+  it('register is a no-op for an empty file set; release frees a path and tolerates no claim', async () => {
+    const guard = new LaneFileGuard(await tmpFile());
     await guard.register('acme/repo', workKeyFromIssue(100), []);
-    const collision = await guard.findCollision('acme/repo', workKeyFromIssue(200), []);
-
-    expect(collision).toBeUndefined();
-  });
-
-  it('release makes a previously-claimed path claimable again', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
+    expect(await guard.findCollision('acme/repo', workKeyFromIssue(200), [])).toBeUndefined();
     await guard.register('acme/repo', workKeyFromIssue(100), ['src/shared.ts']);
     await guard.release('acme/repo', workKeyFromIssue(100));
-    const collision = await guard.findCollision('acme/repo', workKeyFromIssue(200), ['src/shared.ts']);
-
-    expect(collision).toBeUndefined();
-  });
-
-  it('release on a repo+issue with no claim is a no-op that does not throw', async () => {
-    const file = await tmpFile();
-    const guard = new LaneFileGuard(file);
-
+    expect(await guard.findCollision('acme/repo', workKeyFromIssue(200), ['src/shared.ts'])).toBeUndefined();
     await expect(guard.release('acme/repo', workKeyFromIssue(999))).resolves.toBeUndefined();
   });
 
-  it('releaseIssue removes the issue claims across repos and leaves others alone', async () => {
-    const guard = new LaneFileGuard(await tmpFile());
-    await guard.register('acme/repo', workKeyFromIssue(100), ['src/a.ts']);
-    await guard.register('other/repo', workKeyFromIssue(100), ['src/b.ts']);
-    await guard.register('acme/repo', workKeyFromIssue(200), ['src/a.ts']);
-
-    await expect(guard.releaseIssue(workKeyFromIssue(100))).resolves.toBe(true);
-
-    expect(await guard.findCollision('acme/repo', workKeyFromIssue(300), ['src/b.ts'])).toBeUndefined();
-    expect(await guard.findCollision('acme/repo', workKeyFromIssue(300), ['src/a.ts'])).toEqual({
-      issue: '200',
-      file: 'src/a.ts',
-    });
-  });
-
-  it('claimsForIssue returns the issue claims across repos without changing the file', async () => {
+  it('claimsForIssue reads without writing; releaseIssue removes the issue claims across repos only', async () => {
     const file = await tmpFile();
     const guard = new LaneFileGuard(file);
     await guard.register('acme/repo', workKeyFromIssue(100), ['src/a.ts']);
     await guard.register('other/repo', workKeyFromIssue(100), ['src/b.ts']);
     await guard.register('acme/repo', workKeyFromIssue(200), ['src/a.ts']);
     const before = await readFile(file, 'utf-8');
-
     const claims = await guard.claimsForIssue(workKeyFromIssue(100));
-
     expect(claims.map((c) => c.repo).sort()).toEqual(['acme/repo', 'other/repo']);
     expect(await guard.claimsForIssue(workKeyFromIssue(999))).toEqual([]);
     expect(await readFile(file, 'utf-8')).toBe(before);
-  });
 
-  it('releaseIssue resolves false when the issue has no claim', async () => {
-    const guard = new LaneFileGuard(await tmpFile());
+    await expect(guard.releaseIssue(workKeyFromIssue(100))).resolves.toBe(true);
     await expect(guard.releaseIssue(workKeyFromIssue(999))).resolves.toBe(false);
+    expect(await guard.findCollision('acme/repo', workKeyFromIssue(300), ['src/b.ts'])).toBeUndefined();
+    expect(await guard.findCollision('acme/repo', workKeyFromIssue(300), ['src/a.ts'])).toEqual({
+      issue: '200',
+      file: 'src/a.ts',
+    });
   });
 });
 
@@ -220,53 +124,44 @@ describe('LaneFileGuard stale claims', () => {
     expect(listCalls).toEqual([]);
   });
 
-  it('reaps a claim whose holder factory PR is merged (pr-merged)', async () => {
+  it.each([
+    ['2026-01-01T00:00:00Z', 'pr-merged'],
+    [null, 'pr-closed'],
+  ])('reaps a claim whose holder factory PR is closed (merged_at %s -> %s)', async (merged_at, reason) => {
     const { guard, listCalls, events, check } = await setup({ state: 'open', labels: [], title: 'Do thing' }, [
-      { state: 'closed', merged_at: '2026-01-01T00:00:00Z' },
+      { state: 'closed', merged_at },
     ]);
     await expect(check()).resolves.toBeUndefined();
     expect(await guard.claimsForIssue(workKeyFromIssue(1))).toEqual([]);
     expect(events[0][1]).toContain('#1');
-    expect(events[0][1]).toContain('pr-merged');
+    expect(events[0][1]).toContain(reason);
     expect(listCalls[0]?.[0]).toMatchObject({ head: 'acme:factory/1-do-thing', state: 'all' });
   });
 
-  it('reaps a claim whose holder factory PR is closed unmerged (pr-closed)', async () => {
-    const { guard, events, check } = await setup({ state: 'open', labels: [], title: 'Do thing' }, [
-      { state: 'closed', merged_at: null },
-    ]);
-    await expect(check()).resolves.toBeUndefined();
-    expect(await guard.claimsForIssue(workKeyFromIssue(1))).toEqual([]);
-    expect(events[0][1]).toContain('pr-closed');
-  });
-
-  it('keeps a claim whose holder is an open factory:in-progress issue even when its PR is closed', async () => {
-    const { guard, events, check } = await setup(
-      { state: 'open', labels: [{ name: 'factory:in-progress' }], title: 'Do thing' },
+  it.each([
+    [
+      'an open factory:in-progress holder with a closed PR',
+      [{ name: 'factory:in-progress' }],
       [{ state: 'closed', merged_at: null }],
-    );
+    ],
+    [
+      'a live claim-expires lease',
+      [`factory:claim-expires:${Math.floor(Date.now() / 1000) + 3600}`],
+      [{ state: 'closed', merged_at: null }],
+    ],
+    [
+      'an open PR',
+      [],
+      [
+        { state: 'open', merged_at: null },
+        { state: 'closed', merged_at: null },
+      ],
+    ],
+  ])('keeps a claim for %s', async (_name, labels, prs) => {
+    const { guard, events, check } = await setup({ state: 'open', labels, title: 'Do thing' }, prs);
     await expect(check()).resolves.toEqual({ issue: '1', file: 'a.swift' });
     expect(await guard.claimsForIssue(workKeyFromIssue(1))).toHaveLength(1);
     expect(events).toEqual([]);
-  });
-
-  it('keeps a claim whose holder carries a live claim-expires lease', async () => {
-    const future = Math.floor(Date.now() / 1000) + 3600;
-    const { guard, check } = await setup(
-      { state: 'open', labels: [`factory:claim-expires:${future}`], title: 'Do thing' },
-      [{ state: 'closed', merged_at: null }],
-    );
-    await expect(check()).resolves.toEqual({ issue: '1', file: 'a.swift' });
-    expect(await guard.claimsForIssue(workKeyFromIssue(1))).toHaveLength(1);
-  });
-
-  it('keeps a claim when the holder has an open PR', async () => {
-    const { guard, check } = await setup({ state: 'open', labels: [], title: 'Do thing' }, [
-      { state: 'open', merged_at: null },
-      { state: 'closed', merged_at: null },
-    ]);
-    await expect(check()).resolves.toEqual({ issue: '1', file: 'a.swift' });
-    expect(await guard.claimsForIssue(workKeyFromIssue(1))).toHaveLength(1);
   });
 
   it('keeps a claim when no PR is found and the recorded pid is alive', async () => {
@@ -358,34 +253,30 @@ describe('LaneFileGuard.sweepStale', () => {
     return fakeOctokit({ 'issues.get': get, 'pulls.list': list }).octokit as Pick<Octokit, 'rest'>;
   }
 
-  it('sweepStale reaps a claim whose holder PR is merged and emits lane_file_claim_reaped naming #1', async () => {
-    const { guard, events, log } = await seed(1);
-    const octokit = guardOctokit({ state: 'open', labels: [], title: 'Do thing' }, [
-      { state: 'closed', merged_at: '2026-01-01T00:00:00Z' },
-    ]);
-    const reaped = await guard.sweepStale({
-      isStale: createGithubLaneClaimStalenessProbe({ octokit, branchPrefix: 'factory' }),
-      log,
-    });
-    expect(await guard.claimsForIssue(workKeyFromIssue(1))).toEqual([]);
-    expect(reaped).toHaveLength(1);
-    expect(reaped[0]).toMatchObject({ claim: { issue: '1' }, reason: 'pr-merged' });
-    expect(events).toHaveLength(1);
-    expect(events[0][0]).toBe('lane_file_claim_reaped');
-    expect(events[0][1]).toContain('#1');
-    expect(events[0][1]).toContain('pr-merged');
-  });
-
-  it('sweepStale reaps a claim whose holder issue is closed', async () => {
-    const { guard, events, log } = await seed(1);
-    const octokit = guardOctokit({ state: 'closed', labels: [], title: 'X' });
-    await guard.sweepStale({
-      isStale: createGithubLaneClaimStalenessProbe({ octokit, branchPrefix: 'factory' }),
-      log,
-    });
-    expect(await guard.claimsForIssue(workKeyFromIssue(1))).toEqual([]);
-    expect(events[0][1]).toContain('issue-closed');
-  });
+  it.each([
+    [
+      { state: 'open', labels: [], title: 'Do thing' },
+      [{ state: 'closed', merged_at: '2026-01-01T00:00:00Z' }],
+      'pr-merged',
+    ],
+    [{ state: 'closed', labels: [], title: 'X' }, [], 'issue-closed'],
+  ])(
+    'sweepStale reaps a finished claim (%#) and emits lane_file_claim_reaped naming #1',
+    async (issue, prs, reason) => {
+      const { guard, events, log } = await seed(1);
+      const reaped = await guard.sweepStale({
+        isStale: createGithubLaneClaimStalenessProbe({ octokit: guardOctokit(issue, prs), branchPrefix: 'factory' }),
+        log,
+      });
+      expect(await guard.claimsForIssue(workKeyFromIssue(1))).toEqual([]);
+      expect(reaped).toHaveLength(1);
+      expect(reaped[0]).toMatchObject({ claim: { issue: '1' }, reason });
+      expect(events).toHaveLength(1);
+      expect(events[0][0]).toBe('lane_file_claim_reaped');
+      expect(events[0][1]).toContain('#1');
+      expect(events[0][1]).toContain(reason);
+    },
+  );
 
   it('sweepStale keeps the live #3 claim while reaping the finished #1 claim', async () => {
     const { guard, events, log } = await seed(1, 3);

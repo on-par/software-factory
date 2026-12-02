@@ -14,16 +14,37 @@ import {
 } from './defaults.js';
 
 describe('shipped defaults', () => {
-  it('ships the default PR footer', () => {
-    expect(defaultFactoryConfig.pr.footer).toBe('This PR was made by Software Factory');
+  it.each<[string, unknown, unknown]>([
+    ['pr.footer', defaultFactoryConfig.pr.footer, 'This PR was made by Software Factory'],
+    ['queue.max_review_rework_runs (#3565)', defaultFactoryConfig.queue.max_review_rework_runs, 2],
+    ['lane breaker threshold (#1915)', defaultLaneBreakerThreshold, 2],
+    ['host.maxAgentJobs (#3047)', defaultFactoryConfig.host.maxAgentJobs, 1],
+    ['host.maxBuilds (#3043)', defaultFactoryConfig.host.maxBuilds, 2],
+    ['host.loadGuard (#3048)', defaultFactoryConfig.host.loadGuard, { enabled: true, retrySeconds: 60 }],
+    ['sandbox.codexFullAccessTasks', defaultFactoryConfig.sandbox.codexFullAccessTasks, []],
+    ['intake.enforce', defaultFactoryConfig.intake.enforce, 'warn'],
+    ['intake.trustedApprovers', defaultFactoryConfig.intake.trustedApprovers, undefined],
+    ['timeouts.plan_seconds', defaultFactoryConfig.timeouts.plan_seconds, 1800],
+    ['timeouts.build_seconds', defaultFactoryConfig.timeouts.build_seconds, 7200],
+    ['sizeGate.maxSlices', defaultFactoryConfig.sizeGate.maxSlices, 10],
+    ['worktree.gcTtlDays', defaultFactoryConfig.worktree.gcTtlDays, 7],
+    ['filing.maxPerDay', defaultFactoryConfig.filing.maxPerDay, 20],
+    ['ingest.maxPerCycle', defaultFactoryConfig.ingest.maxPerCycle, 20],
+    ['design.blockUnresolvedRegressions', defaultFactoryConfig.design.blockUnresolvedRegressions, false],
+    ['readiness', defaultFactoryConfig.readiness, { judge: 'advisory' }],
+    [
+      'failover',
+      defaultModelsConfig.failover,
+      { triggers: ['rate_limit', 'unavailable', 'auth'], maxRetries: 2, cooldownMs: 5000 },
+    ],
+    ['evidence caps (#1842)', defaultEvidenceCaps, { maxExcerptChars: 2000, maxBodyChars: 8000 }],
+  ])('ships %s', (_label, actual, expected) => {
+    expect(actual).toStrictEqual(expected);
   });
 
-  it('defaults the review-rework cap to 2 (#3565)', () => {
-    expect(defaultFactoryConfig.queue.max_review_rework_runs).toBe(2);
-  });
-
-  it('defaults the lane breaker threshold to 2 (#1915)', () => {
-    expect(defaultLaneBreakerThreshold).toBe(2);
+  it('drops worktree.prefix and sizeGate.mode', () => {
+    expect(defaultFactoryConfig.worktree).not.toHaveProperty('prefix');
+    expect(defaultFactoryConfig.sizeGate).not.toHaveProperty('mode');
   });
 
   it('describes build_claude as driving its own commits without publishing (#1870)', () => {
@@ -35,23 +56,6 @@ describe('shipped defaults', () => {
 
   it('defaults the host-wide agent job cap to 1 (#3047)', () => {
     expect(defaultFactoryConfig.host.maxAgentJobs).toBe(1);
-  });
-
-  it('grants no Codex task full access by default', () => {
-    expect(defaultFactoryConfig.sandbox.codexFullAccessTasks).toEqual([]);
-  });
-
-  it('defaults the host-wide BUILD/CHECK cap to 2 (#3043)', () => {
-    expect(defaultFactoryConfig.host.maxBuilds).toBe(2);
-  });
-
-  it('enables the host load guard by default (#3048)', () => {
-    expect(defaultFactoryConfig.host.loadGuard).toEqual({ enabled: true, retrySeconds: 60 });
-  });
-
-  it('defaults intake to warn with no trusted approvers', () => {
-    expect(defaultFactoryConfig.intake.enforce).toBe('warn');
-    expect(defaultFactoryConfig.intake.trustedApprovers).toBeUndefined();
   });
 
   it('ships no deepseek-v3 model and no tier lists it (ADR-0163)', () => {
@@ -137,8 +141,6 @@ describe('shipped defaults', () => {
       claudeFlag: 'deepseek/deepseek-v4.1-flash',
       experimental: true,
     });
-    // config cannot import core, so the host is asserted literally. Keep it in sync with the
-    // approved list in packages/core/src/config/intermediaries.ts.
     const url = new URL(model.endpoint!);
     expect(url.protocol).toBe('https:');
     expect(url.hostname).toBe('openrouter.ai');
@@ -287,14 +289,6 @@ describe('shipped defaults', () => {
     expect(checkerIdx('gpt-5.6-luna-high')).toBeGreaterThanOrEqual(0);
   });
 
-  it('has the expected failover policy', () => {
-    expect(defaultModelsConfig.failover).toEqual({
-      triggers: ['rate_limit', 'unavailable', 'auth'],
-      maxRetries: 2,
-      cooldownMs: 5000,
-    });
-  });
-
   it('has 25 routes, each pointing at a known tier', () => {
     const routeIds = Object.keys(defaultRoutesConfig.routes);
     expect(routeIds).toHaveLength(25);
@@ -306,38 +300,9 @@ describe('shipped defaults', () => {
 
     expect(defaultRoutesConfig.routes.build_codex.requires).toBe('codex');
   });
-
-  it('has the expected factory defaults', () => {
-    expect(defaultFactoryConfig.worktree).not.toHaveProperty('prefix');
-    expect(defaultFactoryConfig.timeouts.plan_seconds).toBe(1800);
-    expect(defaultFactoryConfig.sizeGate).not.toHaveProperty('mode');
-    expect(defaultFactoryConfig.sizeGate.maxSlices).toBe(10);
-    expect(defaultFactoryConfig.timeouts.build_seconds).toBe(7200);
-    expect(defaultFactoryConfig.worktree.gcTtlDays).toBe(7);
-    expect(defaultFactoryConfig.filing.maxPerDay).toBe(20);
-    expect(defaultFactoryConfig.ingest.maxPerCycle).toBe(20);
-    expect(defaultFactoryConfig.design.blockUnresolvedRegressions).toBe(false);
-    expect(defaultFactoryConfig.readiness).toStrictEqual({ judge: 'advisory' });
-  });
-});
-
-describe('evidence caps (#1842)', () => {
-  it('ships the default excerpt and body caps', () => {
-    expect(defaultEvidenceCaps).toEqual({ maxExcerptChars: 2000, maxBodyChars: 8000 });
-    expect(defaultEvidenceCaps.maxExcerptChars).toBeLessThan(defaultEvidenceCaps.maxBodyChars);
-  });
 });
 
 describe('docs live as JSDoc, not as note/comment data', () => {
-  // Every model's `note` and the top-level `description` were dropped as data and moved to JSDoc,
-  // since ModelDefSchema/ModelsConfigSchema/RoutesConfigSchema strip both at parse time (#716) — so
-  // this walk asserts no stray `note` key survives outside the one place it must: `routingRules`
-  // entries validate as `z.unknown()`, which does NOT strip unrecognized keys, so dropping `note`
-  // there would desync loadModelsConfig()'s no-path output from what the deleted models.json
-  // produced. Likewise `comment` is allowed only at the four paths FactoryConfigSchema requires it
-  // (merge/worktree/byok/cost_tracking) plus the ten schema-optional-but-not-stripped paths this
-  // package deliberately keeps for byte-identical loadFactoryConfig() output (see the comment above
-  // `kpis` in defaults.ts).
   const REQUIRED_COMMENT_PATHS = new Set(['merge', 'worktree', 'byok', 'cost_tracking']);
   const OPTIONAL_PRESERVED_COMMENT_PATHS = new Set([
     'kpis',
@@ -374,7 +339,6 @@ describe('docs live as JSDoc, not as note/comment data', () => {
           `unexpected 'comment' data field at ${childPath.join('.')}`,
         ).toBe(true);
       }
-      // Once inside routingRules, note is data by design — stop enforcing note-freedom below it.
       const nextAllowNote = allowNote || (path.length === 0 && key === 'routingRules');
       walk(child, childPath, nextAllowNote);
     }
@@ -400,7 +364,7 @@ describe('no JSON ships from this package', () => {
       try {
         entries = readdirSync(abs, { recursive: true }) as string[];
       } catch {
-        continue; // dist doesn't exist before a build — that's fine
+        continue;
       }
       for (const entry of entries) {
         if (entry.endsWith('.json') || entry.endsWith('.json.bak')) {
@@ -413,41 +377,17 @@ describe('no JSON ships from this package', () => {
   });
 });
 
-describe('detect_checks route', () => {
-  it('is a tool-less JSON call on the triage tier', () => {
-    expect(defaultRoutesConfig.routes.detect_checks).toMatchObject({
-      tier: 'triage',
-      allowedTools: [],
-      output: 'json',
-    });
-  });
-});
-
-describe('readiness_judge route (#3467)', () => {
-  const route = defaultRoutesConfig.routes.readiness_judge;
-
-  it('is a tool-less JSON route on the triage_cheap tier with no model pin', () => {
-    expect(route?.tier).toBe('triage_cheap');
+describe('tool-less routes', () => {
+  it.each([
+    ['detect_checks', { tier: 'triage', allowedTools: [], output: 'json' }],
+    ['readiness_judge', { tier: 'triage_cheap', allowedTools: [], output: 'json' }],
+    ['steward', { tier: 'boss', allowedTools: [], output: 'json' }],
+    ['issue_draft', { tier: 'triage', allowedTools: [] }],
+  ])('%s is tool-less with no model pin', (id, expected) => {
+    const route = defaultRoutesConfig.routes[id];
+    expect(route).toMatchObject(expected);
     expect(route?.model).toBeUndefined();
-    expect(route?.allowedTools).toEqual([]);
-    expect(route?.output).toBe('json');
-  });
-});
-
-describe('steward route (#2111)', () => {
-  const route = defaultRoutesConfig.routes.steward;
-
-  it('has no packaged model pin and resolves from the boss tier', () => {
-    expect(route?.model).toBeUndefined();
-    expect(route?.tier).toBe('boss');
-  });
-
-  it('is tool-less', () => {
-    expect(route?.allowedTools).toEqual([]);
-  });
-
-  it('declares JSON output', () => {
-    expect(route?.output).toBe('json');
+    expect(route?.output).toBe((expected as { output?: string }).output);
   });
 
   it('leaves every route without a model pin, and every route but steward, detect_checks, readiness_judge, feedback_triage and issue_draft without allowedTools/output', () => {
@@ -461,13 +401,6 @@ describe('steward route (#2111)', () => {
       expect(def.allowedTools, id).toBeUndefined();
       expect(def.output, id).toBeUndefined();
     }
-  });
-
-  it('ships a tool-less triage issue_draft route (#3171)', () => {
-    const route = defaultRoutesConfig.routes.issue_draft;
-    expect(route?.tier).toBe('triage');
-    expect(route?.allowedTools).toEqual([]);
-    expect(route?.output).toBeUndefined();
   });
 
   it('ships no model that pairs the claude-cli harness with a non-anthropic provider unless it sets an endpoint', () => {

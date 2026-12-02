@@ -115,15 +115,6 @@ export const statusJsonSchema = z.object({
   ),
 });
 
-/** `factory kpis --json` (#3553). */
-export const kpisJsonSchema = z.object({
-  schemaVersion: z.literal(1),
-  kpis: loosePayloadSchema,
-  openFactoryDrafts: openFactoryDraftsJsonSchema,
-});
-
-export type KpisJson = z.infer<typeof kpisJsonSchema>;
-
 export const logsLineJsonSchema = z.object({
   ts: z.string(),
   type: z.string(),
@@ -212,20 +203,6 @@ export const queueListJsonSchema = z.object({
       reason: z.enum(['missing-order-label', 'multiple-order-labels', 'malformed-order-label']).optional(),
     }),
   ),
-});
-
-export const usageJsonSchema = z.object({
-  schemaVersion: z.literal(1),
-  source: z.enum(['subscription', 'heuristic', 'unavailable']),
-  utilizationPct: z.number().nullable(),
-  resetsAt: z.string().nullable(),
-  windowHours: z.number(),
-  estimateUsd: z.number().nullable(),
-  plan: z
-    .enum(['subscription', 'api', 'unknown'])
-    .describe(
-      "How this machine profile's Claude Code is signed in: 'api' when ANTHROPIC_API_KEY is set (API key over login), 'subscription' for a stored Claude login, else 'unknown'. Detected from auth without reading a secret; a hint the client may override (#3214).",
-    ),
 });
 
 export const costJsonSchema = z.object({
@@ -429,7 +406,6 @@ export type LogsLineJson = z.infer<typeof logsLineJsonSchema>;
 export type DaemonLoadJson = z.infer<typeof daemonLoadJsonSchema>;
 export type DaemonStatusJson = z.infer<typeof daemonStatusJsonSchema>;
 export type QueueListJson = z.infer<typeof queueListJsonSchema>;
-export type UsageJson = z.infer<typeof usageJsonSchema>;
 export type CostJson = z.infer<typeof costJsonSchema>;
 export type RunsJson = z.infer<typeof runsJsonSchema>;
 export type RunDiffstatJson = z.infer<typeof runDiffstatJsonSchema>;

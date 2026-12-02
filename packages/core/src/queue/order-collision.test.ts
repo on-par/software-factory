@@ -1,5 +1,3 @@
-// packages/core/src/queue/order-collision.test.ts — lane order scan and collision lookup (#2988).
-
 import { describe, expect, it } from 'vitest';
 
 import { orderCollisionAt, scanLaneOrders } from './order-collision.js';

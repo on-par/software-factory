@@ -293,7 +293,7 @@ describe('cli', () => {
       expect(out).toContain('(1 stale entry hidden — no recent activity)');
       expect(out).toContain('ready #1: done');
       expect(out).toContain('== Health ==');
-      expect(out).toContain('Effective config and KPIs hidden');
+      expect(out).toContain('Effective config hidden');
       expect(out).not.toContain('Effective config:');
       expect(out).not.toContain('Merge rate:');
       expect(logged() + errored()).toContain('STOP is set');
@@ -317,12 +317,12 @@ describe('cli', () => {
       });
     });
 
-    it('shows full Effective config and KPIs when --kpis is passed', async () => {
+    it('shows the full Effective config when --kpis is passed', async () => {
       await runMain('status', '--kpis');
       const out = logged();
       expect(out).toContain('Effective config:');
       expect(out).toContain('Plan model:');
-      expect(out).toContain('No factory runs recorded yet.');
+      expect(out).not.toContain('No factory runs recorded yet.');
     });
 
     it('auto-merge flag: status --kpis attributes the auto-merge policy to the flag', async () => {

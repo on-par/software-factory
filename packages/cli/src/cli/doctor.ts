@@ -18,7 +18,7 @@ import {
   resolveProcessGroupGraceMs,
   resolveSandboxPolicy,
 } from '@on-par/factory-core';
-import { type ConfigLintInput, type WorktreeSandbox, resolveTrackerConfig } from '@on-par/factory-core/internal';
+import { type ConfigLintInput, type WorktreeSandbox } from '@on-par/factory-core/internal';
 import {
   claudeStoredSessionState,
   codexChatgptSessionState,
@@ -34,11 +34,9 @@ import {
 } from '@on-par/factory-core/internal';
 
 import { npmCheck, resolveVerifyCommands, verifyCommandChecks, withPathResults } from './doctor-verify.js';
-import { configLintChecks, declaredHarnessChecks, linearTrackerChecks, modelsRegistryChecks } from './doctor-config.js';
+import { configLintChecks, declaredHarnessChecks, modelsRegistryChecks } from './doctor-config.js';
 import { githubCredentialSourceCheck } from './doctor-github-credentials.js';
-import { failoverProviderChecks } from './doctor-failover-providers.js';
 import { holdDoctorConfigSources } from './doctor-config-sources.js';
-import { codexSandboxNote } from './doctor-codex-sandbox.js';
 import { agentMemoryChecks } from './doctor-agent-memory.js';
 import { factoryIgnoredChecks } from './doctor-factory-ignored.js';
 import {
@@ -56,9 +54,7 @@ import {
   orphanMicroVmChecks,
   unmergedGreenPrChecks,
 } from './doctor-health.js';
-import { OPENCODE_LIVE_AUTH_CHECK, opencodeLiveAuthCheck, runOpencodeAuthProbe } from './doctor-opencode-probe.js';
 import { resolveDoctorHarnesses } from './doctor-harness-view.js';
-import { clockSkewCheck, measureDoctorClockSkew } from './doctor-clock-skew.js';
 import { reconcileWorktrees } from './doctor-worktree-reconcile.js';
 import { reconcileQueue } from './doctor-queue-reconcile.js';
 import { HARNESS_SETUP, harnessInstallChecks, readyAgents, skipMissingAgentCheck } from './doctor-harness.js';
@@ -123,10 +119,6 @@ export interface DoctorEnvProbes {
   opencodeLoggedIn?: () => boolean;
   /** Repo-configured command harnesses (#2691); absent or [] means none. */
   commandHarnesses?: () => ConfiguredCommandHarness[];
-  /** Tasks in the repo's sandbox.codexFullAccessTasks (#3082); absent or [] means none. */
-  codexFullAccessTasks?: () => string[];
-  /** Repo sandbox.codexSandbox (#3824); undefined = unset. */
-  codexSandbox?: () => 'danger-full-access' | 'workspace-write' | undefined;
 }
 
 /** Section for rows about repo-configured command harnesses (#2691). */
@@ -502,14 +494,9 @@ export function agentCliChecks(probes: DoctorEnvProbes): DoctorCheck[] {
           detail: `no coding agent CLI on PATH (claude, codex, opencode or pi); ${configured.map(describe).join('; ')}`,
           fix: installFix(configured[0]!),
         };
-  const codexSandbox = codexSandboxNote(probes);
   const checks: DoctorCheck[] = [
     agents.length > 0 ? { name: 'coding agent', ok: true, detail: `found ${agents.join(', ')}` } : missingRow,
-    ...harnessInstallChecks(commandAvailable, tryExec).map((c) =>
-      c.name === 'codex installed' && c.ok
-        ? { ...c, detail: `${c.detail}; ${codexSandbox}` }
-        : failMissing(c, !agents.length),
-    ),
+    ...harnessInstallChecks(commandAvailable, tryExec).map((c) => failMissing(c, !agents.length)),
   ];
   checks.push(...commandHarnessChecks(configured, commandAvailable));
   checks.push(...harnessSignInChecks(probes));
@@ -853,11 +840,7 @@ export function sandboxClaudeAuthChecks(result: ClaudeAuthProbeResult): DoctorCh
   return [host, sandboxed];
 }
 
-const AGENT_AUTH_CHECKS = new Set([
-  ...HARNESS_SETUP.map(({ cli }) => `${cli} signed in`),
-  HOST_AUTH_CHECK,
-  OPENCODE_LIVE_AUTH_CHECK,
-]);
+const AGENT_AUTH_CHECKS = new Set([...HARNESS_SETUP.map(({ cli }) => `${cli} signed in`), HOST_AUTH_CHECK]);
 
 /** #2496: doctor fails on agent sign-in only when no installed agent is signed in. A logged-out
  *  agent is a warning while another one is signed in, and a hard failure when none is. Skipped probes
@@ -927,8 +910,6 @@ export async function cmdDoctor(
   }
   const held = repoRoot === null ? null : holdDoctorConfigSources(repoRoot, getFactoryPaths(repoRoot).config);
   const harnessView = repoRoot === null ? null : resolveDoctorHarnesses(rt.configLoaders, repoRoot);
-  const repoSandbox = () =>
-    repoRoot === null ? undefined : rt.configLoaders.loadFactoryConfigForRepo(getFactoryPaths(repoRoot).config).sandbox;
 
   const checks = runDoctorChecks({
     commandAvailable: rt.coreOps.isCommandAvailable,
@@ -960,13 +941,10 @@ export async function cmdDoctor(
     localAuthFailure: (agent) => localAuthFailureSinceLogin(agent),
     opencodeLoggedIn: () => hasOpencodeLoginEvidence(),
     commandHarnesses: () => (harnessView?.merged ? repoCommandHarnesses(harnessView.merged, harnessView.registry) : []),
-    codexFullAccessTasks: () => repoSandbox()?.codexFullAccessTasks ?? [],
-    codexSandbox: () => repoSandbox()?.codexSandbox,
   });
-  checks.push(...failoverProviderChecks(rt, repoRoot));
   if (held) checks.push(held.check);
 
-  // Only with --probe-inference: these send a real prompt (claude, opencode; uses quota). Plain doctor makes no inference call.
+  // Only with --probe-inference: these send a real prompt (claude; uses quota). Plain doctor makes no inference call.
   if (opts.probeInference) {
     const CLAUDE_AUTH_PROBE = 'claude -p "reply with exactly: ok"';
     const probeExec = (cmd: string): string | null => {
@@ -1017,15 +995,12 @@ export async function cmdDoctor(
       }
     }
     checks.push(...sandboxClaudeAuthChecks({ host, sandboxed, hostDetail, sandboxDetail }));
-
-    checks.push(opencodeLiveAuthCheck(runOpencodeAuthProbe(rt, repoRoot)));
   }
 
   checks.push(...claudeKeychainChecks(process.platform, rt.probeClaudeKeychain));
   checks.splice(0, checks.length, ...reconcileAgentAuthChecks(checks));
 
   let verifyRows: ReturnType<typeof withPathResults> = [];
-  const skew = await measureDoctorClockSkew(rt);
   let maxClockSkewMs = DEFAULT_MAX_CLOCK_SKEW_MS;
   if (repoRoot !== null) {
     const paths = getFactoryPaths(repoRoot);
@@ -1036,7 +1011,6 @@ export async function cmdDoctor(
       factoryConfig = loadFactoryConfig(); // schema errors are reported by the config row (#2611)
     }
     checks.push(githubCredentialSourceCheck(factoryConfig, process.env));
-    checks.push(...(await linearTrackerChecks(resolveTrackerConfig(factoryConfig), process.env)));
     maxClockSkewMs = resolveQueueMaxClockSkewMs(factoryConfig);
     const health = await inspectPortLeases({ registryFile: paths.ports });
     checks.push(...leaseChecks(health.map(rt.toLeaseRow)));
@@ -1148,12 +1122,9 @@ export async function cmdDoctor(
     }
   }
 
-  const skewRow = clockSkewCheck(skew, maxClockSkewMs);
-  if (skewRow) checks.push(skewRow);
   held?.release();
   const text = formatDoctorChecks(checks, { inRepo: repoRoot !== null });
-  const clockSkewMs = skew.measured ? skew.skewMs : null;
-  const report = { ok: !doctorFailed(checks), checks, verify: verifyRows, clockSkewMs, sources: held?.sources ?? null };
+  const report = { ok: !doctorFailed(checks), checks, verify: verifyRows, sources: held?.sources ?? null };
   console.log(opts.json ? JSON.stringify(report, null, 2) : text);
   if (doctorFailed(checks)) process.exit(1);
 }

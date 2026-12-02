@@ -79,9 +79,7 @@ export {
 export type { RepoConfigYamlMigration } from './config/repo-config-file.js';
 export { renderConfigExample } from './config/example.js';
 // Concrete coding harnesses
-export { classifyFailure } from './harness/classify.js';
 export { type HarnessCheckResult, runHarnessCheck } from './harness/check.js';
-export { classifyOpenCodeErrorType, parseOpenCodeJson } from './harness/opencode.js';
 export * as openCodeVersion from './harness/opencode-version.js';
 export { createDockerEngine } from './hosted/docker.js';
 export { listOrphanContainers, reapOrphanContainers } from './hosted/orphans.js';
@@ -98,20 +96,8 @@ export { dropQueuedIssues, parseOpenPrIssues } from './triage/index.js';
 
 // ProjectV2 queue-intent scheduler (#867)
 
-// Local-small harness
-export type {
-  OvernightItemOutcome,
-  OvernightPreflightResult,
-  OvernightQueueDeps,
-  OvernightStateItem,
-} from './local-small/overnight.js';
-export { runOvernightQueue } from './local-small/overnight.js';
-export { createLocalSmallDryRun } from './local-small/stepwise.js';
 // Eval internals
 export { median } from './eval/index.js';
-
-// Usage internals
-export { resolveRunUsageHarness, TRAILING_WINDOW_MS } from './usage/index.js';
 
 // Utils
 export * from './internal-ci.js';
@@ -255,7 +241,7 @@ export type { OrderCollision, UnparkInput, UnparkJson } from './queue/unpark.js'
 export { sweepOrphanDrafts } from './queue/orphan-drafts.js';
 export { resolveQueueClaimSettleMs } from './queue/claim-settle.js';
 export { resolveLaneDiscoveryIntervalMs } from './queue/lane-discovery-interval.js';
-export { DEFAULT_MAX_CLOCK_SKEW_MS, measureGithubClockSkew, resolveQueueMaxClockSkewMs } from './queue/clock-skew.js';
+export { DEFAULT_MAX_CLOCK_SKEW_MS, resolveQueueMaxClockSkewMs } from './queue/clock-skew.js';
 // Green-and-ready PR reporting (#1000)
 export type { UnmergedGreenPr } from './utils/green-prs.js';
 export { createOctokitGreenPrClient, findUnmergedGreenPrs } from './utils/green-prs.js';
@@ -345,7 +331,7 @@ export {
   serializeTierDemotions,
   tierDemotionComment,
   type TierDemotionRecord,
-} from './kpis/tier-demotion.js';
+} from './trust/tier-demotion.js';
 export {
   runStateFile,
   writeIssueRunState,
@@ -369,8 +355,8 @@ export {
   summarizeSteerability,
   formatSteerabilityReport,
   type SteerabilityReport,
-} from './kpis/steerability.js';
-export { buildTierEvidence, coverageRatchetEvidence, formatTierEvidence } from './kpis/tier-evidence.js';
+} from './trust/steerability.js';
+export { buildTierEvidence, coverageRatchetEvidence, formatTierEvidence } from './trust/tier-evidence.js';
 export { restackAfterSquashMerge, type StackRestackOutcome } from './run/stack-restack.js';
 export { restackOnPrerequisite, type PrerequisiteRestackOutcome } from './run/prerequisite-restack.js';
 export {
@@ -391,7 +377,7 @@ export { codexChatgptSessionState } from './utils/codex-config.js';
 // Last run-time local_auth failure per agent, read by doctor (#2733)
 export { localAuthFailureSinceLogin, recordLocalAuthFailure } from './utils/local-auth-record.js';
 export { syncLandBranch } from './land/sync.js';
-export { fetchHumanEventSourcesCached, runProducedPrOrMerge } from './kpis/sweep.js';
+export { fetchHumanEventSourcesCached, runProducedPrOrMerge } from './trust/sweep.js';
 export { partitionGithubClaimsByActivity } from './queue/activity.js';
 export {
   type OpenFactoryDrafts,
@@ -401,7 +387,7 @@ export {
 
 export { listBlockedBy, type BlockedByItem } from './blockers/dependencies.js';
 
-export { LINEAR_API_KEY_ENV, probeLinearSetup, type LinearPreflightResult } from './work/linear-preflight.js';
+export { LINEAR_API_KEY_ENV } from './work/linear-client.js';
 export { resolveTrackerConfig, type TrackerConfig } from './config/tracker-section.js';
 
 // Feedback round (#3910)

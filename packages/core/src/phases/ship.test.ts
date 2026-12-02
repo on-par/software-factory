@@ -1,15 +1,19 @@
 import { workKeyFromIssue } from '../work/work-key.js';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { LaneLifecycleEventSchema } from '@on-par/contracts';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createLifecycleBus } from '../bus/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { fakeOctokit } from '../test-support/index.js';
 import { recorder } from '../test-support/recording-fakes.test.js';
 import { findMergedPR, findOpenPR, shipPhase } from './ship.js';
+import type { ShipPhaseOptions } from './ship-options.js';
+
+const tmp = createTempDirs();
+afterEach(() => tmp.cleanup());
 
 interface ShipOctokitOptions {
   prDraft?: boolean;
@@ -32,6 +36,8 @@ function shipOctokit({ prDraft = true, prList = [], checks = [[]] }: ShipOctokit
   return { octokit, calls, callCount };
 }
 
+type ShipOcto = ReturnType<typeof shipOctokit>;
+
 function scriptChecks(sequence: any[][]) {
   let i = 0;
   const listForRef = async (_args: any) => {
@@ -42,6 +48,16 @@ function scriptChecks(sequence: any[][]) {
   return { listForRef, callCount: () => i };
 }
 
+function stubList(octo: ShipOcto, respond: (args: any, n: number) => unknown) {
+  let n = 0;
+  octo.octokit.rest.pulls.list = (async (args: any) => {
+    octo.calls.push(['pulls.list', args]);
+    n++;
+    return respond(args, n);
+  }) as any;
+  return octo;
+}
+
 const pending = [{ status: 'in_progress', conclusion: null }];
 const allSuccess = [{ status: 'completed', conclusion: 'success' }];
 const oneFailure = [
@@ -50,6 +66,10 @@ const oneFailure = [
 ];
 
 const STUB_HEAD_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const BRANCH = 'ship-it/23-self-heal';
+const LS_REMOTE = `git ls-remote --heads origin '${BRANCH}'`;
+const PR_CREATE = ['pulls.create', expect.anything()];
+const at = (sha: string) => ({ stdout: `${sha}\trefs/heads/${BRANCH}\n` });
 
 function remoteHeadStub(command: string, remoteSha = STUB_HEAD_SHA): { stdout: string } | undefined {
   if (command === 'git rev-parse HEAD') return { stdout: `${STUB_HEAD_SHA}\n` };
@@ -58,32 +78,69 @@ function remoteHeadStub(command: string, remoteSha = STUB_HEAD_SHA): { stdout: s
   return undefined;
 }
 
-describe('shipPhase self-healing', () => {
-  it('pushes and opens a house-format PR when committed work is clean and ahead', async () => {
-    const { octokit, calls } = shipOctokit();
-    const commands: string[] = [];
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
+const bareRun = async (c: string) => remoteHeadStub(c) ?? { stdout: '' };
 
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+interface GitScript {
+  ahead?: string;
+  landed?: boolean;
+  status?: () => string;
+  extra?: (command: string) => { stdout: string } | undefined;
+}
+
+function gitRun({ ahead = '1', landed = false, status = () => '', extra }: GitScript = {}) {
+  const commands: string[] = [];
+  const run = async (command: string) => {
+    commands.push(command);
+    const handled = extra?.(command) ?? remoteHeadStub(command);
+    if (handled) return handled;
+    if (command === 'git status --porcelain') return { stdout: status() };
+    if (command === 'git rev-list --count origin/main..HEAD') return { stdout: `${ahead}\n` };
+    if (command === 'git diff --quiet origin/main..HEAD') {
+      if (landed) return { stdout: '' };
+      throw new Error('trees differ');
+    }
+    if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
+    return { stdout: '' };
+  };
+  return { run, commands };
+}
+
+type ShipOverrides = Partial<ShipPhaseOptions> & { git?: GitScript; octo?: ShipOcto };
+
+async function runShip({ git, octo = shipOctokit(), ...overrides }: ShipOverrides = {}) {
+  const logs: Array<[string, string]> = [];
+  const script = gitRun(git);
+  const result = await shipPhase({
+    issue: workKeyFromIssue(23),
+    repo: 'on-par/software-factory',
+    worktree: '/repo-factory-23',
+    branch: BRANCH,
+    octokit: octo.octokit as any,
+    watchCI: false,
+    log: (type, msg) => logs.push([type, msg]),
+    run: script.run,
+    ...overrides,
+  });
+  const types = logs.map(([type]) => type);
+  return { result, logs, types, calls: octo.calls, commands: script.commands, octo };
+}
+
+async function runShipWithTimers(overrides: ShipOverrides) {
+  vi.useFakeTimers();
+  try {
+    const promise = runShip({ watchCI: true, run: bareRun, ...overrides });
+    await vi.runAllTimersAsync();
+    return await promise;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+const createBody = (calls: any[]) => String(calls.find(([name]) => name === 'pulls.create')?.[1].body);
+
+describe('shipPhase self-healing', () => {
+  it('pushes and opens a house-format PR when committed work is clean and ahead, with no approval gate', async () => {
+    const { result, calls, commands, logs, types } = await runShip();
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(commands).toEqual([
@@ -91,9 +148,9 @@ describe('shipPhase self-healing', () => {
       'git status --porcelain',
       'git rev-list --count origin/main..HEAD',
       'git diff --quiet origin/main..HEAD',
-      "git push -u origin 'ship-it/23-self-heal'",
+      `git push -u origin '${BRANCH}'`,
       'git rev-parse HEAD',
-      "git ls-remote --heads origin 'ship-it/23-self-heal'",
+      LS_REMOTE,
       'git diff --numstat origin/main...HEAD',
     ]);
     expect(calls).toContainEqual([
@@ -101,19 +158,26 @@ describe('shipPhase self-healing', () => {
       expect.objectContaining({
         owner: 'on-par',
         repo: 'software-factory',
-        head: 'ship-it/23-self-heal',
+        head: BRANCH,
         base: 'main',
         title: 'Self-heal committed work (#23)',
         body: expect.stringContaining('Closes #23'),
       }),
     ]);
-    const [, issueCreate] = calls.find(([name]) => name === 'pulls.create') as [string, any];
-    expect(issueCreate.body).toContain('## Summary\nImplements #23.\n');
-    expect(issueCreate.body).not.toContain('PLAN → BUILD → CHECK → SHIP');
+    const body = createBody(calls);
+    expect(body).toContain('## Summary\nImplements #23.\n');
+    expect(body).not.toContain('PLAN → BUILD → CHECK → SHIP');
+    expect(body).not.toMatch(/changed files/i);
+    expect(body).not.toContain('ship.ts |');
     expect(calls).toContainEqual(['pulls.get', { owner: 'on-par', repo: 'software-factory', pull_number: 123 }]);
     expect(calls).toContainEqual(['graphql', expect.stringContaining('markPullRequestReadyForReview'), { id: 'PR_1' }]);
-    expect(logs).toContainEqual(['pr_opened', 'opened PR #123 for committed work on ship-it/23-self-heal (base main)']);
-    expect(logs.map(([type]) => type)).not.toContain('recovered');
+    expect(logs).toContainEqual(['pr_opened', `opened PR #123 for committed work on ${BRANCH} (base main)`]);
+    expect(logs).toContainEqual([
+      'ship',
+      `remote head ${STUB_HEAD_SHA} matches local HEAD ${STUB_HEAD_SHA} for ${BRANCH}`,
+    ]);
+    expect(types).not.toContain('recovered');
+    expect(types.some((t) => t === 'approval_requested' || t === 'approval_granted')).toBe(false);
     expect(calls).not.toContainEqual(['issues.createComment', expect.anything()]);
   });
 
@@ -121,28 +185,7 @@ describe('shipPhase self-healing', () => {
     [{ index: 2, count: 3 }, true],
     [{ index: 3, count: 3 }, false],
   ])('titles and words the PR for slice %j (ADR-0147)', async (slice, partOf) => {
-    const { octokit, calls } = shipOctokit();
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-s2-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
-      slice,
-    });
+    const { calls } = await runShip({ branch: 'ship-it/23-s2-self-heal', slice });
 
     const create = calls.find((c) => c[0] === 'pulls.create')![1] as { title: string; body: string };
     expect(create.title).toBe(`Self-heal committed work — slice ${slice.index}/${slice.count} (#23)`);
@@ -157,28 +200,7 @@ describe('shipPhase self-healing', () => {
   });
 
   it('does not mark a pull request ready when it is not a draft', async () => {
-    const { octokit, calls } = shipOctokit({ prDraft: false });
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+    const { result, calls } = await runShip({ octo: shipOctokit({ prDraft: false }) });
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(calls).toContainEqual(['pulls.get', { owner: 'on-par', repo: 'software-factory', pull_number: 123 }]);
@@ -186,113 +208,48 @@ describe('shipPhase self-healing', () => {
   });
 
   it('does not park when leftover dirt stages to nothing after a green check (#3212)', async () => {
-    const { octokit, calls } = shipOctokit();
-    const commands: string[] = [];
-    const logs: Array<[string, string]> = [];
     let statusCount = 0;
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') {
-        statusCount++;
-        return { stdout: statusCount === 1 ? ' M packages/x.ts\n' : '' };
-      }
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --cached --quiet') return { stdout: '' };
-      if (command.startsWith('git commit')) {
-        throw Object.assign(new Error('command failed'), {
-          stdout: 'nothing to commit, working tree clean\n',
-          stderr: '',
-        });
-      }
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
+    const { result, calls, commands, logs } = await runShip({
       checkSummary: { passes: 1, failures: 0, skips: 0, total: 1, results: [] },
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+      git: {
+        status: () => (++statusCount === 1 ? ' M packages/x.ts\n' : ''),
+        extra: (command) => {
+          if (command.startsWith('git commit')) {
+            throw Object.assign(new Error('command failed'), {
+              stdout: 'nothing to commit, working tree clean\n',
+              stderr: '',
+            });
+          }
+          return undefined;
+        },
+      },
     });
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(commands).toContain('git add -A');
-    expect(commands).toContain('git diff --cached --quiet');
     expect(commands.some((command) => command.startsWith('git commit'))).toBe(false);
+    expect(commands.indexOf('git add -A')).toBeGreaterThanOrEqual(0);
     expect(commands.indexOf('git add -A')).toBeLessThan(commands.indexOf('git diff --cached --quiet'));
-    expect(commands).toContain("git push -u origin 'ship-it/23-self-heal'");
-    expect(calls).toContainEqual(['pulls.create', expect.anything()]);
+    expect(commands).toContain(`git push -u origin '${BRANCH}'`);
+    expect(calls).toContainEqual(PR_CREATE);
     expect(logs).toContainEqual(['ship', 'nothing staged after git add -A; no leftover commit']);
   });
 
   it('logs the first five leftover paths and the remaining count', async () => {
-    const { octokit } = shipOctokit();
-    const commands: string[] = [];
-    const logs: Array<[string, string]> = [];
     let statusCount = 0;
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') {
-        statusCount++;
-        return { stdout: statusCount === 1 ? ' M one\n M two\n M three\n M four\n M five\n M six\n M seven\n' : '' };
-      }
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --cached --quiet') return { stdout: '' };
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 1 +\n' };
-      return { stdout: '' };
-    };
-    await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+    const { commands, logs } = await runShip({
+      git: {
+        status: () => (++statusCount === 1 ? ' M one\n M two\n M three\n M four\n M five\n M six\n M seven\n' : ''),
+      },
     });
-    const recoveryLog = logs.find(([, msg]) => msg.includes('leftover'))?.[1];
+    const recoveryLogIndex = logs.findIndex(([, msg]) => msg.includes('leftover'));
+    const recoveryLog = logs[recoveryLogIndex][1];
     expect(recoveryLog).toContain('one, two, three, four, five (+2 more)');
-    expect(recoveryLog).not.toContain('six');
-    expect(recoveryLog).not.toContain('seven');
-    const recoveryLogIndex = logs.findIndex(([, message]) => message === recoveryLog);
-    expect(recoveryLogIndex).toBeGreaterThanOrEqual(0);
+    expect(recoveryLog).not.toMatch(/six|seven/);
     expect(recoveryLogIndex).toBeLessThan(commands.indexOf('git add -A'));
   });
 
   it('does not push or open a PR when there are no commits ahead of origin/main', async () => {
-    const { octokit, calls } = shipOctokit();
-    const commands: string[] = [];
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '0\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+    const { result, calls, commands, logs } = await runShip({ git: { ahead: '0' } });
 
     expect(result).toEqual({ ok: false, reason: 'no commits ahead of origin/main' });
     expect(commands).toEqual([
@@ -302,576 +259,158 @@ describe('shipPhase self-healing', () => {
       'git diff --quiet origin/main..HEAD',
     ]);
     expect(calls).toContainEqual(['pulls.list', expect.objectContaining({ state: 'closed' })]);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(logs).toContainEqual(['ship', 'not recovering ship-it/23-self-heal: no commits ahead of origin/main']);
+    expect(calls).not.toContainEqual(PR_CREATE);
+    expect(logs).toContainEqual(['ship', `not recovering ${BRANCH}: no commits ahead of origin/main`]);
   });
 
-  it('aborts before PR creation when git push fails', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command.startsWith('git push')) throw new Error('remote rejected');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+  const nffStderr =
+    " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'https://github.com/on-par/software-factory'\nhint: Updates were rejected because the tip of your current branch is behind\n";
+  it.each([
+    [
+      'an Error',
+      new Error('remote rejected'),
+      /^git push failed \(unknown\): remote rejected — aborting before PR creation$/,
+    ],
+    [
+      'a non-fast-forward rejection',
+      Object.assign(new Error('Command failed: git push'), { stderr: nffStderr }),
+      /^git push failed \(non-fast-forward\): ! \[rejected\].*failed to push some refs.*— aborting before PR creation$/,
+    ],
+    [
+      'a network failure',
+      Object.assign(new Error('Command failed: git push'), {
+        stderr:
+          "fatal: unable to access 'https://github.com/on-par/software-factory/': Could not resolve host: github.com",
+      }),
+      /^git push failed \(network\): .*Could not resolve host/,
+    ],
+    ['a non-Error throw', 'boom', /^git push failed \(unknown\): boom — aborting before PR creation$/],
+    ['an empty error', new Error(''), /^git push failed \(unknown\): no error output — aborting before PR creation$/],
+  ])('aborts before PR creation when git push throws %s', async (_name, thrown, pattern) => {
+    const { result, calls, logs, types } = await runShip({
+      git: {
+        extra: (command) => {
+          if (command.startsWith('git push')) throw thrown;
+          return undefined;
+        },
+      },
     });
 
-    expect(result).toEqual({ ok: false, reason: 'git push failed (unknown): remote rejected' });
-    expect(logs).toContainEqual(['ship', 'git push failed (unknown): remote rejected — aborting before PR creation']);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-  });
-
-  it('returns the open-PR lookup error as the reason', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = async () => {
-      throw new Error('boom');
-    };
-    const logs: Array<[string, string]> = [];
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run: async () => ({ stdout: '' }),
-    });
-    expect(result.ok).toBe(false);
-    expect(result.reason).toContain('could not determine whether an open PR exists for ship-it/23-self-heal');
-    expect(logs.some(([type, msg]) => type === 'ship' && msg.includes(result.reason ?? '\0'))).toBe(true);
-  });
-
-  it('does not emit the ready log line or touch the PR when the push fails', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command.startsWith('git push')) throw new Error('remote rejected');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(logs.map(([type]) => type)).not.toContain('ready');
-    expect(logs.map(([type]) => type)).not.toContain('recovered');
-    expect(logs.map(([type]) => type)).not.toContain('pr_opened');
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(calls).not.toContainEqual(['issues.createComment', expect.anything()]);
-    expect(calls).not.toContainEqual(['pulls.get', expect.anything()]);
-    expect(calls).not.toContainEqual(['issues.get', expect.anything()]);
-  });
-
-  it('names a non-fast-forward push rejection and logs its stderr', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command.startsWith('git push')) {
-        throw Object.assign(new Error('Command failed: git push'), {
-          stderr:
-            " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'https://github.com/on-par/software-factory'\nhint: Updates were rejected because the tip of your current branch is behind\n",
-        });
-      }
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    const shipLog = logs.find(([, msg]) => msg.startsWith('git push failed'));
-    expect(shipLog?.[1]).toMatch(/^git push failed \(non-fast-forward\): ! \[rejected\]/);
-    expect(shipLog?.[1]).toContain('failed to push some refs');
-    expect(shipLog?.[1]).toMatch(/— aborting before PR creation$/);
-    expect(shipLog?.[1]).not.toContain('\n');
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-  });
-
-  it('distinguishes a network push failure from non-fast-forward', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command.startsWith('git push')) {
-        throw Object.assign(new Error('Command failed: git push'), {
-          stderr:
-            "fatal: unable to access 'https://github.com/on-par/software-factory/': Could not resolve host: github.com",
-        });
-      }
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    const shipLog = logs.find(([, msg]) => msg.startsWith('git push failed'));
-    expect(shipLog?.[1]).toContain('git push failed (network):');
-    expect(shipLog?.[1]).toContain('Could not resolve host');
-    expect(shipLog?.[1]).not.toContain('non-fast-forward');
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-  });
-
-  it('handles a non-Error throw from git push', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command.startsWith('git push')) throw 'boom';
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(logs).toContainEqual(['ship', 'git push failed (unknown): boom — aborting before PR creation']);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-  });
-
-  it('falls back to "no error output" when the push failure carries no text', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command.startsWith('git push')) throw new Error('');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(logs).toContainEqual(['ship', 'git push failed (unknown): no error output — aborting before PR creation']);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    const shipLog = logs.find(([type, msg]) => type === 'ship' && msg.startsWith('git push failed'))?.[1] ?? '';
+    expect(shipLog).toMatch(pattern);
+    expect(shipLog).not.toContain('\n');
+    expect(result).toEqual({ ok: false, reason: shipLog.replace(' — aborting before PR creation', '') });
+    for (const type of ['ready', 'recovered', 'pr_opened']) expect(types).not.toContain(type);
+    for (const name of ['pulls.create', 'issues.createComment', 'pulls.get', 'issues.get']) {
+      expect(calls).not.toContainEqual([name, expect.anything()]);
+    }
   });
 
   it('fails closed without creating a PR when the open-PR lookup errors', async () => {
-    const { octokit, calls } = shipOctokit();
-    octokit.rest.pulls.list = async (args: any) => {
-      calls.push(['pulls.list', args]);
+    const octo = shipOctokit();
+    octo.octokit.rest.pulls.list = async () => {
       throw new Error('list failed');
     };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
+    const { result, calls, logs } = await runShip({ octo });
 
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(
-      logs.some(
-        ([type, msg]) =>
-          type === 'ship' &&
-          msg.includes('could not determine whether an open PR exists') &&
-          msg.includes('list failed'),
-      ),
-    ).toBe(true);
-  });
-
-  it('opens the PR with no changed-files list and never runs git diff --stat without an approval gate', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const commands: string[] = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: true, prNumber: 123 });
-    const body = String(calls.find(([name]) => name === 'pulls.create')?.[1].body);
-    expect(body).not.toMatch(/changed files/i);
-    expect(body).not.toContain('ship.ts |');
-    expect(commands).not.toContain('git diff --stat origin/main...HEAD');
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain(`could not determine whether an open PR exists for ${BRANCH}`);
+    expect(result.reason).toContain('list failed');
+    expect(logs.some(([type, msg]) => type === 'ship' && msg.includes(result.reason ?? '\0'))).toBe(true);
+    expect(calls).not.toContainEqual(PR_CREATE);
   });
 
   it('fails with a warn naming the PR, and logs no ready, when marking the PR ready for review throws (#3551)', async () => {
-    const { octokit, calls } = shipOctokit();
-    octokit.rest.pulls.get = async (args: any) => {
-      calls.push(['pulls.get', args]);
+    const octo = shipOctokit();
+    octo.octokit.rest.pulls.get = async () => {
       throw new Error('pulls.get failed');
     };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+    const { result, logs, types } = await runShip({ octo });
 
     expect(result).toMatchObject({ ok: false, prNumber: 123 });
     expect(logs.some(([type, msg]) => type === 'warn' && msg.includes('PR #123'))).toBe(true);
-    expect(logs.some(([type]) => type === 'ready')).toBe(false);
+    expect(types).not.toContain('ready');
   });
 
   it('reports fail and returns not ok when a PR cannot be created or found', async () => {
-    const { octokit, calls } = shipOctokit();
-    octokit.rest.pulls.create = async (args: any) => {
-      calls.push(['pulls.create', args]);
-      return { data: { number: 0 } };
-    };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+    const octo = shipOctokit();
+    octo.octokit.rest.pulls.create = async () => ({ data: { number: 0 } });
+    const { result, logs } = await runShip({ octo });
 
     expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(logs).toContainEqual(['fail', 'Could not create or find PR for ship-it/23-self-heal']);
+    expect(logs).toContainEqual(['fail', `Could not create or find PR for ${BRANCH}`]);
   });
 });
 
 describe('shipPhase remote head verification (#735)', () => {
-  function recoveryRun(handleExtra: (command: string) => { stdout: string } | undefined) {
-    return async (command: string) => {
-      const extra = handleExtra(command);
-      if (extra) return extra;
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-  }
+  const lsRemote = (respond: () => { stdout: string }) => (command: string) =>
+    command === LS_REMOTE ? respond() : undefined;
 
-  it('matches → PR is created and both SHAs are logged', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = recoveryRun(() => undefined);
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+  it('ignores an unrelated ref in the ls-remote listing', async () => {
+    const { result, calls } = await runShip({
+      git: {
+        extra: lsRemote(() => ({
+          stdout: `deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\trefs/heads/other/${BRANCH}\n${STUB_HEAD_SHA}\trefs/heads/${BRANCH}\n`,
+        })),
+      },
     });
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(calls).toContainEqual(['pulls.create', expect.anything()]);
-    expect(logs).toContainEqual([
-      'ship',
-      `remote head ${STUB_HEAD_SHA} matches local HEAD ${STUB_HEAD_SHA} for ship-it/23-self-heal`,
-    ]);
+    expect(calls).toContainEqual(PR_CREATE);
   });
 
-  it('mismatch → no PR, non-success, both SHAs logged', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const mismatchedSha = 'ffffffffffffffffffffffffffffffffffffffff';
-    const run = recoveryRun((command) => {
-      if (command === "git ls-remote --heads origin 'ship-it/23-self-heal'") {
-        return { stdout: `${mismatchedSha}\trefs/heads/ship-it/23-self-heal\n` };
-      }
-      return undefined;
-    });
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(logs).toContainEqual([
-      'ship',
-      `remote head ${mismatchedSha} does not match local HEAD ${STUB_HEAD_SHA} for ship-it/23-self-heal — aborting before PR creation`,
-    ]);
-    expect(logs.map(([type]) => type)).not.toContain('ready');
-  });
-
-  it('git ls-remote throws → abort', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = recoveryRun((command) => {
-      if (command === "git ls-remote --heads origin 'ship-it/23-self-heal'") {
+  const mismatchedSha = 'f'.repeat(40);
+  it.each([
+    [
+      'mismatch',
+      lsRemote(() => at(mismatchedSha)),
+      new RegExp(
+        `^remote head ${mismatchedSha} does not match local HEAD ${STUB_HEAD_SHA} for ${BRANCH} — aborting before PR creation$`,
+      ),
+      true,
+    ],
+    [
+      'ls-remote throws',
+      lsRemote(() => {
         throw Object.assign(new Error('Command failed: git ls-remote'), {
           stderr: 'fatal: could not read from remote repository\n',
         });
-      }
-      return undefined;
-    });
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(
-      logs.some(
-        ([type, msg]) =>
-          type === 'ship' &&
-          msg.includes('could not verify the remote head for ship-it/23-self-heal') &&
-          msg.includes('fatal: could not read from remote repository'),
-      ),
-    ).toBe(true);
-  });
-
-  it('git ls-remote returns no matching ref → abort', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = recoveryRun((command) => {
-      if (command === "git ls-remote --heads origin 'ship-it/23-self-heal'") return { stdout: '' };
-      return undefined;
-    });
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+      }),
+      /could not verify the remote head for ship-it\/23-self-heal.*fatal: could not read from remote repository/,
+      true,
+    ],
+    ['no matching ref', lsRemote(() => ({ stdout: '' })), /no refs\/heads\/ship-it\/23-self-heal on origin/, true],
+    [
+      'rev-parse HEAD throws',
+      (command: string) => {
+        if (command === 'git rev-parse HEAD') throw new Error('fatal: not a git repository');
+        return undefined;
+      },
+      /could not verify the remote head.*not a git repository/,
+      false,
+    ],
+  ])('%s → no PR, non-success', async (_name, extra, pattern, lsRemoteRan) => {
+    const { result, calls, logs, types, commands } = await runShip({ git: { extra } });
 
     expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(
-      logs.some(([type, msg]) => type === 'ship' && msg.includes('no refs/heads/ship-it/23-self-heal on origin')),
-    ).toBe(true);
-  });
-
-  it('git rev-parse HEAD throws → abort before ls-remote is even run', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const commands: string[] = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      if (command === 'git rev-parse HEAD') throw new Error('fatal: not a git repository');
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(commands.some((c) => c.startsWith('git ls-remote'))).toBe(false);
-  });
-
-  it('an unrelated ref in the ls-remote listing does not fool the comparison', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = recoveryRun((command) => {
-      if (command === "git ls-remote --heads origin 'ship-it/23-self-heal'") {
-        return {
-          stdout: `deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\trefs/heads/other/ship-it/23-self-heal\n${STUB_HEAD_SHA}\trefs/heads/ship-it/23-self-heal\n`,
-        };
-      }
-      return undefined;
-    });
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(calls).toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
+    expect(logs.some(([type, msg]) => type === 'ship' && pattern.test(msg))).toBe(true);
+    expect(types).not.toContain('ready');
+    expect(commands.some((c) => c.startsWith('git ls-remote'))).toBe(lsRemoteRan);
   });
 });
 
 describe('shipPhase inline work source (#507)', () => {
   it('titles and bodies the PR from a non-github work request without fetching the issue', async () => {
-    const { octokit, calls } = shipOctokit();
-    octokit.rest.issues.get = async () => {
+    const octo = shipOctokit();
+    octo.octokit.rest.issues.get = async () => {
       throw new Error('issues.get should never be called for an inline work source');
     };
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' brief.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
+    const { result, calls } = await runShip({
+      octo,
       issue: workKeyFromIssue(9000123),
-      repo: 'on-par/software-factory',
       worktree: '/repo-factory-9000123',
       branch: 'ship-it/9000123-add-a-widget',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
       work: {
         id: 'local-brief:../private/brief.md#abc123def456',
         kind: 'local-brief',
@@ -881,49 +420,30 @@ describe('shipPhase inline work source (#507)', () => {
     });
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(calls).toContainEqual([
-      'pulls.create',
-      expect.objectContaining({
-        title: 'Add a widget',
-        body: expect.stringContaining('## Summary\nAdd a widget.'),
-      }),
-    ]);
     const [, createArgs] = calls.find(([name]) => name === 'pulls.create') as [string, any];
+    expect(createArgs.title).toBe('Add a widget');
+    expect(createArgs.body).toContain('## Summary\nAdd a widget.');
     expect(createArgs.body).not.toMatch(/local brief/i);
-    expect(createArgs.body).not.toContain('abc123');
-    expect(createArgs.body).not.toContain('sha256');
-    expect(createArgs.body).not.toContain('local-brief:');
-    expect(createArgs.body).not.toContain('brief.md');
-    expect(createArgs.body).not.toContain('file://');
-    expect(createArgs.body).not.toContain('Closes #');
-    expect(createArgs.body).not.toContain('PLAN → BUILD → CHECK → SHIP');
+    for (const leak of ['abc123', 'sha256', 'local-brief:', 'brief.md', 'file://', 'Closes #', 'PLAN → BUILD']) {
+      expect(createArgs.body).not.toContain(leak);
+    }
   });
 
   it('links the open PR a stacked brief builds on instead of naming the brief', async () => {
-    const { octokit, calls } = shipOctokit();
-    octokit.rest.pulls.list = async (args: any) => {
-      calls.push(['pulls.list', args]);
-      return { data: args.head === 'on-par:factory/9-a' ? [{ number: 41 }] : [] };
-    };
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command.startsWith('git rev-list --count ')) return { stdout: '1\n' };
-      if (command.startsWith('git diff --quiet ')) throw new Error('trees differ');
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
+    const octo = stubList(shipOctokit(), (args) => ({
+      data: args.head === 'on-par:factory/9-a' ? [{ number: 41 }] : [],
+    }));
+    const { result, calls } = await runShip({
+      octo,
       issue: workKeyFromIssue(9000124),
-      repo: 'on-par/software-factory',
       worktree: '/repo-factory-9000124',
       branch: 'factory/9000124-add-a-gadget',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
       baseBranch: 'factory/9-a',
+      run: async (command: string) => {
+        if (command.startsWith('git diff --quiet ')) throw new Error('trees differ');
+        if (command.startsWith('git rev-list --count ')) return { stdout: '1\n' };
+        return bareRun(command);
+      },
       work: {
         id: 'local-brief:briefs/gadget.md#fedcba987654',
         kind: 'local-brief',
@@ -942,30 +462,20 @@ describe('shipPhase inline work source (#507)', () => {
   });
 
   it('drops a tracker-style brief id from the PR title and summary, and diffs a stacked PR against its base', async () => {
-    const { octokit, calls } = shipOctokit();
     const commands: string[] = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command.startsWith('git rev-list --count ')) return { stdout: '1\n' };
-      if (command.startsWith('git diff --quiet ')) throw new Error('trees differ');
-      if (command === 'git diff --numstat origin/factory/9-a...HEAD') return { stdout: '2\t5\tsrc/a.ts' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
+    const { result, calls } = await runShip({
       issue: workKeyFromIssue(9000125),
-      repo: 'on-par/software-factory',
       worktree: '/repo-factory-9000125',
       branch: 'factory/9000125-add-a-gizmo',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
       baseBranch: 'factory/9-a',
       approvalGate: async () => ({ id: 'a1', approved: true, respondedAt: '2026-10-29T00:00:00.000Z' }),
+      run: async (command: string) => {
+        commands.push(command);
+        if (command.startsWith('git rev-list --count ')) return { stdout: '1\n' };
+        if (command.startsWith('git diff --quiet ')) throw new Error('trees differ');
+        if (command === 'git diff --numstat origin/factory/9-a...HEAD') return { stdout: '2\t5\tsrc/a.ts' };
+        return bareRun(command);
+      },
       work: {
         id: 'local-brief:briefs/ARA-12.md#0123456789ab',
         kind: 'local-brief',
@@ -986,121 +496,48 @@ describe('shipPhase inline work source (#507)', () => {
   });
 
   it('behaves exactly like today when work is a github-issue request (run-issue passthrough is inert)', async () => {
-    const { octokit, calls } = shipOctokit();
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
+    const { result, calls } = await runShip({
       work: { id: 'github-issue:on-par/software-factory#23', kind: 'github-issue', title: 'Self-heal committed work' },
     });
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(calls).toContainEqual([
       'pulls.create',
-      expect.objectContaining({
-        title: 'Self-heal committed work (#23)',
-        body: expect.stringContaining('Closes #23'),
-      }),
+      expect.objectContaining({ title: 'Self-heal committed work (#23)', body: expect.stringContaining('Closes #23') }),
     ]);
   });
 });
 
 describe('shipPhase CI watch', () => {
+  const existingPr = (checks: any[][]) => shipOctokit({ prDraft: false, prList: [{ number: 123 }], checks });
+
   it('logs CI green and stops polling once all checks complete successfully', async () => {
-    const { octokit, callCount } = shipOctokit({
-      prDraft: false,
-      prList: [{ number: 123 }],
-      checks: [pending, pending, allSuccess],
-    });
-    const logs: Array<[string, string]> = [];
-    const run = async (c: string) => remoteHeadStub(c) ?? { stdout: '' };
+    const octo = existingPr([pending, pending, allSuccess]);
+    const { result, logs } = await runShipWithTimers({ octo });
 
-    vi.useFakeTimers();
-    try {
-      const promise = shipPhase({
-        issue: workKeyFromIssue(123),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-123',
-        branch: 'ship-it/123-ci-poll',
-        octokit: octokit as any,
-        watchCI: true,
-        log: (type, msg) => logs.push([type, msg]),
-        run,
-      });
-      await vi.runAllTimersAsync();
-      const result = await promise;
-
-      expect(result).toEqual({ ok: true, prNumber: 123, ciOutcome: 'success' });
-      expect(logs).toContainEqual(['ship', 'CI green for PR #123']);
-      expect(logs.some(([, msg]) => msg.includes('CI failed'))).toBe(false);
-      expect(logs).toContainEqual(['ready', 'PR #123 ready for review']);
-      expect(callCount()).toBe(3);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(result).toEqual({ ok: true, prNumber: 123, ciOutcome: 'success' });
+    expect(logs).toContainEqual(['ship', 'CI green for PR #123']);
+    expect(logs.some(([, msg]) => msg.includes('CI failed'))).toBe(false);
+    expect(logs).toContainEqual(['ready', 'PR #123 ready for review']);
+    expect(octo.callCount()).toBe(3);
   });
 
   it('fails and leaves the PR unready once a check run fails', async () => {
-    const { octokit, calls, callCount } = shipOctokit({
-      prDraft: false,
-      prList: [{ number: 123 }],
-      checks: [pending, oneFailure],
-    });
-    const logs: Array<[string, string]> = [];
-    const run = async (c: string) => remoteHeadStub(c) ?? { stdout: '' };
+    const octo = existingPr([pending, oneFailure]);
+    const { result, logs, calls } = await runShipWithTimers({ octo });
 
-    vi.useFakeTimers();
-    try {
-      const promise = shipPhase({
-        issue: workKeyFromIssue(123),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-123',
-        branch: 'ship-it/123-ci-poll',
-        octokit: octokit as any,
-        watchCI: true,
-        log: (type, msg) => logs.push([type, msg]),
-        run,
-      });
-      await vi.runAllTimersAsync();
-      const result = await promise;
-
-      expect(result).toMatchObject({
-        ok: false,
-        prNumber: 123,
-        reason: 'CI failed for PR #123',
-        ciOutcome: 'failure',
-      });
-      expect(logs).toContainEqual(['ship', 'CI failed for PR #123']);
-      expect(logs.some(([, msg]) => msg.includes('CI green'))).toBe(false);
-      expect(logs).not.toContainEqual(['ready', 'PR #123 ready for review']);
-      expect(calls.some(([name]) => name === 'pulls.get')).toBe(false);
-      expect(calls.some(([name]) => name === 'graphql')).toBe(false);
-      expect(callCount()).toBe(4);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(result).toMatchObject({ ok: false, prNumber: 123, reason: 'CI failed for PR #123', ciOutcome: 'failure' });
+    expect(logs).toContainEqual(['ship', 'CI failed for PR #123']);
+    expect(logs.some(([, msg]) => msg.includes('CI green'))).toBe(false);
+    expect(logs).not.toContainEqual(['ready', 'PR #123 ready for review']);
+    expect(calls.some(([name]) => name === 'pulls.get' || name === 'graphql')).toBe(false);
+    expect(octo.callCount()).toBe(4);
   });
 
   it('parks as infra-failure and logs ci-rescue-failed when the one rerun also fails for infra', async () => {
     const sha = 'ship-infra-sha-2366';
-    const infraRun = { id: 9, head_sha: sha, status: 'completed', conclusion: 'failure' };
-    const { octokit } = shipOctokit({ prDraft: false, prList: [{ number: 123 }], checks: [[infraRun]] });
-    (octokit.rest as any).actions = {
+    const octo = existingPr([[{ id: 9, head_sha: sha, status: 'completed', conclusion: 'failure' }]]);
+    (octo.octokit.rest as any).actions = {
       getJobForWorkflowRun: async () => ({
         data: {
           conclusion: 'failure',
@@ -1114,1050 +551,413 @@ describe('shipPhase CI watch', () => {
       }),
     };
     const rerunCalls: string[][] = [];
-    const logs: Array<[string, string]> = [];
+    const { result, types, logs } = await runShipWithTimers({
+      octo,
+      rerun: async (argv) => {
+        rerunCalls.push([...argv]);
+        return { ok: true };
+      },
+    });
 
-    vi.useFakeTimers();
-    try {
-      const promise = shipPhase({
-        issue: workKeyFromIssue(123),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-123',
-        branch: 'ship-it/123-ci-poll',
-        octokit: octokit as any,
-        watchCI: true,
-        log: (type, msg) => logs.push([type, msg]),
-        run: async (c: string) => remoteHeadStub(c) ?? { stdout: '' },
-        rerun: async (argv) => {
-          rerunCalls.push([...argv]);
-          return { ok: true };
-        },
-      });
-      await vi.runAllTimersAsync();
-      const result = await promise;
-
-      expect(result).toEqual({
-        ok: false,
-        prNumber: 123,
-        reason: 'CI failed again for infrastructure reasons for PR #123 after one rerun',
-        ciOutcome: 'infra-failure',
-      });
-      expect(rerunCalls).toHaveLength(1);
-      expect(logs.some(([type]) => type === 'ci-rescue-failed')).toBe(true);
-      expect(logs).not.toContainEqual(['ready', 'PR #123 ready for review']);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(result).toEqual({
+      ok: false,
+      prNumber: 123,
+      reason: 'CI failed again for infrastructure reasons for PR #123 after one rerun',
+      ciOutcome: 'infra-failure',
+    });
+    expect(rerunCalls).toHaveLength(1);
+    expect(types).toContain('ci-rescue-failed');
+    expect(logs).not.toContainEqual(['ready', 'PR #123 ready for review']);
   });
 
-  it('gives up after the 10-minute deadline when checks never complete', async () => {
-    const { octokit, callCount } = shipOctokit({ prDraft: false, prList: [{ number: 123 }], checks: [pending] });
-    const logs: Array<[string, string]> = [];
-    const run = async (c: string) => remoteHeadStub(c) ?? { stdout: '' };
+  const draftPending = {
+    ok: true,
+    prNumber: 123,
+    ciOutcome: 'timeout',
+    draft: true,
+    ciPending: true,
+    draftReason: 'ci-pending',
+  };
 
-    vi.useFakeTimers();
-    try {
-      const promise = shipPhase({
-        issue: workKeyFromIssue(123),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-123',
-        branch: 'ship-it/123-ci-poll',
-        octokit: octokit as any,
-        watchCI: true,
-        log: (type, msg) => logs.push([type, msg]),
-        run,
-      });
-      await vi.runAllTimersAsync();
-      const result = await promise;
+  it('gives up after the 10-minute deadline, logging throttled progress and leaving the PR as draft', async () => {
+    const octo = existingPr([pending]);
+    (octo.octokit as any).rest.repos = {
+      getCombinedStatusForRef: async () => ({ data: { total_count: 0, statuses: [], sha: 'deadbeef' } }),
+    };
+    const { result, logs, types } = await runShipWithTimers({ octo });
 
-      expect(result).toEqual({
-        ok: true,
-        prNumber: 123,
-        ciOutcome: 'timeout',
-        draft: true,
-        ciPending: true,
-        draftReason: 'ci-pending',
-      });
-      expect(logs.some(([, msg]) => msg.includes('CI green'))).toBe(false);
-      expect(logs.some(([, msg]) => msg.includes('CI failed'))).toBe(false);
-      expect(logs).toContainEqual(['ready', 'PR #123 left as draft (CI pending)']);
-      expect(callCount()).toBeGreaterThan(0);
-      expect(callCount()).toBeLessThanOrEqual(15);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(result).toEqual(draftPending);
+    expect(logs.some(([, msg]) => /CI (green|failed)/.test(msg))).toBe(false);
+    expect(logs).toContainEqual([
+      'ship',
+      'CI pending for PR #123: CI did not finish within 10 min; leaving PR as draft',
+    ]);
+    expect(logs).toContainEqual(['ready', 'PR #123 left as draft (CI pending)']);
+    expect(types).not.toContain('timeout');
+    const progress = logs.filter(
+      ([type, msg]) =>
+        type === 'ship' && /CI for PR #123: 1 pending, 0\/1 completed, \d+ min left before the CI timeout/.test(msg),
+    );
+    expect(progress.length).toBeGreaterThanOrEqual(1);
+    expect(progress.length).toBeLessThanOrEqual(11);
+    expect(octo.callCount()).toBeGreaterThan(0);
+    expect(octo.callCount()).toBeLessThanOrEqual(15);
   });
 
-  describe('CI wait visibility (#2386)', () => {
-    async function runShip(sequence: any[][], extra: { statusTotal?: number } = {}) {
-      const { octokit } = shipOctokit({ prDraft: false, prList: [{ number: 123 }], checks: sequence });
-      (octokit as any).rest.repos = {
-        getCombinedStatusForRef: async () => ({
-          data: { total_count: extra.statusTotal ?? 0, statuses: [], sha: 'deadbeef' },
-        }),
-      };
-      const logs: Array<[string, string]> = [];
-      vi.useFakeTimers();
-      try {
-        const start = Date.now();
-        const promise = shipPhase({
-          issue: workKeyFromIssue(123),
-          repo: 'on-par/software-factory',
-          worktree: '/repo-factory-123',
-          branch: 'ship-it/123-ci-poll',
-          octokit: octokit as any,
-          watchCI: true,
-          log: (type, msg) => logs.push([type, msg]),
-          run: async (c: string) => remoteHeadStub(c) ?? { stdout: '' },
-        });
-        await vi.runAllTimersAsync();
-        const result = await promise;
-        return { result, logs, elapsed: Date.now() - start };
-      } finally {
-        vi.useRealTimers();
-      }
-    }
+  it('keeps waiting past the old grace when the head has no checks', async () => {
+    const octo = existingPr([[]]);
+    (octo.octokit as any).rest.repos = {
+      getCombinedStatusForRef: async () => ({ data: { total_count: 0, statuses: [], sha: 'deadbeef' } }),
+    };
+    const { result, logs } = await runShipWithTimers({ octo });
 
-    it('keeps waiting past the old grace when the head has no checks', async () => {
-      const { result, logs } = await runShip([[]]);
-
-      expect(result).toMatchObject({ ok: true, prNumber: 123, ciOutcome: 'timeout' });
-      expect(logs.some(([, msg]) => msg.includes('skipping CI wait'))).toBe(false);
-    });
-
-    it('logs a CI pending line and leaves the PR as draft', async () => {
-      const { result, logs } = await runShip([pending]);
-
-      expect(result).toEqual({
-        ok: true,
-        prNumber: 123,
-        ciOutcome: 'timeout',
-        draft: true,
-        ciPending: true,
-        draftReason: 'ci-pending',
-      });
-      expect(logs).toContainEqual([
-        'ship',
-        'CI pending for PR #123: CI did not finish within 10 min; leaving PR as draft',
-      ]);
-      expect(logs).toContainEqual(['ready', 'PR #123 left as draft (CI pending)']);
-      expect(logs.some(([type]) => type === 'timeout')).toBe(false);
-    });
-
-    it('logs throttled CI progress with minutes left while checks are pending', async () => {
-      const { logs } = await runShip([pending]);
-
-      const lines = logs.filter(
-        ([type, msg]) =>
-          type === 'ship' && /CI for PR #123: 1 pending, 0\/1 completed, \d+ min left before the CI timeout/.test(msg),
-      );
-      expect(lines.length).toBeGreaterThanOrEqual(1);
-      expect(lines.length).toBeLessThanOrEqual(11);
-    });
+    expect(result).toMatchObject({ ok: true, prNumber: 123, ciOutcome: 'timeout' });
+    expect(logs.some(([, msg]) => msg.includes('skipping CI wait'))).toBe(false);
   });
 
   it('still logs CI pending when watching CI throws on every poll (fail-closed retry exhausts as timeout, never rejects)', async () => {
-    const { octokit } = shipOctokit({ prDraft: false, prList: [{ number: 123 }], checks: [allSuccess] });
-    octokit.rest.checks.listForRef = async () => {
+    const octo = existingPr([allSuccess]);
+    octo.octokit.rest.checks.listForRef = async () => {
       throw new Error('checks API unavailable');
     };
-    const logs: Array<[string, string]> = [];
-    const run = async (c: string) => remoteHeadStub(c) ?? { stdout: '' };
+    const { result, logs } = await runShipWithTimers({ octo });
 
-    vi.useFakeTimers();
-    try {
-      const promise = shipPhase({
-        issue: workKeyFromIssue(123),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-123',
-        branch: 'ship-it/123-ci-poll',
-        octokit: octokit as any,
-        watchCI: true,
-        log: (type, msg) => logs.push([type, msg]),
-        run,
-      });
-      await vi.runAllTimersAsync();
-      const result = await promise;
-
-      expect(result).toEqual({
-        ok: true,
-        prNumber: 123,
-        ciOutcome: 'timeout',
-        draft: true,
-        ciPending: true,
-        draftReason: 'ci-pending',
-      });
-      expect(logs).toContainEqual(['ready', 'PR #123 left as draft (CI pending)']);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(result).toEqual(draftPending);
+    expect(logs).toContainEqual(['ready', 'PR #123 left as draft (CI pending)']);
   });
 });
 
-describe('shipPhase PR description', () => {
+describe('shipPhase PR description and risk line', () => {
   it.each([
     [undefined, 'This PR was made by Software Factory'],
     ['  Custom {{repo}} footer  ', '  Custom {{repo}} footer  '],
     ['', 'Closes #23'],
   ] as const)('opens the PR with a short summary and footer %j', async (footer, ending) => {
-    const dir = await mkdtemp(join(tmpdir(), 'ship-pr-body-test-'));
-    try {
-      const specPath = join(dir, 'issue-23.md');
-      await writeFile(
-        specPath,
-        [
-          '---',
-          'route: codex',
-          '---',
-          '# Spec: Self-heal committed work (#23)',
-          '## Goal',
-          'A crashed run leaves committed work with no PR. Recover it on the next run.',
-          '## Files / approach',
-          'Detect commits ahead of main in `ship.ts` and open the PR for them.',
-          '## Tests',
-          'Cover the recovery path in `ship.test.ts`.',
-          '## Non-goals',
-          'Recovering uncommitted work.',
-          '',
-        ].join('\n'),
-      );
-      const { octokit, calls } = shipOctokit();
-      const run = async (command: string) => {
-        const remote = remoteHeadStub(command);
-        if (remote) return remote;
-        if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-        if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-        if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-        return { stdout: '' };
-      };
+    const dir = await tmp.make('ship-pr-body-test-');
+    const specPath = join(dir, 'issue-23.md');
+    await writeFile(
+      specPath,
+      [
+        '---',
+        'route: codex',
+        '---',
+        '# Spec: Self-heal committed work (#23)',
+        '## Goal',
+        'A crashed run leaves committed work with no PR. Recover it on the next run.',
+        '## Files / approach',
+        'Detect commits ahead of main in `ship.ts` and open the PR for them.',
+        '## Tests',
+        'Cover the recovery path in `ship.test.ts`.',
+        '## Non-goals',
+        'Recovering uncommitted work.',
+        '',
+      ].join('\n'),
+    );
+    const { result, calls } = await runShip({ worktree: dir, specPath, footer });
 
-      const result = await shipPhase({
-        issue: workKeyFromIssue(23),
-        repo: 'on-par/software-factory',
-        worktree: dir,
-        branch: 'ship-it/23-self-heal',
-        octokit: octokit as any,
-        watchCI: false,
-        log: () => {},
-        run,
-        specPath,
-        footer,
-      });
-
-      expect(result).toEqual({ ok: true, prNumber: 123 });
-      const body: string = calls.find((c) => c[0] === 'pulls.create')[1].body;
-      expect(body).toContain('## What changed\nA crashed run leaves committed work with no PR.');
-      expect(body).toContain('## Proof\n');
-      for (const old of ['## Why', '## How', '## Tests']) expect(body).not.toContain(old);
-      expect(body).not.toMatch(/^\*\*Risk:\*\*/m);
-      expect(body).not.toContain('route: codex');
-      expect(body).not.toContain('Recovering uncommitted work.');
-      expect(body).not.toContain('ship.ts | 12');
-      expect(body.endsWith(ending)).toBe(true);
-      if (footer !== undefined) expect(body).not.toContain('This PR was made by Software Factory');
-      expect(body).toContain('Closes #23');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+    expect(result).toEqual({ ok: true, prNumber: 123 });
+    const body = createBody(calls);
+    expect(body).toContain('## What changed\nA crashed run leaves committed work with no PR.');
+    expect(body).toContain('## Proof\n');
+    for (const old of [
+      '## Why',
+      '## How',
+      '## Tests',
+      'route: codex',
+      'Recovering uncommitted work.',
+      'ship.ts | 12',
+    ]) {
+      expect(body).not.toContain(old);
     }
+    expect(body).not.toMatch(/^\*\*Risk:\*\*/m);
+    expect(body.endsWith(ending)).toBe(true);
+    if (footer !== undefined) expect(body).not.toContain('This PR was made by Software Factory');
+    expect(body).toContain('Closes #23');
   });
-});
 
-describe('shipPhase PR risk line', () => {
   it('adds the design artifact risk and rework rounds to the PR body', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'ship-pr-risk-test-'));
-    try {
-      const specPath = join(dir, 'issue-23.md');
-      await writeFile(specPath, '---\nroute: codex\n---\n# Spec (#23)\n## Goal\nDo it.\n');
-      await writeFile(
-        join(dir, 'issue-23.design.json'),
-        JSON.stringify({
-          restatedProblem: 'p',
-          approach: { chosen: 'c', rejected: [{ option: 'o', reason: 'r' }] },
-          interfacesTouched: ['a.ts'],
-          targetTypes: [{ name: 'T', file: 'a.ts', kind: 'changed' }],
-          signatures: [{ symbol: 's', file: 'a.ts', signature: '() => void' }],
-          callGraph: [{ from: 'a', to: 'b', note: 'n' }],
-          behaviorContract: ['b'],
-          verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
-          riskBlastRadius: 'Only ship.ts.',
-          openQuestions: [],
-        }),
-      );
-      const { octokit, calls } = shipOctokit();
-      const run = async (command: string) => {
-        const remote = remoteHeadStub(command);
-        if (remote) return remote;
-        if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-        if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-        return { stdout: '' };
-      };
+    const dir = await tmp.make('ship-pr-risk-test-');
+    const specPath = join(dir, 'issue-23.md');
+    await writeFile(specPath, '---\nroute: codex\n---\n# Spec (#23)\n## Goal\nDo it.\n');
+    await writeFile(
+      join(dir, 'issue-23.design.json'),
+      JSON.stringify({
+        restatedProblem: 'p',
+        approach: { chosen: 'c', rejected: [{ option: 'o', reason: 'r' }] },
+        interfacesTouched: ['a.ts'],
+        targetTypes: [{ name: 'T', file: 'a.ts', kind: 'changed' }],
+        signatures: [{ symbol: 's', file: 'a.ts', signature: '() => void' }],
+        callGraph: [{ from: 'a', to: 'b', note: 'n' }],
+        behaviorContract: ['b'],
+        verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
+        riskBlastRadius: 'Only ship.ts.',
+        openQuestions: [],
+      }),
+    );
+    const { calls } = await runShip({ worktree: dir, branch: 'ship-it/23-risk', specPath, reworkRounds: 1 });
 
-      await shipPhase({
-        issue: workKeyFromIssue(23),
-        repo: 'on-par/software-factory',
-        worktree: dir,
-        branch: 'ship-it/23-risk',
-        octokit: octokit as any,
-        watchCI: false,
-        log: () => {},
-        run,
-        specPath,
-        reworkRounds: 1,
-      });
+    const body = createBody(calls);
+    expect(body).toContain('**Risk:** Only ship.ts.');
+    expect(body).toContain('Rework rounds: 1');
+  });
 
-      const body: string = calls.find((c) => c[0] === 'pulls.create')[1].body;
-      expect(body).toContain('**Risk:** Only ship.ts.');
-      expect(body).toContain('Rework rounds: 1');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+  it('ignores a leftover <spec>.adr.json from an older run: no docs/adr write, no git add/commit, no adr_* logs', async () => {
+    const worktree = await tmp.make('ship-no-adr-test-');
+    await mkdir(join(worktree, 'docs', 'adr'), { recursive: true });
+    await writeFile(
+      join(worktree, 'issue-482.adr.json'),
+      JSON.stringify([{ title: 'Stale draft', context: 'c', decision: 'd', consequences: 'q', status: 'proposed' }]),
+    );
+    const { result, commands, types } = await runShip({
+      issue: workKeyFromIssue(482),
+      worktree,
+      branch: 'ship-it/482-adr-writer',
+      specPath: join(worktree, 'issue-482.md'),
+    });
+
+    expect(result).toEqual({ ok: true, prNumber: 123 });
+    expect(await readdir(join(worktree, 'docs', 'adr'))).toEqual([]);
+    expect(commands.some((c) => c.startsWith('git add') || c.startsWith('git commit'))).toBe(false);
+    expect(types.some((type) => type.startsWith('adr_'))).toBe(false);
   });
 });
 
 describe('shipPhase approval gate', () => {
   it('approves: gate resolving approved:true lets ship proceed and logs ship, then approval_requested, then approval_granted', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const diffStatCalls: string[] = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') {
-        diffStatCalls.push(command);
-        return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      }
-      return { stdout: '' };
-    };
     const checkSummary = { failures: 0, passes: 3, skips: 0, total: 3, results: [] };
     const approvalGate = recorder(async () => ({ id: 'a1', approved: true, respondedAt: new Date().toISOString() }));
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-      approvalGate,
-      checkSummary,
-    });
+    const { result, calls, commands, logs, types } = await runShip({ approvalGate, checkSummary });
 
     expect(result.ok).toBe(true);
     expect(calls.filter((c) => c[0] === 'pulls.create')).toHaveLength(1);
     expect(approvalGate.calls).toMatchObject([
-      [{ issue: 23, branch: 'ship-it/23-self-heal', worktree: '/repo-factory-23', checkSummary }],
+      [{ issue: 23, branch: BRANCH, worktree: '/repo-factory-23', checkSummary }],
     ]);
-    expect(diffStatCalls).toHaveLength(1);
-    const shipIdx = logs.findIndex(([type]) => type === 'ship');
-    const requestedIdx = logs.findIndex(([type]) => type === 'approval_requested');
-    const grantedIdx = logs.findIndex(([type]) => type === 'approval_granted');
-    expect(logs[0][0]).toBe('phase_started');
-    expect(shipIdx).toBe(1);
-    expect(requestedIdx).toBeGreaterThan(shipIdx);
-    expect(grantedIdx).toBeGreaterThan(requestedIdx);
+    expect(commands.filter((c) => c === 'git diff --stat origin/main...HEAD')).toHaveLength(1);
+    const requestedIdx = types.indexOf('approval_requested');
+    expect(types[0]).toBe('phase_started');
+    expect(types.indexOf('ship')).toBe(1);
+    expect(requestedIdx).toBeGreaterThan(1);
+    expect(types.indexOf('approval_granted')).toBeGreaterThan(requestedIdx);
     expect(logs[requestedIdx][1]).toContain('checks: 3 pass, 0 fail, 0 skip');
-    const body = String(calls.find(([name]: [string]) => name === 'pulls.create')?.[1].body);
-    expect(body).not.toContain('ship.ts | 12');
+    expect(createBody(calls)).not.toContain('ship.ts | 12');
   });
 
-  it('denies: gate resolving approved:false stops before push/PR, logs ship_denied with the reason, and reports SHIP (not CHECK/BUILD) as the failed phase', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const commands: string[] = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-    const approvalGate = vi.fn(async () => ({
-      id: 'a2',
-      approved: false,
-      reason: 'not today',
-      respondedAt: new Date().toISOString(),
-    }));
+  it.each([
+    ['not today', 'not today'],
+    [undefined, 'denied'],
+  ])('denies (reason %j): stops before push/PR and logs ship_denied', async (reason, expected) => {
+    const approvalGate = async () => ({ id: 'a2', approved: false, reason, respondedAt: new Date().toISOString() });
+    const { result, calls, commands, logs } = await runShip({ approvalGate });
 
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-      approvalGate,
-    });
-
-    expect(result).toEqual({ ok: false, denied: true, deniedReason: 'not today' });
+    expect(result).toEqual({ ok: false, denied: true, deniedReason: expected });
     expect(calls).toEqual([]);
     expect(commands).toEqual(['git diff --stat origin/main...HEAD']);
-    expect(logs).toContainEqual(['ship_denied', 'ship denied for ship-it/23-self-heal: not today']);
+    expect(logs).toContainEqual(['ship_denied', `ship denied for ${BRANCH}: ${expected}`]);
     expect(logs[0][0]).toBe('phase_started');
-    expect(logs[1]).toEqual(['ship', 'Starting ship phase for ship-it/23-self-heal']);
-  });
-
-  it('denies with the default "denied" reason when the gate response omits one', async () => {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-    const approvalGate = vi.fn(async () => ({ id: 'a3', approved: false, respondedAt: new Date().toISOString() }));
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-      approvalGate,
-    });
-
-    expect(result).toEqual({ ok: false, denied: true, deniedReason: 'denied' });
-    expect(calls).toEqual([]);
-    expect(logs).toContainEqual(['ship_denied', 'ship denied for ship-it/23-self-heal: denied']);
-  });
-
-  it('no gate: behaves exactly like the non-interactive path (no approval_requested/granted logs)', async () => {
-    const { octokit } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(logs.some(([type]) => type === 'approval_requested' || type === 'approval_granted')).toBe(false);
-  });
-});
-
-describe('shipPhase never records ADRs', () => {
-  it('ignores a leftover <spec>.adr.json from an older run: no docs/adr write, no git add/commit, no adr_* logs', async () => {
-    const worktree = await mkdtemp(join(tmpdir(), 'ship-no-adr-test-'));
-    try {
-      await mkdir(join(worktree, 'docs', 'adr'), { recursive: true });
-      const specPath = join(worktree, 'issue-482.md');
-      await writeFile(
-        join(worktree, 'issue-482.adr.json'),
-        JSON.stringify([{ title: 'Stale draft', context: 'c', decision: 'd', consequences: 'q', status: 'proposed' }]),
-      );
-
-      const { octokit } = shipOctokit();
-      const commands: string[] = [];
-      const logs: Array<[string, string]> = [];
-      const run = async (command: string) => {
-        commands.push(command);
-        const remote = remoteHeadStub(command);
-        if (remote) return remote;
-        if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-        if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-        return { stdout: '' };
-      };
-
-      const result = await shipPhase({
-        issue: workKeyFromIssue(482),
-        repo: 'on-par/software-factory',
-        worktree,
-        branch: 'ship-it/482-adr-writer',
-        octokit: octokit as any,
-        watchCI: false,
-        log: (type, msg) => logs.push([type, msg]),
-        run,
-        specPath,
-      });
-
-      expect(result).toEqual({ ok: true, prNumber: 123 });
-      expect(await readdir(join(worktree, 'docs', 'adr'))).toEqual([]);
-      expect(commands.some((c) => c.startsWith('git add') || c.startsWith('git commit'))).toBe(false);
-      expect(logs.some(([type]) => type.startsWith('adr_'))).toBe(false);
-    } finally {
-      await rm(worktree, { recursive: true, force: true });
-    }
+    expect(logs[1]).toEqual(['ship', `Starting ship phase for ${BRANCH}`]);
   });
 });
 
 describe('shipPhase duplicate-PR guard (#520)', () => {
-  function createMergedPROctokit(closedPRs: any[] = [{ number: 518, merged_at: '2026-07-29T05:39:10Z' }]) {
-    const calls: any[] = [];
-    const octokit = {
-      graphql: async (query: string, vars: any) => {
-        calls.push(['graphql', query, vars]);
-        return { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } };
-      },
-      rest: {
-        pulls: {
-          list: async (args: any) => {
-            calls.push(['pulls.list', args]);
-            return { data: args.state === 'closed' ? closedPRs : [] };
-          },
-          create: async (args: any) => {
-            calls.push(['pulls.create', args]);
-            return { data: { number: 123 } };
-          },
-          get: async (args: any) => {
-            calls.push(['pulls.get', args]);
-            return { data: { draft: true, node_id: 'PR_1' } };
-          },
-        },
-        issues: {
-          get: async (args: any) => {
-            calls.push(['issues.get', args]);
-            return { data: { title: 'Self-heal committed work' } };
-          },
-          createComment: async (args: any) => {
-            calls.push(['issues.createComment', args]);
-            return { data: { id: 1 } };
-          },
-        },
-        checks: {
-          listForRef: async (args: any) => {
-            calls.push(['checks.listForRef', args]);
-            return { data: { check_runs: [] } };
-          },
-        },
-      },
-    };
-    return { octokit, calls };
-  }
-
-  it('returns already-delivered without pushing when a squash-merge retry lands on an identical tree (the reported bug)', async () => {
-    const { octokit, calls } = createMergedPROctokit();
-    const commands: string[] = [];
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '2\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') return { stdout: '' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
+  const merged = [{ number: 518, merged_at: '2026-07-29T05:39:10Z' }];
+  const mergedOcto = (closed: unknown[] = merged) =>
+    stubList(shipOctokit(), (args) => ({ data: args.state === 'closed' ? closed : [] }));
+  const ship511 = (overrides: ShipOverrides) =>
+    runShip({
       issue: workKeyFromIssue(511),
-      repo: 'on-par/software-factory',
       worktree: '/repo-factory-511',
       branch: 'ship-it/511-baseline',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+      ...overrides,
     });
+
+  it('returns already-delivered without pushing when a squash-merge retry lands on an identical tree (the reported bug)', async () => {
+    const { result, calls, commands, logs } = await ship511({ octo: mergedOcto(), git: { ahead: '2', landed: true } });
 
     expect(result).toEqual({ ok: true, prNumber: 518, alreadyDelivered: true });
     expect(commands).toContain('git fetch origin main');
     expect(commands.some((c) => c.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
     expect(logs).toContainEqual(['ship', expect.stringContaining('already delivered by merged PR #518')]);
   });
 
   it('refreshes the stale remote-tracking ref before the landed check, so a fresh fetch is what reveals delivery', async () => {
-    const { octokit, calls } = createMergedPROctokit();
     let fetched = false;
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git fetch origin main') {
-        fetched = true;
-        return { stdout: '' };
-      }
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '2\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') {
-        if (fetched) return { stdout: '' };
-        throw new Error('stale ref shows differences');
-      }
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(511),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-511',
-      branch: 'ship-it/511-baseline',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
+    const { result, calls } = await ship511({
+      octo: mergedOcto(),
+      git: {
+        ahead: '2',
+        extra: (command) => {
+          if (command === 'git fetch origin main') fetched = true;
+          if (command === 'git diff --quiet origin/main..HEAD') {
+            if (fetched) return { stdout: '' };
+            throw new Error('stale ref shows differences');
+          }
+          return undefined;
+        },
+      },
     });
 
     expect(result).toEqual({ ok: true, prNumber: 518, alreadyDelivered: true });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
   });
 
   it('still refuses to duplicate when the tree is landed but no merged PR is found', async () => {
-    const { octokit, calls } = createMergedPROctokit([]);
-    const commands: string[] = [];
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '2\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') return { stdout: '' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(511),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-511',
-      branch: 'ship-it/511-baseline',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+    const { result, calls, commands, logs } = await ship511({
+      octo: mergedOcto([]),
+      git: { ahead: '2', landed: true },
     });
 
     expect(result).toEqual({ ok: true, alreadyDelivered: true });
-    expect(result.prNumber).toBeUndefined();
     expect(commands.some((c) => c.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
     expect(logs).toContainEqual(['ship', expect.stringContaining('HEAD tree matches origin/main')]);
   });
 
   it('reports delivered for a merge-commit merge (ahead-count 0 after fetch) with a prior merged PR', async () => {
-    const { octokit, calls } = createMergedPROctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '0\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(511),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-511',
-      branch: 'ship-it/511-baseline',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
+    const { result, calls } = await ship511({ octo: mergedOcto(), git: { ahead: '0' } });
 
     expect(result).toEqual({ ok: true, prNumber: 518, alreadyDelivered: true });
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
   });
 
-  it('still opens a new PR for genuinely new commits even when an older merged PR exists for the branch', async () => {
-    const { octokit, calls } = createMergedPROctokit();
-    const commands: string[] = [];
-    const run = async (command: string) => {
-      commands.push(command);
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(511),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-511',
-      branch: 'ship-it/511-baseline',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
+  it('opens a new PR for genuinely new commits despite an older merged PR, even when git fetch origin main fails', async () => {
+    const { result, calls, commands, logs } = await ship511({
+      octo: mergedOcto(),
+      git: {
+        extra: (command) => {
+          if (command === 'git fetch origin main') throw new Error('network unreachable');
+          return undefined;
+        },
+      },
     });
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(commands).toContainEqual("git push -u origin 'ship-it/511-baseline'");
-    expect(calls).toContainEqual(['pulls.create', expect.anything()]);
-  });
-
-  it('degrades gracefully when git fetch origin main fails, still recovering normally', async () => {
-    const { octokit, calls } = createMergedPROctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git fetch origin main') throw new Error('network unreachable');
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(511),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-511',
-      branch: 'ship-it/511-baseline',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(calls).toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).toContainEqual(PR_CREATE);
     expect(logs).toContainEqual(['ship', expect.stringContaining('git fetch origin main failed')]);
   });
 });
 
 describe('findOpenPR / findMergedPR (#641)', () => {
-  it('findOpenPR: found', async () => {
+  const lookup = (list: () => Promise<unknown>) => {
     const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = (async () => ({ data: [{ number: 7 }] })) as any;
-    const result = await findOpenPR(octokit as any, 'on-par', 'software-factory', 'ship-it/23-x');
-    expect(result).toEqual({ status: 'found', prNumber: 7 });
-  });
+    octokit.rest.pulls.list = list as any;
+    return octokit as any;
+  };
+  const boom = async () => {
+    throw new Error('boom');
+  };
+  const error = { status: 'error', detail: expect.stringContaining('boom') };
 
-  it('findOpenPR: absent', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = async () => ({ data: [] });
-    const result = await findOpenPR(octokit as any, 'on-par', 'software-factory', 'ship-it/23-x');
-    expect(result).toEqual({ status: 'absent' });
-  });
-
-  it('findOpenPR: error is never reported as absent', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = async () => {
-      throw new Error('boom');
-    };
-    const result = await findOpenPR(octokit as any, 'on-par', 'software-factory', 'ship-it/23-x');
-    expect(result).toEqual({ status: 'error', detail: expect.stringContaining('boom') });
-    expect(result).not.toEqual({ status: 'absent' });
-  });
-
-  it('findMergedPR: found', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = (async () => ({ data: [{ number: 9, merged_at: '2026-08-01T00:00:00Z' }] })) as any;
-    const result = await findMergedPR(octokit as any, 'on-par', 'software-factory', 'ship-it/23-x');
-    expect(result).toEqual({ status: 'found', prNumber: 9 });
-  });
-
-  it('findMergedPR: absent (closed but not merged)', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = (async () => ({ data: [{ number: 9, merged_at: null }] })) as any;
-    const result = await findMergedPR(octokit as any, 'on-par', 'software-factory', 'ship-it/23-x');
-    expect(result).toEqual({ status: 'absent' });
-  });
-
-  it('findMergedPR: error', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.list = async () => {
-      throw new Error('boom');
-    };
-    const result = await findMergedPR(octokit as any, 'on-par', 'software-factory', 'ship-it/23-x');
-    expect(result).toEqual({ status: 'error', detail: expect.stringContaining('boom') });
+  it.each([
+    ['findOpenPR found', findOpenPR, async () => ({ data: [{ number: 7 }] }), { status: 'found', prNumber: 7 }],
+    ['findOpenPR absent', findOpenPR, async () => ({ data: [] }), { status: 'absent' }],
+    ['findOpenPR error is never absent', findOpenPR, boom, error],
+    [
+      'findMergedPR found',
+      findMergedPR,
+      async () => ({ data: [{ number: 9, merged_at: '2026-08-01T00:00:00Z' }] }),
+      { status: 'found', prNumber: 9 },
+    ],
+    [
+      'findMergedPR closed but not merged',
+      findMergedPR,
+      async () => ({ data: [{ number: 9, merged_at: null }] }),
+      { status: 'absent' },
+    ],
+    ['findMergedPR error', findMergedPR, boom, error],
+  ])('%s', async (_name, find, list, expected) => {
+    expect(await find(lookup(list), 'on-par', 'software-factory', 'ship-it/23-x')).toEqual(expected);
   });
 });
 
 describe('shipPhase ambiguous-lookup fail-closed (#641)', () => {
-  it('fails closed when the merged-PR lookup errors and git has not proven the branch landed', async () => {
-    const { octokit, calls } = shipOctokit();
-    let listCalls = 0;
-    octokit.rest.pulls.list = async (args: any) => {
-      calls.push(['pulls.list', args]);
-      listCalls++;
-      if (listCalls === 1) return { data: [] };
+  const flakyMergedLookup = () =>
+    stubList(shipOctokit(), (_args, n) => {
+      if (n === 1) return { data: [] };
       throw new Error('list failed');
-    };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '0\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
     });
+
+  it('fails closed when the merged-PR lookup errors and git has not proven the branch landed', async () => {
+    const { result, logs } = await runShip({ octo: flakyMergedLookup(), git: { ahead: '0' } });
 
     expect(result).toEqual({ ok: false, reason: expect.any(String) });
     expect(logs.some(([type, msg]) => type === 'ship' && msg.includes('was already merged'))).toBe(true);
   });
 
   it('a proven-landed tree overrides a merged-PR lookup error', async () => {
-    const { octokit, calls } = shipOctokit();
-    let listCalls = 0;
-    octokit.rest.pulls.list = async (args: any) => {
-      calls.push(['pulls.list', args]);
-      listCalls++;
-      if (listCalls === 1) return { data: [] };
-      throw new Error('list failed');
-    };
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '0\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') return { stdout: '' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
-    });
+    const { result, calls } = await runShip({ octo: flakyMergedLookup(), git: { ahead: '0', landed: true } });
 
     expect(result).toEqual({ ok: true, alreadyDelivered: true });
-    expect(result.prNumber).toBeUndefined();
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
   });
 });
 
 describe('shipPhase pulls.create 422 already-exists recovery (#641)', () => {
-  it('re-queries and reuses the existing PR when pulls.create 422s as already-exists', async () => {
-    const { octokit, calls } = shipOctokit();
-    let listCalls = 0;
-    octokit.rest.pulls.list = (async (args: any) => {
-      calls.push(['pulls.list', args]);
-      listCalls++;
-      return listCalls === 1 ? { data: [] } : { data: [{ number: 456 }] };
-    }) as any;
-    octokit.rest.pulls.create = async (args: any) => {
-      calls.push(['pulls.create', args]);
-      throw Object.assign(new Error('Validation Failed'), {
-        status: 422,
-        response: { data: { errors: [{ message: 'A pull request already exists for on-par:ship-it/23-x.' }] } },
-      });
-    };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+  const alreadyExists = () =>
+    Object.assign(new Error('Validation Failed'), {
+      status: 422,
+      response: { data: { errors: [{ message: 'A pull request already exists for on-par:ship-it/23-x.' }] } },
     });
 
-    expect(result).toEqual({ ok: true, prNumber: 456 });
-    expect(logs.some(([type, msg]) => type === 'recovered' && msg.includes('already existed for'))).toBe(true);
+  it.each([
+    [[{ number: 456 }], { ok: true, prNumber: 456 }, 'recovered', 'already existed for'],
+    [[], { ok: false, reason: expect.any(String) }, 'ship', 're-querying did not find it'],
+  ])('re-queries after a 422 already-exists (second list %j)', async (secondList, expected, logType, logText) => {
+    const octo = stubList(shipOctokit(), (_args, n) => ({ data: n === 1 ? [] : secondList }));
+    octo.octokit.rest.pulls.create = async () => {
+      throw alreadyExists();
+    };
+    const { result, logs } = await runShip({ octo });
+
+    expect(result).toEqual(expected);
+    expect(logs.some(([type, msg]) => type === logType && msg.includes(logText))).toBe(true);
   });
 
-  it('propagates a non-422 pulls.create rejection unchanged', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.create = async () => {
-      throw Object.assign(new Error('Internal Server Error'), { status: 500 });
+  it.each([
+    Object.assign(new Error('Internal Server Error'), { status: 500 }),
+    Object.assign(new Error('No commits between main and ship-it/23-x'), { status: 422 }),
+  ])('propagates a pulls.create rejection that is not an already-exists 422: %s', async (err) => {
+    const octo = shipOctokit();
+    octo.octokit.rest.pulls.create = async () => {
+      throw err;
     };
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    await expect(
-      shipPhase({
-        issue: workKeyFromIssue(23),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-23',
-        branch: 'ship-it/23-self-heal',
-        octokit: octokit as any,
-        watchCI: false,
-        log: () => {},
-        run,
-      }),
-    ).rejects.toThrow('Internal Server Error');
-  });
-
-  it('propagates a 422 whose message is not an already-exists case', async () => {
-    const { octokit } = shipOctokit();
-    octokit.rest.pulls.create = async () => {
-      throw Object.assign(new Error('No commits between main and ship-it/23-x'), { status: 422 });
-    };
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    await expect(
-      shipPhase({
-        issue: workKeyFromIssue(23),
-        repo: 'on-par/software-factory',
-        worktree: '/repo-factory-23',
-        branch: 'ship-it/23-self-heal',
-        octokit: octokit as any,
-        watchCI: false,
-        log: () => {},
-        run,
-      }),
-    ).rejects.toThrow('No commits between main and ship-it/23-x');
-  });
-
-  it('fails closed when re-querying after a 422 already-exists finds nothing', async () => {
-    const { octokit, calls } = shipOctokit();
-    octokit.rest.pulls.list = async (args: any) => {
-      calls.push(['pulls.list', args]);
-      return { data: [] };
-    };
-    octokit.rest.pulls.create = async (args: any) => {
-      calls.push(['pulls.create', args]);
-      throw Object.assign(new Error('Validation Failed'), {
-        status: 422,
-        response: { data: { errors: [{ message: 'A pull request already exists for on-par:ship-it/23-x.' }] } },
-      });
-    };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 3 +++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
-    expect(result).toEqual({ ok: false, reason: expect.any(String) });
-    expect(logs.some(([type, msg]) => type === 'ship' && msg.includes('re-querying did not find it'))).toBe(true);
+    await expect(runShip({ octo })).rejects.toThrow(err.message);
   });
 });
 
 describe('shipPhase lifecycle events', () => {
-  it('emits started then done on the success path, validated against the shared schema', async () => {
-    const { octokit } = shipOctokit();
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
+  async function shipWithBus(issue: number, git: GitScript) {
     const bus = createLifecycleBus();
     const received: any[] = [];
     bus.on((e) => received.push(e));
-
-    await shipPhase({
-      issue: workKeyFromIssue(591),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-591',
-      branch: 'ship-it/591-lifecycle',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
+    await runShip({
+      issue: workKeyFromIssue(issue),
+      worktree: `/repo-factory-${issue}`,
+      branch: `ship-it/${issue}-lifecycle`,
+      git,
       bus,
       laneId: 'lane-1',
     });
+    return received;
+  }
+
+  it('emits started then done on the success path, validated against the shared schema', async () => {
+    const received = await shipWithBus(591, {});
 
     expect(received.map((e) => ({ phase: e.phase, status: e.status }))).toEqual([
       { phase: 'ship', status: 'started' },
       { phase: 'ship', status: 'done' },
     ]);
-    expect(received.every((e) => e.laneId === 'lane-1')).toBe(true);
-    expect(received.every((e) => e.issueId === '591')).toBe(true);
-    expect(received.every((e) => e.worktreePath === '/repo-factory-591')).toBe(true);
     for (const event of received) {
+      expect(event).toMatchObject({ laneId: 'lane-1', issueId: '591', worktreePath: '/repo-factory-591' });
       expect(() => LaneLifecycleEventSchema.parse(event)).not.toThrow();
     }
   });
 
   it('emits started then failed when there are no commits ahead of origin/main', async () => {
-    const { octokit } = shipOctokit();
-    const run = async (command: string) => {
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '0\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      return { stdout: '' };
-    };
-    const bus = createLifecycleBus();
-    const received: any[] = [];
-    bus.on((e) => received.push(e));
-
-    await shipPhase({
-      issue: workKeyFromIssue(592),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-592',
-      branch: 'ship-it/592-lifecycle',
-      octokit: octokit as any,
-      watchCI: false,
-      log: () => {},
-      run,
-      bus,
-      laneId: 'lane-1',
-    });
+    const received = await shipWithBus(592, { ahead: '0' });
 
     expect(received.map((e) => e.status)).toEqual(['started', 'failed']);
     expect(received[1].detail.length).toBeGreaterThan(0);
@@ -2165,114 +965,79 @@ describe('shipPhase lifecycle events', () => {
 });
 
 describe('shipPhase stale remote branch leased push (#1869)', () => {
-  const BRANCH = 'ship-it/23-self-heal';
   const RECORDED = 'b'.repeat(40);
-  const LS_REMOTE = `git ls-remote --heads origin '${BRANCH}'`;
 
-  function staleRun(
-    lsRemoteBeforePush: { stdout: string } | Error,
-    state: { commands: string[]; pushed: boolean },
-    pushError?: Error,
-  ) {
-    return async (command: string) => {
-      state.commands.push(command);
-      if (command.startsWith('git push')) {
-        if (pushError) throw pushError;
-        state.pushed = true;
-        return { stdout: '' };
-      }
-      if (command === LS_REMOTE && !state.pushed) {
-        if (lsRemoteBeforePush instanceof Error) throw lsRemoteBeforePush;
-        return lsRemoteBeforePush;
-      }
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-  }
-
-  const at = (sha: string) => ({ stdout: `${sha}\trefs/heads/${BRANCH}\n` });
-
-  async function ship(run: (c: string) => Promise<{ stdout: string }>) {
-    const { octokit, calls } = shipOctokit();
-    const logs: Array<[string, string]> = [];
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: BRANCH,
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+  function shipStale(lsRemoteBeforePush: { stdout: string } | Error, pushError?: Error) {
+    let pushed = false;
+    return runShip({
       recordedRemoteSha: RECORDED,
+      git: {
+        extra: (command) => {
+          if (command.startsWith('git push')) {
+            if (pushError) throw pushError;
+            pushed = true;
+            return { stdout: '' };
+          }
+          if (command !== LS_REMOTE || pushed) return undefined;
+          if (lsRemoteBeforePush instanceof Error) throw lsRemoteBeforePush;
+          return lsRemoteBeforePush;
+        },
+      },
     });
-    return { result, calls, logs };
   }
 
   it('remote unchanged → leased push, verified, PR created', async () => {
-    const state = { commands: [] as string[], pushed: false };
-    const { result, calls, logs } = await ship(staleRun(at(RECORDED), state));
+    const { result, calls, commands, logs } = await shipStale(at(RECORDED));
 
     expect(result).toEqual({ ok: true, prNumber: 123 });
-    expect(state.commands).toContain(`git push '--force-with-lease=${BRANCH}:${RECORDED}' -u origin '${BRANCH}'`);
-    expect(state.commands).not.toContain(`git push -u origin '${BRANCH}'`);
-    expect(state.commands.some((c) => /--force(\s|$)/.test(c))).toBe(false);
+    expect(commands).toContain(`git push '--force-with-lease=${BRANCH}:${RECORDED}' -u origin '${BRANCH}'`);
+    expect(commands).not.toContain(`git push -u origin '${BRANCH}'`);
+    expect(commands.some((c) => /--force(\s|$)/.test(c))).toBe(false);
     expect(logs).toContainEqual([
       'ship',
       `remote head ${STUB_HEAD_SHA} matches local HEAD ${STUB_HEAD_SHA} for ${BRANCH}`,
     ]);
-    expect(calls).toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).toContainEqual(PR_CREATE);
   });
 
   it('remote moved → fails closed naming both SHAs, nothing pushed', async () => {
     const moved = 'c'.repeat(40);
-    const state = { commands: [] as string[], pushed: false };
-    const { result, calls, logs } = await ship(staleRun(at(moved), state));
+    const { result, calls, commands, logs, types } = await shipStale(at(moved));
 
     expect(result.ok).toBe(false);
     expect(result.reason).toContain(RECORDED);
     expect(result.reason).toContain(moved);
-    expect(state.commands.some((c) => c.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
-    expect(logs.map(([type]) => type)).not.toContain('ready');
+    expect(commands.some((c) => c.startsWith('git push'))).toBe(false);
+    expect(calls).not.toContainEqual(PR_CREATE);
+    expect(types).not.toContain('ready');
     expect(logs.some(([type, msg]) => type === 'ship' && msg.includes(RECORDED) && msg.includes(moved))).toBe(true);
   });
 
   it('ls-remote throws → fails closed, nothing pushed', async () => {
-    const state = { commands: [] as string[], pushed: false };
-    const { result, calls } = await ship(staleRun(new Error('network down'), state));
+    const { result, calls, commands } = await shipStale(new Error('network down'));
 
     expect(result.ok).toBe(false);
     expect(result.reason).toContain(RECORDED);
     expect(result.reason).toContain('network down');
-    expect(state.commands.some((c) => c.startsWith('git push'))).toBe(false);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(commands.some((c) => c.startsWith('git push'))).toBe(false);
+    expect(calls).not.toContainEqual(PR_CREATE);
   });
 
   it('remote branch gone → plain push', async () => {
-    const state = { commands: [] as string[], pushed: false };
-    const { result } = await ship(staleRun({ stdout: '' }, state));
+    const { result, commands } = await shipStale({ stdout: '' });
 
     expect(result.ok).toBe(true);
-    expect(state.commands).toContain(`git push -u origin '${BRANCH}'`);
-    expect(state.commands.some((c) => c.includes('--force'))).toBe(false);
+    expect(commands).toContain(`git push -u origin '${BRANCH}'`);
+    expect(commands.some((c) => c.includes('--force'))).toBe(false);
   });
 
   it('lease rejected → fails closed as non-fast-forward', async () => {
-    const state = { commands: [] as string[], pushed: false };
-    const err = Object.assign(new Error('push failed'), {
-      stderr: `! [rejected] ${BRANCH} -> ${BRANCH} (stale info)`,
-    });
-    const { result, calls, logs } = await ship(staleRun(at(RECORDED), state, err));
+    const err = Object.assign(new Error('push failed'), { stderr: `! [rejected] ${BRANCH} -> ${BRANCH} (stale info)` });
+    const { result, calls, logs } = await shipStale(at(RECORDED), err);
 
     expect(result.ok).toBe(false);
     expect(result.reason).toContain(RECORDED);
     expect(logs.some(([, msg]) => msg.includes('(non-fast-forward)'))).toBe(true);
-    expect(calls).not.toContainEqual(['pulls.create', expect.anything()]);
+    expect(calls).not.toContainEqual(PR_CREATE);
   });
 });

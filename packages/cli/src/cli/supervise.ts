@@ -12,43 +12,35 @@ import { selectQueueBackend } from './queue-backend-select.js';
 import type {
   CliDeps,
   CliExitError,
-  UsageKnobs,
   createIngestHook,
   createSuperviseRunQueue,
-  resolveUsageKnobs,
   superviseLoop,
   withRepoRunLock,
 } from './index.js';
 
+const SUPERVISE_POLL_MS = 180_000;
+
 export interface SuperviseOptions {
-  now?: boolean;
   localQueue?: boolean;
   autoMerge?: boolean;
-  usageWatch?: boolean;
-  usageThreshold?: string;
-  usagePoll?: string;
   branchPrefix?: string;
   notify?: string;
 }
 
 /** index.ts's helpers for `factory supervise`, built at call time so main() deps injection reaches the handler. */
 export interface SuperviseRuntime {
-  configLoaders: Required<Pick<CliDeps, 'loadFactoryConfigForRepo' | 'loadRepoConfig'>>;
+  configLoaders: Required<Pick<CliDeps, 'loadFactoryConfigForRepo'>>;
   getRepoRoot: () => Promise<string>;
   getGitHubRepo: () => Promise<string>;
   getOctokit: () => Octokit;
   branchPrefixOrExit: (raw: string | undefined, configPath: string) => string;
   warnQueueDiagnostics: (diagnostics: QueueDiagnostic[]) => void;
-  resolveUsageKnobs: typeof resolveUsageKnobs;
-  usageFlagOverrides: (opts: SuperviseOptions, threshold: 'resumeAt') => Parameters<typeof resolveUsageKnobs>[2];
   withRepoRunLock: typeof withRepoRunLock;
   superviseLoop: typeof superviseLoop;
   createSuperviseRunQueue: typeof createSuperviseRunQueue;
   createIngestHook: typeof createIngestHook;
-  cmdRun: (opts: Omit<SuperviseOptions, 'now'>) => Promise<void>;
+  cmdRun: (opts: SuperviseOptions) => Promise<void>;
   CliExitError: typeof CliExitError;
-  /** Resolves the repo config file's display path, so messages name the file actually loaded (#2570). */
-  repoConfigFileFor: (repoRoot: string, absPath: string) => { absPath: string; relPath: string };
 }
 
 export async function cmdSupervise(opts: SuperviseOptions, rt: SuperviseRuntime): Promise<void> {
@@ -86,39 +78,16 @@ export async function cmdSupervise(opts: SuperviseOptions, rt: SuperviseRuntime)
     throw new rt.CliExitError('queue empty — run factory init + triage first', 2);
   }
 
-  let knobs: UsageKnobs;
-  try {
-    knobs = rt.resolveUsageKnobs(
-      process.env,
-      rt.configLoaders.loadRepoConfig(repoRoot),
-      rt.usageFlagOverrides(opts, 'resumeAt'),
-    );
-  } catch (err: any) {
-    throw new rt.CliExitError(`factory: ${err.message}`, 2);
-  }
-
   await rt.withRepoRunLock(paths, 'factory supervise', () =>
     rt.superviseLoop({
-      repoConfigLabel: rt.repoConfigFileFor(repoRoot, paths.config).relPath,
-      cap: knobs.cap,
-      resumeAt: knobs.resumeAt,
-      pollMs: knobs.pollMs,
-      watch: knobs.watch,
-      watchSource: knobs.watchSource,
-      resumeAtSource: knobs.resumeAtSource,
-      pollSource: knobs.pollSource,
-      estimator: knobs.estimator,
+      pollMs: SUPERVISE_POLL_MS,
       stopFile: paths.stop,
       eventsFile: paths.events,
-      now: opts.now,
       runQueue: rt.createSuperviseRunQueue(paths, ingestCfg, {
         cmdRunFn: () =>
           rt.cmdRun({
             localQueue: opts.localQueue,
             autoMerge: opts.autoMerge,
-            usageWatch: opts.usageWatch,
-            usageThreshold: opts.usageThreshold,
-            usagePoll: opts.usagePoll,
             branchPrefix: opts.branchPrefix,
             notify: opts.notify,
           }),

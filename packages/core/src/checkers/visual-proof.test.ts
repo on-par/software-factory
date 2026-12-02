@@ -180,50 +180,23 @@ describe('validateVisualProofManifest', () => {
     });
   });
 
-  it('rejects a manifest for another head or run', () => {
-    expect(check(manifest([capture()], { headSha: 'b'.repeat(40) }))).toEqual({
-      ok: false,
-      diagnostic: 'capture is for another head/run',
-    });
-    expect(check(manifest([capture()], { runId: 'other' }))).toMatchObject({
-      ok: false,
-      diagnostic: 'capture is for another head/run',
-    });
-  });
-
-  it('rejects a capture for an unconfigured route', () => {
-    expect(check(manifest([capture({ route: '/admin' })]))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('unconfigured route /admin'),
-    });
-  });
-
-  it('rejects a selected route without a capture', () => {
-    expect(check(manifest([]))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('no capture for selected route /settings'),
-    });
-  });
-
-  it('rejects a capture whose final path is a login redirect', () => {
-    expect(check(manifest([capture({ finalPath: '/login' })]))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('landed on /login, expected /settings — login redirect or wrong page'),
-    });
-  });
-
-  it('rejects a capture whose positive assertion did not pass', () => {
-    expect(check(manifest([capture({ assertion: { target: 'Settings', passed: false } })]))).toMatchObject({
-      ok: false,
-    });
-    expect(check(manifest([capture({ assertion: { target: 'Other', passed: true } })]))).toMatchObject({ ok: false });
-  });
-
-  it('rejects a viewport different from the configured one', () => {
-    expect(check(manifest([capture({ viewport: { width: 800, height: 600 } })]))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('800x600'),
-    });
+  it.each<[string, unknown, string]>([
+    ['another head', manifest([capture()], { headSha: 'b'.repeat(40) }), 'capture is for another head/run'],
+    ['another run', manifest([capture()], { runId: 'other' }), 'capture is for another head/run'],
+    ['an unconfigured route', manifest([capture({ route: '/admin' })]), 'unconfigured route /admin'],
+    ['a selected route without a capture', manifest([]), 'no capture for selected route /settings'],
+    [
+      'a login redirect',
+      manifest([capture({ finalPath: '/login' })]),
+      'landed on /login, expected /settings — login redirect or wrong page',
+    ],
+    ['a failed assertion', manifest([capture({ assertion: { target: 'Settings', passed: false } })]), ''],
+    ['an assertion on another target', manifest([capture({ assertion: { target: 'Other', passed: true } })]), ''],
+    ['a different viewport', manifest([capture({ viewport: { width: 800, height: 600 } })]), '800x600'],
+    ['a malformed manifest', { nope: true }, 'invalid capture manifest'],
+    ['unknown keys', manifest([], { extra: 1 }), ''],
+  ])('rejects %s', (_label, raw, diagnostic) => {
+    expect(check(raw)).toMatchObject({ ok: false, diagnostic: expect.stringContaining(diagnostic) });
   });
 
   it('rejects files outside the out dir', () => {
@@ -236,21 +209,16 @@ describe('validateVisualProofManifest', () => {
   });
 
   it('rejects a blank or non-PNG capture', () => {
-    expect(check(manifest(), Buffer.from('not a png'.repeat(500)))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('not a PNG'),
-    });
-    expect(check(manifest(), png(100))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('blank or empty image'),
-    });
-    expect(check(manifest(), png(6 * 1024 * 1024))).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('5 MiB'),
-    });
+    for (const [file, diagnostic] of [
+      [Buffer.from('not a png'.repeat(500)), 'not a PNG'],
+      [png(100), 'blank or empty image'],
+      [png(6 * 1024 * 1024), '5 MiB'],
+    ] as const) {
+      expect(check(manifest(), file)).toMatchObject({ ok: false, diagnostic: expect.stringContaining(diagnostic) });
+    }
   });
 
-  it('rejects an unreadable image, a malformed manifest and unknown keys', () => {
+  it('rejects an unreadable image', () => {
     const unreadable = validateVisualProofManifest(
       manifest(),
       { headSha: HEAD, runId: RUN, outDir, routes: [route('/settings')] },
@@ -259,11 +227,6 @@ describe('validateVisualProofManifest', () => {
       },
     );
     expect(unreadable).toMatchObject({ ok: false, diagnostic: expect.stringContaining('could not be read') });
-    expect(check({ nope: true })).toMatchObject({
-      ok: false,
-      diagnostic: expect.stringContaining('invalid capture manifest'),
-    });
-    expect(check(manifest([], { extra: 1 }))).toMatchObject({ ok: false });
   });
 });
 
@@ -361,10 +324,11 @@ describe('runVisualProofCapture', () => {
     expect(starts).toEqual([]);
   });
 
-  it('passes with validated captures and kills the start group', async () => {
+  it('passes with validated captures, scrubs secrets from the app env and kills the start group', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'secret');
+    vi.stubEnv('GH_TOKEN', 'secret');
     vi.stubEnv('FACTORY_MERGE', '1');
-    const { full, commands, killed } = deps({
+    const { full, starts, commands, killed } = deps({
       startApp: (_argv, opts) => {
         opts.onPgid?.(42);
         return { pid: 42, exited: new Promise<never>(() => {}), output: () => '' };
@@ -386,21 +350,9 @@ describe('runVisualProofCapture', () => {
     });
     expect(JSON.parse(opts?.env?.VISUAL_PROOF_ROUTES ?? '[]')).toEqual([route('/settings')]);
     expect(opts?.timeoutMs).toBe(300_000);
-  });
-
-  it('runs the capture with GITHUB_TOKEN and scrubbed vars removed and HOST bound to 127.0.0.1', async () => {
-    vi.stubEnv('GITHUB_TOKEN', 'secret');
-    vi.stubEnv('GH_TOKEN', 'secret');
-    vi.stubEnv('FACTORY_MERGE', '1');
-    const { full, starts } = deps();
-    await runVisualProofCapture(input(), full);
-    vi.unstubAllEnvs();
-    const opts = starts[0]?.opts;
-    expect(opts?.env.GITHUB_TOKEN).toBeUndefined();
-    expect(opts?.env.GH_TOKEN).toBeUndefined();
-    expect(opts?.env.FACTORY_MERGE).toBeUndefined();
-    expect(opts?.env.HOST).toBe('127.0.0.1');
-    expect(opts?.env.PORT).toBe('3100');
+    const startEnv = starts[0]?.opts.env;
+    for (const key of ['GITHUB_TOKEN', 'GH_TOKEN', 'FACTORY_MERGE']) expect(startEnv?.[key]).toBeUndefined();
+    expect(startEnv).toMatchObject({ HOST: '127.0.0.1', PORT: '3100' });
   });
 
   it('is unavailable when start exits before ready', async () => {

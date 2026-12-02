@@ -8,7 +8,6 @@ const sandbox: FactoryConfig['sandbox'] = {
   runtime: 'sandbox-exec',
   network: { allow: ['github.com'] },
   resources: { cpuMs: 300_000, memMb: 4096 },
-  docker: { rolloutPercent: 0 },
 };
 
 describe('outer sandbox factory state path', () => {

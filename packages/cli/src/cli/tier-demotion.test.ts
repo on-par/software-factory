@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CliExitError } from './errors.js';
 import {
   cmdClassifierAckDemotion,
-  recordKpiTierDemotions,
   recordTierDemotions,
+  recordRunTierDemotions,
   resolveEffectiveTrustTier,
   runAckTierDemotion,
 } from './tier-demotion.js';
@@ -148,7 +148,7 @@ describe('tier demotion (cli)', () => {
     expect(resolveEffectiveTrustTier(t2, s.path)).toBe('T0');
   });
 
-  it('the kpis binding comments through octokit and prints a line per demotion', async () => {
+  it('the end-of-run binding comments through octokit and prints a line per demotion', async () => {
     const s = setup();
     const created: unknown[] = [];
     const createComment = async (args: unknown) => {
@@ -160,13 +160,13 @@ describe('tier demotion (cli)', () => {
     const err = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
       errLines.push(a.join(' '));
     });
-    await recordKpiTierDemotions(s.path, events, NOW, octokit, 'o', 'r');
+    await recordRunTierDemotions(s.path, events, NOW, octokit, 'o', 'r');
     expect(created[0]).toMatchObject({ owner: 'o', repo: 'r', issue_number: 900 });
     expect(errLines.join('\n')).toContain('trust tier demoted T2→T1 (PR #42)');
     err.mockRestore();
   });
 
-  it('the kpis binding reports an unexpected failure instead of throwing', async () => {
+  it('the end-of-run binding reports an unexpected failure instead of throwing', async () => {
     const s = setup();
     mkdirSync(join(s.dir, 'state', 'tier-demotions.jsonl'), { recursive: true });
     const errLines: string[] = [];
@@ -174,7 +174,7 @@ describe('tier demotion (cli)', () => {
       errLines.push(a.join(' '));
     });
     const octokit: Octokit = {} as never;
-    await recordKpiTierDemotions(s.path, events, NOW, octokit, 'o', 'r');
+    await recordRunTierDemotions(s.path, events, NOW, octokit, 'o', 'r');
     expect(errLines.join('\n')).toContain('tier demotions not recorded');
     err.mockRestore();
   });

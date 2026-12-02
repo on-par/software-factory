@@ -1,4 +1,3 @@
-// packages/core/src/queue/linear-queue-lifecycle.test.ts — Linear queue release, park, heartbeat and reap (#3893).
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { LinearTrackerSchema } from '../config/tracker-section.js';
@@ -100,6 +99,9 @@ describe('release', () => {
     expect(fx.issue.state).toBe('Todo');
     expect(fx.issue.lease).toBeUndefined();
     expect(warnings).toEqual([]);
+    const bare = setup();
+    await bare.lifecycle.release(key, 'parked');
+    expect(bare.fx.comments[0]).toContain('(no reason given)');
   });
 
   it('queued release removes the claim label and lease and moves ON-12 to ready', async () => {
@@ -117,12 +119,6 @@ describe('release', () => {
     await lifecycle.release(key, 'done');
     expect(names()).not.toContain('factory:claimed-by:host-a-1');
     expect(fx.issue.state).toBe('In Progress');
-  });
-
-  it('park with no reason says so', async () => {
-    const { fx, lifecycle } = setup();
-    await lifecycle.release(key, 'parked');
-    expect(fx.comments[0]).toContain('(no reason given)');
   });
 
   it('release by a non-holder changes nothing', async () => {
@@ -165,28 +161,23 @@ describe('heartbeat', () => {
     });
   });
 
-  it('returns false when the claim label is gone', async () => {
-    const { lifecycle } = setup({
-      mutate: (f) => void (f.issue.labels = f.issue.labels.filter((l) => !l.name.includes('claimed-by'))),
-    });
-    await expect(lifecycle.heartbeat(key)).resolves.toBe(false);
+  it.each([
+    [
+      'the claim label is gone',
+      (f: Fixture) => void (f.issue.labels = f.issue.labels.filter((l) => !l.name.includes('claimed-by'))),
+    ],
+    ['the issue is unknown', (f: Fixture) => void (f.issue.identifier = 'ON-99')],
+  ])('returns false when %s', async (_name, mutate) => {
+    await expect(setup({ mutate }).lifecycle.heartbeat(key)).resolves.toBe(false);
   });
 
-  it('returns false for an unknown issue', async () => {
-    const { lifecycle } = setup();
-    await expect(lifecycle.heartbeat(toWorkKey('ON-99'))).resolves.toBe(false);
-  });
-
-  it('warns and returns true when the lookup rejects', async () => {
-    const { lifecycle, warnings } = setup({ failOn: new Set(['findIssue']) });
+  it.each([
+    ['the lookup rejects', 'findIssue', 'ON-12'],
+    ['the lease write fails', 'upsertLeaseAttachment', 'lease renew'],
+  ])('warns and returns true when %s', async (_name, failing, warning) => {
+    const { lifecycle, warnings } = setup({ failOn: new Set([failing]) });
     await expect(lifecycle.heartbeat(key)).resolves.toBe(true);
-    expect(warnings).toHaveLength(1);
-  });
-
-  it('warns and returns true when the lease write fails', async () => {
-    const { lifecycle, warnings } = setup({ failOn: new Set(['upsertLeaseAttachment']) });
-    await expect(lifecycle.heartbeat(key)).resolves.toBe(true);
-    expect(warnings.some((w) => w.includes('lease renew'))).toBe(true);
+    expect(warnings).toEqual([expect.stringContaining(warning)]);
   });
 });
 

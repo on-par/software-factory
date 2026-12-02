@@ -1,8 +1,8 @@
-// packages/cli/src/cli/status-open-factory-drafts.test.ts — open factory drafts in status and kpis (#3553)
+// packages/cli/src/cli/status-open-factory-drafts.test.ts — open factory drafts in status (#3553)
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { kpisJsonSchema, statusJsonSchema } from './json-contract.js';
+import { statusJsonSchema } from './json-contract.js';
 import { h, installShipHarness, logged, runMainWith } from './test-support/ship-harness.js';
 
 installShipHarness();
@@ -36,13 +36,6 @@ describe('cli status open factory drafts (#3553)', () => {
     const out = logged();
     return out.slice(out.indexOf('== Health =='));
   };
-  const stubExec = (): void => {
-    h.execImpl = (cmd: string) => {
-      if (cmd.includes('rev-parse')) return h.repoRoot;
-      if (cmd.includes('gh repo view')) return h.ghRepo;
-      return '';
-    };
-  };
 
   it('shows the draft count and oldest age in the Health band', async () => {
     stubPrs();
@@ -50,21 +43,12 @@ describe('cli status open factory drafts (#3553)', () => {
     expect(healthBand()).toContain('Open factory drafts: 3 (oldest 30h)');
   });
 
-  it('status --json and kpis --json carry openFactoryDrafts { count: 3, oldestHours: 30 }', async () => {
+  it('status --json carries openFactoryDrafts { count: 3, oldestHours: 30 }', async () => {
     stubPrs();
     await runMain('status', '--json');
     const status = JSON.parse(logged().trim());
     expect(status.openFactoryDrafts).toEqual({ count: 3, oldestHours: 30 });
     expect(statusJsonSchema.parse(status)).toEqual(status);
-
-    vi.mocked(console.log).mockClear();
-    stubExec();
-    await runMain('kpis', '--json');
-    const kpis = JSON.parse(logged().trim());
-    expect(kpis.schemaVersion).toBe(1);
-    expect(typeof kpis.kpis).toBe('object');
-    expect(kpis.openFactoryDrafts).toEqual({ count: 3, oldestHours: 30 });
-    expect(kpisJsonSchema.parse(kpis)).toEqual(kpis);
   });
 
   it('a failing PR listing yields openFactoryDrafts null in status --json', async () => {

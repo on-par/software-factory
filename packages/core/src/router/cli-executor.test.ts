@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile as realWriteFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile as realWriteFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,118 +9,58 @@ import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { LEGACY_CODEX_OLLAMA_HARNESS } from '../harness/catalog.js';
 import { HarnessError, KNOWN_HARNESS_IDS } from '../harness/index.js';
 import { StubCodingHarness } from '../harness/stub.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { ModelRegistry } from '../models/index.js';
 import { CliModelExecutor, ModelRouter } from './index.js';
 import { resetOllamaProbeCache } from './ollama-probe.js';
 
+type ModelDef = ModelsConfig['models'][string];
+
+const model = (extra: Partial<ModelDef> = {}): ModelDef =>
+  ({
+    provider: 'anthropic',
+    tier: 'boss',
+    costPerMtokInput: 0,
+    costPerMtokOutput: 0,
+    contextWindow: 1000,
+    capabilities: [],
+    envKey: null,
+    ...extra,
+  }) as ModelDef;
+
+const models: Record<string, ModelDef> = {
+  'claude-model': model({ claudeFlag: 'claude-sonnet-5' }),
+  'claude-no-flag': model(),
+  'codex-model': model({ provider: 'openai', codex: true, codexFlag: '--model gpt-5-codex' }),
+  'ollama-model': model({
+    provider: 'ollama',
+    contextWindow: 32768,
+    providerModel: 'qwen2.5-coder:14b',
+    providerOptions: { num_ctx: 16384, temperature: 0.2 },
+  }),
+  'ollama-codex-model': model({
+    provider: 'ollama',
+    contextWindow: 32768,
+    providerModel: 'qwen2.5-coder:14b',
+    codex: true,
+    codexFlag: '--oss --local-provider ollama -m qwen2.5-coder:14b',
+  }),
+  'ollama-declared-claude-cli': model({ provider: 'ollama', harness: 'claude-cli', claudeFlag: 'claude-sonnet-5' }),
+  'opencode-declared': model({ provider: 'custom', harness: 'opencode', providerModel: 'anthropic/claude-sonnet-5' }),
+  'ollama-agentic-declared': model({
+    provider: 'ollama',
+    contextWindow: 32768,
+    harness: 'ollama-agentic',
+    providerModel: 'qwen3.5:9b',
+    providerOptions: { num_ctx: 8192 },
+  }),
+};
+
 const modelsConfig: ModelsConfig = {
   version: 1,
-  models: {
-    'claude-model': {
-      provider: 'anthropic',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      claudeFlag: 'claude-sonnet-5',
-    },
-    'claude-no-flag': {
-      provider: 'anthropic',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-    'codex-model': {
-      provider: 'openai',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      codex: true,
-      codexFlag: '--model gpt-5-codex',
-    },
-    'ollama-model': {
-      provider: 'ollama',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 32768,
-      capabilities: [],
-      envKey: null,
-      providerModel: 'qwen2.5-coder:14b',
-      providerOptions: { num_ctx: 16384, temperature: 0.2 },
-    },
-    'ollama-codex-model': {
-      provider: 'ollama',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 32768,
-      capabilities: [],
-      envKey: null,
-      providerModel: 'qwen2.5-coder:14b',
-      codex: true,
-      codexFlag: '--oss --local-provider ollama -m qwen2.5-coder:14b',
-    },
-    'ollama-declared-claude-cli': {
-      provider: 'ollama',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'claude-cli',
-      claudeFlag: 'claude-sonnet-5',
-    },
-    'opencode-declared': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'opencode',
-      providerModel: 'anthropic/claude-sonnet-5',
-    },
-    'ollama-agentic-declared': {
-      provider: 'ollama',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 32768,
-      capabilities: [],
-      envKey: null,
-      harness: 'ollama-agentic',
-      providerModel: 'qwen3.5:9b',
-      providerOptions: { num_ctx: 8192 },
-    },
-  },
-  tiers: {
-    boss: [
-      'claude-model',
-      'claude-no-flag',
-      'codex-model',
-      'ollama-model',
-      'ollama-codex-model',
-      'ollama-declared-claude-cli',
-      'opencode-declared',
-      'ollama-agentic-declared',
-    ],
-  },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
+  models,
+  tiers: { boss: Object.keys(models) },
+  failover: { triggers: ['rate_limit', 'unavailable', 'auth'], maxRetries: 2, cooldownMs: 0 },
   routingRules: {},
 };
 
@@ -136,14 +75,9 @@ const routesConfig: RoutesConfig = {
 const registry = new ModelRegistry(modelsConfig);
 const worktree = '/tmp/factory worktree';
 const timeoutSeconds = 7;
-let tmpWorktree: string | undefined;
+const tempDirs = createTempDirs();
 
-afterEach(async () => {
-  if (tmpWorktree) {
-    await rm(tmpWorktree, { recursive: true, force: true });
-    tmpWorktree = undefined;
-  }
-});
+afterEach(() => tempDirs.cleanup());
 
 function recordingExec(
   result: { stdout?: string; stderr?: string } = {},
@@ -158,34 +92,49 @@ function recordingExec(
   return { fn, calls };
 }
 
-function outFileFromCmd(cmd: string): string {
-  const match = cmd.match(/-o '([^']+)'/);
-  if (!match) throw new Error(`could not find outFile in cmd: ${cmd}`);
-  return match[1];
-}
+const ollamaFetch = (body: unknown) => async (_input?: string, _init?: any) => ({
+  ok: true,
+  status: 200,
+  statusText: 'OK',
+  text: async () => '',
+  json: async () => body,
+});
+
+type Ctx = Partial<Parameters<CliModelExecutor['runModel']>[2]>;
+
+const run = (executor: CliModelExecutor, modelId: string, ctx: Ctx = {}, prompt = 'draft plan') =>
+  executor.runModel(modelId, prompt, { worktree, timeoutSeconds, task: 'plan', registry, routesConfig, ...ctx });
+
+const runErr = (executor: CliModelExecutor, modelId: string, ctx: Ctx = {}): Promise<any> =>
+  run(executor, modelId, ctx).catch((e) => e);
+
+const registryWith = (extra: Record<string, ModelDef>) =>
+  new ModelRegistry({
+    ...modelsConfig,
+    models: { ...models, ...extra },
+    tiers: { boss: [...modelsConfig.tiers.boss, ...Object.keys(extra)] },
+  });
 
 describe('CliModelExecutor', () => {
-  it('runs Claude with the expected invocation shape', async () => {
+  it('runs Claude with the expected invocation shape and forwards env and onPgid', async () => {
     const rec = recordingExec({ stdout: 'CLAUDE OUTPUT' });
-    const executor = new CliModelExecutor(rec.fn);
+    const onPgid = () => {};
+    const env = { PORT: '3142', FACTORY_APP_PORT: '3142', FACTORY_BASE_URL: 'http://127.0.0.1:3142' };
 
-    const output = await executor.runModel('claude-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
+    const output = await run(new CliModelExecutor(rec.fn), 'claude-model', { env, onPgid });
 
     expect(output).toBe('CLAUDE OUTPUT');
     expect(rec.calls).toHaveLength(1);
-    expect(rec.calls[0].cmd).toContain('claude -p');
-    expect(rec.calls[0].cmd).toContain("--model 'claude-sonnet-5'");
-    expect(rec.calls[0].cmd).toContain('--output-format stream-json');
-    expect(rec.calls[0].cmd).toContain('--permission-mode bypassPermissions');
-    expect(rec.calls[0].cmd).toMatch(/< '?[^']*factory-claude-prompt-[^']+\/prompt\.txt'?$/);
-    expect(rec.calls[0].opts.cwd).toBe(worktree);
-    expect(rec.calls[0].opts.timeoutMs).toBe(timeoutSeconds * 1000);
+    const { cmd, opts } = rec.calls[0];
+    expect(cmd).toContain('claude -p');
+    expect(cmd).toContain("--model 'claude-sonnet-5'");
+    expect(cmd).toContain('--output-format stream-json');
+    expect(cmd).toContain('--permission-mode bypassPermissions');
+    expect(cmd).toMatch(/< '?[^']*factory-claude-prompt-[^']+\/prompt\.txt'?$/);
+    expect(opts.cwd).toBe(worktree);
+    expect(opts.timeoutMs).toBe(timeoutSeconds * 1000);
+    expect(opts.env).toEqual(env);
+    expect(opts.onPgid).toBe(onPgid);
   });
 
   it('reports parsed HarnessUsage to ctx.onUsage when the claude CLI returns a JSON envelope', async () => {
@@ -202,16 +151,9 @@ describe('CliModelExecutor', () => {
         output_tokens: 890,
       },
     });
-    const rec = recordingExec({ stdout: envelope });
-    const executor = new CliModelExecutor(rec.fn);
     const usages: unknown[] = [];
 
-    const output = await executor.runModel('claude-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
+    const output = await run(new CliModelExecutor(recordingExec({ stdout: envelope }).fn), 'claude-model', {
       onUsage: (u) => usages.push(u),
     });
 
@@ -230,86 +172,31 @@ describe('CliModelExecutor', () => {
 
   it('runs Claude without a model flag when none is configured', async () => {
     const rec = recordingExec({ stdout: 'CLAUDE OUTPUT' });
-    const executor = new CliModelExecutor(rec.fn);
-
-    await executor.runModel('claude-no-flag', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
+    await run(new CliModelExecutor(rec.fn), 'claude-no-flag');
 
     expect(rec.calls).toHaveLength(1);
     expect(rec.calls[0].cmd).toContain('claude -p');
     expect(rec.calls[0].cmd).not.toMatch(/(^|\s)--model(\s|$)/);
-    expect(rec.calls[0].cmd).toContain('--permission-mode bypassPermissions');
-  });
-
-  it('forwards ctx.env through to the harness request env', async () => {
-    const rec = recordingExec({ stdout: 'CLAUDE OUTPUT' });
-    const executor = new CliModelExecutor(rec.fn);
-
-    await executor.runModel('claude-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-      env: { PORT: '3142', FACTORY_APP_PORT: '3142', FACTORY_BASE_URL: 'http://127.0.0.1:3142' },
-    });
-
-    expect(rec.calls).toHaveLength(1);
-    expect(rec.calls[0].opts.env).toEqual({
-      PORT: '3142',
-      FACTORY_APP_PORT: '3142',
-      FACTORY_BASE_URL: 'http://127.0.0.1:3142',
-    });
-  });
-
-  it('forwards ctx.onPgid through to the harness request', async () => {
-    const rec = recordingExec({ stdout: 'CLAUDE OUTPUT' });
-    const executor = new CliModelExecutor(rec.fn);
-    const onPgid = () => {};
-
-    await executor.runModel('claude-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-      onPgid,
-    });
-
-    expect(rec.calls).toHaveLength(1);
-    expect(rec.calls[0].opts.onPgid).toBe(onPgid);
   });
 
   it('runs Codex with flags, output file, and prompt-file stdin redirect', async () => {
     const rec = recordingExec();
-    const executor = new CliModelExecutor(rec.fn);
 
-    const err: any = await executor
-      .runModel('codex-model', 'build it', {
-        worktree,
-        timeoutSeconds,
-        task: 'build_codex',
-        codexSandbox: 'workspace-write',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
+    const err = await runErr(new CliModelExecutor(rec.fn), 'codex-model', {
+      task: 'build_codex',
+      codexSandbox: 'workspace-write',
+    });
 
     expect(err).toBeInstanceOf(HarnessError);
     expect(err.reason).toBe('empty_response');
     expect(rec.calls).toHaveLength(1);
-    expect(rec.calls[0].cmd).toContain('network_access=false -C ');
-    expect(rec.calls[0].cmd).toContain(`-C '${worktree}'`);
-    expect(rec.calls[0].cmd).toContain('--model gpt-5-codex');
-    expect(rec.calls[0].cmd).toContain(' -o ');
-    expect(rec.calls[0].cmd).toMatch(/ - < '\/.*factory-codex-[^']+'$/);
-    expect(rec.calls[0].cmd).toMatch(/ -o '\/.*factory-codex-out-[^']+' - </);
-    expect(rec.calls[0].opts.timeoutMs).toBe(timeoutSeconds * 1000);
+    const { cmd, opts } = rec.calls[0];
+    expect(cmd).toContain('network_access=false -C ');
+    expect(cmd).toContain(`-C '${worktree}'`);
+    expect(cmd).toContain('--model gpt-5-codex');
+    expect(cmd).toMatch(/ - < '\/.*factory-codex-[^']+'$/);
+    expect(cmd).toMatch(/ -o '\/.*factory-codex-out-[^']+' - </);
+    expect(opts.timeoutMs).toBe(timeoutSeconds * 1000);
   });
 
   it('reports parsed HarnessUsage to ctx.onUsage on the codex route (AC 1, failover attribution)', async () => {
@@ -320,58 +207,36 @@ describe('CliModelExecutor', () => {
       '{"type":"turn.completed","usage":{"input_tokens":15785,"cached_input_tokens":9984,"output_tokens":5,"reasoning_output_tokens":0}}',
     ].join('\n');
     const rec = recordingExec({ stdout }, async (cmd) => {
-      await realWriteFile(outFileFromCmd(cmd), 'CODEX OUTPUT');
+      const match = cmd.match(/-o '([^']+)'/);
+      if (!match) throw new Error(`could not find outFile in cmd: ${cmd}`);
+      await realWriteFile(match[1], 'CODEX OUTPUT');
     });
-    const executor = new CliModelExecutor(rec.fn);
     const usages: unknown[] = [];
 
-    const output = await executor.runModel('codex-model', 'build it', {
-      worktree,
-      timeoutSeconds,
+    const output = await run(new CliModelExecutor(rec.fn), 'codex-model', {
       task: 'build_codex',
-      registry,
-      routesConfig,
       env: { CODEX_HOME: '/nonexistent-codex-home' },
       onUsage: (u) => usages.push(u),
     });
+
     expect(output).toBe('CODEX OUTPUT');
-    expect(usages).toEqual([
-      {
-        inputTokens: 15785,
-        outputTokens: 5,
-        rawInputTokens: 5801,
-        cacheReadTokens: 9984,
-      },
-    ]);
+    expect(usages).toEqual([{ inputTokens: 15785, outputTokens: 5, rawInputTokens: 5801, cacheReadTokens: 9984 }]);
   });
 
   it('runs Ollama through the native chat API with provider options', async () => {
     const calls: { input: string; init: any }[] = [];
+    const respond = ollamaFetch({ message: { content: 'OLLAMA OUTPUT' } });
     const fetchFn = async (input: string, init: any) => {
       calls.push({ input, init });
-      return {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: async () => '',
-        json: async () => ({ message: { content: 'OLLAMA OUTPUT' } }),
-      };
+      return respond();
     };
-    const executor = new CliModelExecutor(recordingExec().fn, fetchFn);
 
-    const output = await executor.runModel('ollama-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
+    const output = await run(new CliModelExecutor(recordingExec().fn, fetchFn), 'ollama-model');
 
     expect(output).toBe('OLLAMA OUTPUT');
     expect(calls).toHaveLength(1);
     expect(calls[0].input).toBe('http://127.0.0.1:11434/api/chat');
-    const body = JSON.parse(calls[0].init.body);
-    expect(body).toEqual({
+    expect(JSON.parse(calls[0].init.body)).toEqual({
       model: 'qwen2.5-coder:14b',
       stream: false,
       messages: [{ role: 'user', content: 'draft plan' }],
@@ -379,80 +244,18 @@ describe('CliModelExecutor', () => {
     });
   });
 
-  it('rejects with empty_response instead of resolving empty Claude output', async () => {
-    const rec = recordingExec();
-    const executor = new CliModelExecutor(rec.fn);
-
-    const err: any = await executor
-      .runModel('claude-model', 'draft plan', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-
-    expect(err).toBeInstanceOf(HarnessError);
-    expect(err.reason).toBe('empty_response');
-    expect(err.details.exitCode).toBe(0);
-  });
-
-  it('rejects with empty_response instead of resolving empty Ollama output', async () => {
-    const fetchFn = async () => ({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      text: async () => '',
-      json: async () => ({ message: { content: '' } }),
-    });
-    const executor = new CliModelExecutor(recordingExec().fn, fetchFn);
-
-    const err: any = await executor
-      .runModel('ollama-model', 'draft plan', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-
-    expect(err).toBeInstanceOf(HarnessError);
-    expect(err.reason).toBe('empty_response');
-  });
-
   it('dispatches through a declared harness instead of inferring from provider', async () => {
     const rec = recordingExec({ stdout: 'CLAUDE OUTPUT' });
-    const executor = new CliModelExecutor(rec.fn);
 
-    const output = await executor.runModel('ollama-declared-claude-cli', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
-
-    expect(output).toBe('CLAUDE OUTPUT');
+    expect(await run(new CliModelExecutor(rec.fn), 'ollama-declared-claude-cli')).toBe('CLAUDE OUTPUT');
     expect(rec.calls).toHaveLength(1);
-    expect(rec.calls[0].cmd).toContain('claude -p');
     expect(rec.calls[0].cmd).toContain("--model 'claude-sonnet-5'");
   });
 
   it('dispatches through the opencode harness', async () => {
     const rec = recordingExec({ stdout: 'OC OUT' });
-    const executor = new CliModelExecutor(rec.fn);
 
-    const output = await executor.runModel('opencode-declared', 'do it', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
-
-    expect(output).toBe('OC OUT');
+    expect(await run(new CliModelExecutor(rec.fn), 'opencode-declared')).toBe('OC OUT');
     expect(rec.calls).toHaveLength(1);
     expect(rec.calls[0].cmd).toMatch(/^opencode run /);
     expect(rec.calls[0].opts.cwd).toBe(worktree);
@@ -463,55 +266,31 @@ describe('CliModelExecutor', () => {
       fileURLToPath(new URL('../__fixtures__/opencode/run-json.jsonl', import.meta.url)),
       'utf8',
     );
-    const models: ModelsConfig = {
-      ...modelsConfig,
-      tiers: { boss: ['opencode-declared'] },
-    };
-    const router = new ModelRouter(models, routesConfig, false, new CliModelExecutor(recordingExec({ stdout }).fn));
+    const router = new ModelRouter(
+      { ...modelsConfig, tiers: { boss: ['opencode-declared'] } },
+      routesConfig,
+      false,
+      new CliModelExecutor(recordingExec({ stdout }).fn),
+    );
     const rows: any[] = [];
     router.setCostSink((e) => rows.push(e));
 
     await router.run('plan', 'do it', { worktree, timeoutSeconds });
 
     expect(rows).toHaveLength(1);
-    expect(rows[0].estimated).toBe(false);
-    expect(rows[0].inputTokens).toBe(9200);
-    expect(rows[0].outputTokens).toBe(140);
+    expect(rows[0]).toMatchObject({ estimated: false, inputTokens: 9200, outputTokens: 140 });
   });
 
   it('dispatches through the ollama-agentic harness', async () => {
-    tmpWorktree = await mkdtemp(join(tmpdir(), 'factory-ollama-agentic-'));
-    const execFn = async (_cmd: string) => ({ stdout: '', stderr: '' });
-    const fetchFn = async (_input: string, _init: any) => ({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      text: async () => '',
-      json: async () => ({
-        message: {
-          content: JSON.stringify({
-            summary: 'add first-green marker',
-            changes: [
-              {
-                file: 'docs/local-small-first-green.md',
-                find: '',
-                replace: '# Local-Small First Green\n',
-              },
-            ],
-            verifyCommand: 'test -f docs/local-small-first-green.md',
-          }),
-        },
-      }),
+    const tmpWorktree = await tempDirs.make('factory-ollama-agentic-');
+    const content = JSON.stringify({
+      summary: 'add first-green marker',
+      changes: [{ file: 'docs/local-small-first-green.md', find: '', replace: '# Local-Small First Green\n' }],
+      verifyCommand: 'test -f docs/local-small-first-green.md',
     });
-    const executor = new CliModelExecutor(execFn, fetchFn);
+    const executor = new CliModelExecutor(recordingExec().fn, ollamaFetch({ message: { content } }));
 
-    const output = await executor.runModel('ollama-agentic-declared', 'build it', {
-      worktree: tmpWorktree,
-      timeoutSeconds,
-      task: 'build_codex',
-      registry,
-      routesConfig,
-    });
+    const output = await run(executor, 'ollama-agentic-declared', { worktree: tmpWorktree, task: 'build_codex' });
 
     expect(output).toContain('APPLIED:');
     expect(existsSync(join(tmpWorktree, 'docs/local-small-first-green.md'))).toBe(true);
@@ -520,175 +299,73 @@ describe('CliModelExecutor', () => {
   it.each(['build_claude', 'build_codex'] as const)(
     'rejects a non-agentic harness on build task %s, naming the model and harness',
     async (task) => {
-      const executor = new CliModelExecutor(recordingExec().fn);
-
-      await expect(
-        executor.runModel('ollama-model', 'build it', {
-          worktree,
-          timeoutSeconds,
-          task,
-          registry,
-          routesConfig,
-        }),
-      ).rejects.toThrow(/ollama-model.*ollama-http.*cannot edit files/s);
+      await expect(run(new CliModelExecutor(recordingExec().fn), 'ollama-model', { task })).rejects.toThrow(
+        /ollama-model.*ollama-http.*cannot edit files/s,
+      );
     },
   );
 
   it('rejects with an unknown-model error when the registry has no definition for it', async () => {
-    const { fn } = recordingExec();
-    const executor = new CliModelExecutor(fn);
-
-    await expect(
-      executor.runModel('no-such-model', 'p', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry,
-        routesConfig,
-      }),
-    ).rejects.toThrow('Unknown model: no-such-model');
+    await expect(run(new CliModelExecutor(recordingExec().fn), 'no-such-model')).rejects.toThrow(
+      'Unknown model: no-such-model',
+    );
   });
 
   it('rejects with an unknown-harness error when the declared harness id has no dispatch entry', async () => {
-    const { fn } = recordingExec();
-    const executor = new CliModelExecutor(fn);
-    const bogusHarnessConfig: ModelsConfig = {
-      ...modelsConfig,
-      models: {
-        ...modelsConfig.models,
-        'bogus-harness-model': {
-          provider: 'custom',
-          tier: 'boss',
-          costPerMtokInput: 0,
-          costPerMtokOutput: 0,
-          contextWindow: 1000,
-          capabilities: [],
-          envKey: null,
-          harness: 'totally-bogus',
-        },
-      },
-    };
-    const bogusRegistry = new ModelRegistry(bogusHarnessConfig);
+    const bogusRegistry = registryWith({
+      'bogus-harness-model': model({ provider: 'custom', harness: 'totally-bogus' }),
+    });
 
     await expect(
-      executor.runModel('bogus-harness-model', 'p', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry: bogusRegistry,
-        routesConfig,
-      }),
+      run(new CliModelExecutor(recordingExec().fn), 'bogus-harness-model', { registry: bogusRegistry }),
     ).rejects.toThrow(/declares unknown harness 'totally-bogus'/);
   });
 
   it('throws a clear missing-harness error when no harness id resolves', async () => {
-    const { fn } = recordingExec();
-    const executor = new CliModelExecutor(fn);
     class NoHarnessRegistry extends ModelRegistry {
       override getHarnessId(): undefined {
         return undefined;
       }
     }
-    const noHarnessRegistry = new NoHarnessRegistry(modelsConfig);
+
     await expect(
-      executor.runModel('claude-model', 'p', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry: noHarnessRegistry,
-        routesConfig,
-      }),
+      run(new CliModelExecutor(recordingExec().fn), 'claude-model', { registry: new NoHarnessRegistry(modelsConfig) }),
     ).rejects.toThrow(/has no resolvable harness id/);
   });
 
-  it('classifies rate-limit failures from the exec seam', async () => {
-    const executor = new CliModelExecutor(async () => {
-      throw Object.assign(new Error('boom'), { stderr: 'rate limit exceeded', code: 1 });
-    });
-
-    const err: any = await executor
-      .runModel('claude-model', 'draft plan', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-
-    expect(err.reason).toBe('rate_limit');
-  });
-
   it.each([
-    ['claude-model', 'plan', '429 too many', 1, 'rate_limit'],
-    ['codex-model', 'build_codex', 'quota exceeded', 1, 'usage_cap'],
-    ['claude-model', 'plan', 'no content', 1, 'empty_response'],
-    ['claude-model', 'plan', 'Error: boom', 1, 'error'],
-    ['claude-model', 'plan', 'mysterious', 1, 'unknown'],
-  ] as const)('classifies %s %s failure %j/%i as %s', async (model, task, stderr, code, expected) => {
+    ['claude-model', 'plan', { stderr: 'rate limit exceeded', code: 1 }, 'rate_limit'],
+    ['claude-model', 'plan', { stderr: '429 too many', code: 1 }, 'rate_limit'],
+    ['codex-model', 'build_codex', { stderr: 'quota exceeded', code: 1 }, 'usage_cap'],
+    ['claude-model', 'plan', { stderr: 'no content', code: 1 }, 'empty_response'],
+    ['claude-model', 'plan', { stderr: 'Error: boom', code: 1 }, 'error'],
+    ['claude-model', 'plan', { stderr: 'mysterious', code: 1 }, 'unknown'],
+    ['claude-model', 'plan', { killed: true }, 'timeout'],
+  ] as const)('classifies %s %s exec failure %j as %s', async (modelId, task, fields, expected) => {
     const executor = new CliModelExecutor(async () => {
-      throw Object.assign(new Error('boom'), { stderr, code });
+      throw Object.assign(new Error('boom'), fields);
     });
 
-    const err: any = await executor
-      .runModel(model, 'prompt', {
-        worktree,
-        timeoutSeconds,
-        task,
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-
-    expect(err.reason).toBe(expected);
+    expect((await runErr(executor, modelId, { task })).reason).toBe(expected);
   });
 
-  it('classifies killed exec failures as timeout', async () => {
-    const executor = new CliModelExecutor(async () => {
-      throw Object.assign(new Error('killed'), { killed: true });
-    });
+  it('keeps the dispatch table in sync with HARNESS_CATALOG, even with an override, and only contract-verified ids', () => {
+    const ids = new CliModelExecutor(recordingExec().fn).supportedHarnessIds();
+    expect([...ids].sort()).toEqual([...KNOWN_HARNESS_IDS].sort());
+    expect(ids).not.toContain(LEGACY_CODEX_OLLAMA_HARNESS);
+    expect([...ids].sort()).toEqual(
+      ['claude-cli', 'codex-cli', 'opencode', 'pi', 'copilot-cli', 'ollama-http', 'ollama-agentic', 'command'].sort(),
+    );
 
-    const err: any = await executor
-      .runModel('claude-model', 'draft plan', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-
-    expect(err.reason).toBe('timeout');
-  });
-
-  it('keeps the executor dispatch table in exact sync with HARNESS_CATALOG', () => {
-    const executor = new CliModelExecutor(recordingExec().fn);
-    // Exact set equality, both directions: a catalog id with no dispatch entry
-    // fails (config-valid but runtime-unknown), and a dispatch-only id fails
-    // (executor accepts what config validation would reject).
-    expect([...executor.supportedHarnessIds()].sort()).toEqual([...KNOWN_HARNESS_IDS].sort());
-  });
-
-  it('overriding an existing harness id does not change the supported id set', () => {
-    const executor = new CliModelExecutor(recordingExec().fn, undefined, {
+    const overridden = new CliModelExecutor(recordingExec().fn, undefined, {
       'codex-cli': new StubCodingHarness([], { id: 'codex-cli', defaultOutput: 'stub-output' }),
     });
-    expect([...executor.supportedHarnessIds()].sort()).toEqual([...KNOWN_HARNESS_IDS].sort());
-  });
-
-  it('dispatches only contract-verified CodingHarness ids (no retired ollama-command-agent in supportedHarnessIds)', () => {
-    const ids = new CliModelExecutor(recordingExec().fn).supportedHarnessIds();
-    expect(ids).not.toContain(LEGACY_CODEX_OLLAMA_HARNESS);
-    // Each id below is built from a CodingHarness class with codingHarnessContractCases coverage.
-    const agentClis = ['claude-cli', 'codex-cli', 'opencode', 'pi', 'copilot-cli'];
-    const contractVerified = [...agentClis, 'ollama-http', 'ollama-agentic', 'command'];
-    expect([...ids].sort()).toEqual([...contractVerified].sort());
+    expect([...overridden.supportedHarnessIds()].sort()).toEqual([...KNOWN_HARNESS_IDS].sort());
   });
 });
 
 describe('CliModelExecutor retired ollama-command-agent', () => {
   const routesWithPlan: RoutesConfig = { version: 1, routes: { plan: { tier: 'boss', description: 'stub' } } };
-
   const reachableFetch = async () => ({
     ok: true,
     status: 200,
@@ -697,44 +374,38 @@ describe('CliModelExecutor retired ollama-command-agent', () => {
     json: async () => ({}),
   });
 
-  function routerFor(modelDef: Record<string, unknown>) {
+  async function runLegacy(modelDef: Record<string, unknown>, prompts: string[]) {
     const config: ModelsConfig = {
       ...modelsConfig,
-      models: {
-        legacy: { ...modelsConfig.models['ollama-codex-model'], ...modelDef },
-      } as ModelsConfig['models'],
+      models: { legacy: { ...models['ollama-codex-model'], ...modelDef } } as ModelsConfig['models'],
       tiers: { boss: ['legacy'] },
       ollamaConfigured: true,
     };
     const stub = new StubCodingHarness([], { id: 'ollama-agentic', defaultOutput: 'AGENTIC OUT' });
     const executor = new CliModelExecutor(recordingExec().fn, reachableFetch, { 'ollama-agentic': stub });
-    return { stub, router: new ModelRouter(config, routesWithPlan, false, executor) };
+    const router = new ModelRouter(config, routesWithPlan, false, executor);
+    const logs: string[] = [];
+    for (const p of prompts) await router.run('plan', p, { onLog: (m) => logs.push(m) });
+    return { stub, notices: logs.filter((l) => l.includes('retired')) };
   }
 
   it.each([
     ['codex+ollama inference', {}],
     ['explicit harness', { harness: 'ollama-command-agent' }],
   ])('routes a legacy model (%s) through ollama-agentic and logs the retired-harness notice once', async (_n, def) => {
-    const { stub, router } = routerFor(def);
-    const logs: string[] = [];
-
-    await router.run('plan', 'p1', { onLog: (m) => logs.push(m) });
-    await router.run('plan', 'p2', { onLog: (m) => logs.push(m) });
+    const { stub, notices } = await runLegacy(def, ['p1', 'p2']);
 
     expect(stub.calls).toHaveLength(2);
-    const notices = logs.filter((l) => l.includes('ollama-agentic') && l.includes('retired'));
     expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('ollama-agentic');
     expect(notices[0]).toContain('ollama-command-agent');
   });
 
   it('logs no notice for a model already on ollama-agentic', async () => {
-    const { stub, router } = routerFor({ harness: 'ollama-agentic' });
-    const logs: string[] = [];
-
-    await router.run('plan', 'p1', { onLog: (m) => logs.push(m) });
+    const { stub, notices } = await runLegacy({ harness: 'ollama-agentic' }, ['p1']);
 
     expect(stub.calls).toHaveLength(1);
-    expect(logs.filter((l) => l.includes('retired'))).toEqual([]);
+    expect(notices).toEqual([]);
   });
 });
 
@@ -746,16 +417,7 @@ describe('CliModelExecutor declared command harness', () => {
     agentic: true,
     usage: 'none',
   } as const;
-  const base = {
-    provider: 'custom' as const,
-    tier: 'boss',
-    costPerMtokInput: 0,
-    costPerMtokOutput: 0,
-    contextWindow: 1000,
-    capabilities: [],
-    envKey: null,
-    codex: true,
-  };
+  const base = model({ provider: 'custom', codex: true });
   const declaredRegistry = (harnesses: ModelsConfig['harnesses']) =>
     new ModelRegistry({
       ...modelsConfig,
@@ -770,71 +432,44 @@ describe('CliModelExecutor declared command harness', () => {
 
   it('dispatches a declared id to the command harness with the substituted command and cwd', async () => {
     const rec = recordingExec({ stdout: 'AGENT OUTPUT' });
-    const executor = new CliModelExecutor(rec.fn);
-    const out = await executor.runModel('mine', 'do it', {
-      worktree,
-      timeoutSeconds,
-      task: 'build_codex',
-      registry: declaredRegistry({ 'my-agent': declaration }),
-      routesConfig,
-    });
+    const out = await run(
+      new CliModelExecutor(rec.fn),
+      'mine',
+      { task: 'build_codex', registry: declaredRegistry({ 'my-agent': declaration }) },
+      'do it',
+    );
     expect(out).toBe('AGENT OUTPUT');
     expect(rec.calls[0].cmd).toBe(`my-agent --model 'prov/model' --cd '${worktree}' 'do it' < /dev/null`);
     expect(rec.calls[0].opts.cwd).toBe(worktree);
   });
 
-  it('rejects a declared non-agentic harness for a build task', async () => {
-    const executor = new CliModelExecutor(recordingExec().fn);
+  it.each([
+    ['chat', 'build_codex', { 'chat-agent': { ...declaration, agentic: false } }, /non-agentic harness 'chat-agent'/],
+    ['bare', 'plan', { 'my-agent': declaration }, /command harness, which needs a matching entry under 'harnesses'/],
+  ] as const)('rejects model %s on %s with a clear error', async (modelId, task, harnesses, message) => {
     await expect(
-      executor.runModel('chat', 'x', {
-        worktree,
-        timeoutSeconds,
-        task: 'build_codex',
-        registry: declaredRegistry({ 'chat-agent': { ...declaration, agentic: false } }),
-        routesConfig,
-      }),
-    ).rejects.toThrow(/non-agentic harness 'chat-agent'/);
-  });
-
-  it("throws a clear error for harness 'command' with no declaration", async () => {
-    const executor = new CliModelExecutor(recordingExec().fn);
-    await expect(
-      executor.runModel('bare', 'x', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry: declaredRegistry({ 'my-agent': declaration }),
-        routesConfig,
-      }),
-    ).rejects.toThrow(/command harness, which needs a matching entry under 'harnesses'/);
+      run(new CliModelExecutor(recordingExec().fn), modelId, { task, registry: declaredRegistry(harnesses) }),
+    ).rejects.toThrow(message);
   });
 });
 
 describe('CliModelExecutor harness injection', () => {
   it('lets an injected harness handle the run for its id', async () => {
     const rec = recordingExec({ stdout: 'REAL CLAUDE' });
-    const fake = { calls: [] as { model: string; prompt: string }[] };
+    const seen: { model: string; prompt: string }[] = [];
     const executor = new CliModelExecutor(rec.fn, undefined, {
       'claude-cli': {
         id: 'claude-cli',
         agentic: true,
-        run: async ({ model, prompt }) => {
-          fake.calls.push({ model, prompt });
+        run: async ({ model: m, prompt }) => {
+          seen.push({ model: m, prompt });
           return { output: 'FAKE HARNESS OUTPUT' };
         },
       },
     });
 
-    const output = await executor.runModel('claude-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
-
-    expect(output).toBe('FAKE HARNESS OUTPUT');
-    expect(fake.calls).toEqual([{ model: 'claude-model', prompt: 'draft plan' }]);
+    expect(await run(executor, 'claude-model')).toBe('FAKE HARNESS OUTPUT');
+    expect(seen).toEqual([{ model: 'claude-model', prompt: 'draft plan' }]);
     expect(rec.calls).toEqual([]);
   });
 
@@ -844,126 +479,45 @@ describe('CliModelExecutor harness injection', () => {
       'claude-cli': new StubCodingHarness([], { id: 'claude-cli', defaultOutput: 'FAKE HARNESS OUTPUT' }),
     });
 
-    const output = await executor.runModel('opencode-declared', 'do it', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry,
-      routesConfig,
-    });
-
-    expect(output).toBe('OC OUT');
-    expect(rec.calls).toHaveLength(1);
+    expect(await run(executor, 'opencode-declared')).toBe('OC OUT');
     expect(rec.calls[0].cmd).toMatch(/^opencode run /);
   });
 
   it('lets the injected map add a brand-new harness id', async () => {
-    const fakeHarnessModelsConfig: ModelsConfig = {
-      ...modelsConfig,
-      models: {
-        ...modelsConfig.models,
-        'fake-harness-model': {
-          provider: 'custom',
-          tier: 'boss',
-          costPerMtokInput: 0,
-          costPerMtokOutput: 0,
-          contextWindow: 1000,
-          capabilities: [],
-          envKey: null,
-          harness: 'fake-harness',
-        },
-      },
-      tiers: {
-        boss: [...modelsConfig.tiers.boss, 'fake-harness-model'],
-      },
-    };
-    const fakeHarnessRegistry = new ModelRegistry(fakeHarnessModelsConfig);
+    const fakeRegistry = registryWith({ 'fake-harness-model': model({ provider: 'custom', harness: 'fake-harness' }) });
     const executor = new CliModelExecutor(recordingExec().fn, undefined, {
       'fake-harness': new StubCodingHarness([], { id: 'fake-harness', agentic: false, defaultOutput: 'NEW ID OUTPUT' }),
     });
 
-    const output = await executor.runModel('fake-harness-model', 'draft plan', {
-      worktree,
-      timeoutSeconds,
-      task: 'plan',
-      registry: fakeHarnessRegistry,
-      routesConfig,
-    });
-
-    expect(output).toBe('NEW ID OUTPUT');
-
-    await expect(
-      executor.runModel('fake-harness-model', 'build it', {
-        worktree,
-        timeoutSeconds,
-        task: 'build_claude',
-        registry: fakeHarnessRegistry,
-        routesConfig,
-      }),
-    ).rejects.toThrow(/cannot edit files/);
+    expect(await run(executor, 'fake-harness-model', { registry: fakeRegistry })).toBe('NEW ID OUTPUT');
+    await expect(run(executor, 'fake-harness-model', { registry: fakeRegistry, task: 'build_claude' })).rejects.toThrow(
+      /cannot edit files/,
+    );
   });
 });
 
 describe('CliModelExecutor shared empty-response propagation', () => {
-  const emptyOllamaFetch = async () => ({
-    ok: true,
-    status: 200,
-    statusText: 'OK',
-    text: async () => '',
-    json: async () => ({ message: { content: '' } }),
-  });
+  const emptyOllamaFetch = ollamaFetch({ message: { content: '' } });
 
   it.each([
-    ['claude-cli', 'claude-model', 'plan'],
-    ['codex-cli', 'codex-model', 'build_codex'],
-    ['opencode', 'opencode-declared', 'plan'],
+    ['claude-cli', 'claude-model', 'plan', false],
+    ['codex-cli', 'codex-model', 'build_codex', false],
+    ['opencode', 'opencode-declared', 'plan', false],
+    ['ollama-http', 'ollama-model', 'plan', false],
+    ['ollama-agentic', 'ollama-agentic-declared', 'build_codex', true],
   ] as const)(
     'propagates an empty_response from %s instead of resolving empty output',
-    async (_harness, model, task) => {
-      const executor = new CliModelExecutor(recordingExec().fn);
-      const err: any = await executor
-        .runModel(model, 'prompt', {
-          worktree,
-          timeoutSeconds,
-          task,
-          registry,
-          routesConfig,
-        })
-        .catch((e) => e);
+    async (_h, modelId, task, tmp) => {
+      const ctx: Ctx = { task };
+      if (tmp) ctx.worktree = await tempDirs.make('factory-empty-agentic-');
+      const err = await runErr(new CliModelExecutor(recordingExec().fn, emptyOllamaFetch), modelId, ctx);
       expect(err).toBeInstanceOf(HarnessError);
       expect(err.reason).toBe('empty_response');
     },
   );
 
-  it('propagates an empty_response from ollama-http instead of resolving empty output', async () => {
-    const executor = new CliModelExecutor(recordingExec().fn, emptyOllamaFetch as any);
-    const err: any = await executor
-      .runModel('ollama-model', 'prompt', {
-        worktree,
-        timeoutSeconds,
-        task: 'plan',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-    expect(err).toBeInstanceOf(HarnessError);
-    expect(err.reason).toBe('empty_response');
-  });
-
-  it('propagates an empty_response from ollama-agentic instead of resolving empty output', async () => {
-    tmpWorktree = await mkdtemp(join(tmpdir(), 'factory-empty-agentic-'));
-    const executor = new CliModelExecutor(recordingExec().fn, emptyOllamaFetch as any);
-    const err: any = await executor
-      .runModel('ollama-agentic-declared', 'prompt', {
-        worktree: tmpWorktree,
-        timeoutSeconds,
-        task: 'build_codex',
-        registry,
-        routesConfig,
-      })
-      .catch((e) => e);
-    expect(err).toBeInstanceOf(HarnessError);
-    expect(err.reason).toBe('empty_response');
+  it('reports exitCode 0 on an empty Claude response', async () => {
+    expect((await runErr(new CliModelExecutor(recordingExec().fn), 'claude-model')).details.exitCode).toBe(0);
   });
 
   describe('probeOllama', () => {
@@ -975,9 +529,8 @@ describe('CliModelExecutor shared empty-response propagation', () => {
         urls.push(input);
         return { ok: true, status: 200 } as any;
       };
-      const executor = new CliModelExecutor(recordingExec().fn, fetchFn);
 
-      const result = await executor.probeOllama();
+      const result = await new CliModelExecutor(recordingExec().fn, fetchFn).probeOllama();
 
       expect(result.reachable).toBe(true);
       expect(urls).toHaveLength(1);

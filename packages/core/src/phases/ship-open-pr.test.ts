@@ -168,10 +168,13 @@ describe('openOrFindPr trailers and references (#3894)', () => {
     return { args: create.calls[0][0], reads: get.calls };
   }
 
-  it('a Linear run on its final slice opens a PR with Fixes ON-12 and no Closes #', async () => {
-    const { args } = await open({}, LINEAR);
+  it('a Linear run on its final slice opens a PR titled with ON-12, Fixes ON-12, no Closes #, and no GitHub read', async () => {
+    const { args, reads } = await open({}, LINEAR);
+    expect(args.title).toBe('Add X (ON-12)');
+    expect(args.body).toContain('Implements ON-12.');
     expect(args.body).toContain('Fixes ON-12');
     expect(args.body).not.toContain('Closes #');
+    expect(reads).toEqual([]);
   });
 
   it('a Linear run on slice 1 of 2 opens a PR with Part of ON-12 and no closing keyword', async () => {
@@ -179,13 +182,6 @@ describe('openOrFindPr trailers and references (#3894)', () => {
     expect(args.body).toContain('Part of ON-12');
     expect(args.body).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b/i);
     expect(args.title).toBe('Add X — slice 1/2 (ON-12)');
-  });
-
-  it('a Linear run titles the PR and summary with ON-12 without reading a GitHub issue', async () => {
-    const { args, reads } = await open({}, LINEAR);
-    expect(args.title).toBe('Add X (ON-12)');
-    expect(args.body).toContain('Implements ON-12.');
-    expect(reads).toEqual([]);
   });
 
   it('lists the readiness assumptions and advisory questions from the spec sidecar in the PR body (#3470)', async () => {
@@ -204,15 +200,11 @@ describe('openOrFindPr trailers and references (#3894)', () => {
     expect(args.body).toContain('## Unanswered readiness questions (advisory)\n- [decision] Keep the flag?');
   });
 
-  it('a GitHub run without readiness notes has no Assumptions section', async () => {
-    const { args } = await open({}, undefined);
-    expect(args.body).not.toContain('## Assumptions');
-  });
-
-  it('a GitHub run keeps Closes #123 and the issue title', async () => {
+  it('a GitHub run keeps Closes #123 and the issue title and has no Assumptions section', async () => {
     const { args } = await open({}, undefined);
     expect(args.title).toBe('GitHub title (#123)');
     expect(args.body).toContain('Implements #123.');
     expect(args.body).toContain('Closes #123');
+    expect(args.body).not.toContain('## Assumptions');
   });
 });

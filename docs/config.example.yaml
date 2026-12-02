@@ -142,9 +142,7 @@ version: 2
   # Globs for allowlisted pure-refactor paths; they fire the low 'allowlisted-refactor' rule.
   # refactorAllowlist: ["<glob>"]
 # budget:
-  # Run-wide usage cap in USD. Beats FACTORY_USAGE_CAP.
-  # capUsd: 227
-  # Hard USD cap per issue, on top of the run-wide cap. Unset: no per-issue cap.
+  # Hard USD cap per issue. Unset: no per-issue cap.
   # perIssueCapUsd: <usd>
   # Trade expensive exploration for a bounded PLAN path.
   # fastPath: false
@@ -152,18 +150,6 @@ version: 2
   # maxReworkRounds: 1
   # Lane circuit breaker threshold (non-negative integer). 0 turns the breaker off. Unset: 2.
   # laneBreakerThreshold: 2
-  # Usage watchdog. `factory run` / `supervise` flags beat these values.
-  # watchdog:
-    # Usage fraction (0-1] at which work pauses. Beats FACTORY_STOP_AT.
-    # stopAt: 0.75
-    # Usage fraction (0-1] at which paused work resumes. Beats FACTORY_RESUME_AT.
-    # resumeAt: 0.65
-    # Seconds between usage polls. Beats FACTORY_USAGE_POLL.
-    # pollSeconds: 180
-    # Enforce the usage gate. Beats FACTORY_USAGE_WATCH.
-    # watch: true
-    # Use the list-price usage estimator. Beats FACTORY_USAGE_ESTIMATOR.
-    # estimator: false
 # Review floor rules for the PR classifier. Unset keys use the packaged floor rules.
 # classifier:
   # Path prefixes or globs forced to review class C. Added to the packaged C rules, never replacing
@@ -334,16 +320,14 @@ workspace:
 # network.allow denies all egress; non-empty leaves egress open in report mode. Set sandbox.runtime
 # (auto|sandbox-exec|firejail|docker-sandbox|none) or FACTORY_SANDBOX_RUNTIME to pick a runtime;
 # auto probes the host. docker-sandbox is reserved for the microVM runtime and does not contain
-# anything yet (#653). sandbox.docker.rolloutPercent (0-100) deterministically promotes that
-# percentage of unpinned lanes into the docker-sandbox cohort for A/B evidence (#655).
-# sandbox.network.blockTelemetry (default false) makes the egress proxy refuse known telemetry hosts
-# (e.g. *.datadoghq.com) with 403, even if allowlisted; it only takes effect where the egress proxy
-# runs (sandbox-exec with a non-empty allowlist) (#2667). sandbox.network.mode (report|enforce,
-# default report; FACTORY_SANDBOX_NETWORK overrides) — enforce on sandbox-exec denies direct
-# outbound connections and makes the egress proxy refuse hosts not on network.allow with 403
-# (#2215). sandbox.writablePaths (default []) adds directories BUILD/CHECK may write, e.g.
-# ["~/.nuget"]; entries must be absolute or start with ~/, and may not be /, ~, the home dir, or a
-# path equal to or containing the repo checkout (#3454). sandbox.codexSandbox
+# anything yet (#653). sandbox.network.blockTelemetry (default false) makes the egress proxy refuse
+# known telemetry hosts (e.g. *.datadoghq.com) with 403, even if allowlisted; it only takes effect
+# where the egress proxy runs (sandbox-exec with a non-empty allowlist) (#2667).
+# sandbox.network.mode (report|enforce, default report; FACTORY_SANDBOX_NETWORK overrides) — enforce
+# on sandbox-exec denies direct outbound connections and makes the egress proxy refuse hosts not on
+# network.allow with 403 (#2215). sandbox.writablePaths (default []) adds directories BUILD/CHECK
+# may write, e.g. ["~/.nuget"]; entries must be absolute or start with ~/, and may not be /, ~, the
+# home dir, or a path equal to or containing the repo checkout (#3454). sandbox.codexSandbox
 # (danger-full-access|workspace-write, default unset = danger-full-access) picks Codex's own
 # sandbox; unset or danger-full-access runs codex with --sandbox danger-full-access like Claude
 # (#3824); workspace-write restores Codex's workspace-write sandbox with the network allowlist and
@@ -365,8 +349,6 @@ sandbox:
   resources:
     cpuMs: 300000
     memMb: 4096
-  docker:
-    rolloutPercent: 0
 # Per-lane runtime environment.
 environment:
   # Per-lane app-port leases (.factory/ports.json). Each lane gets a unique port injected as

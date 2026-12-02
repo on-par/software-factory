@@ -25,7 +25,7 @@ Run work:
   run-brief [options] <file> [files...]  Like run-issue, but the work comes from local Markdown briefs; several run in order with the same flags, a failed one does not stop the rest, and any failure exits non-zero
   run [options]                          Claim queued issues (factory:queued labels) and ship them, lanes in parallel; merges only when auto-merge is on
   job [options]                          Container entrypoint: clone <owner/name>, apply the injected config, run one issue in place (run-issue --in-place --json) and print a final JSON status line; exits with the run's code, 2 on setup errors
-  supervise [options]                    Unattended loop: wait for usage headroom, run the queue, repeat until it is empty
+  supervise [options]                    Unattended loop: run the queue, repeat until it is empty
   land [options] <issue>                 Squash-merge the issue's open PR once CI is green, then remove its worktree (left open if CI fails or review is pending)
   resume-approved [options]              Land open factory PRs (factory/* or the configured prefix) whose review is now approved; skip the rest
   stop [options]                         Tell running lanes to halt after their current issue
@@ -56,8 +56,6 @@ Observe:
   logs [options]                         Print pipeline events from .factory/state/events.ndjson (--follow to tail, --limit/--since to read only part)
   tui [options]                          Live read-only view of the current run (q to quit)
   cost [options]                         Show recorded model spend by model (--issue, --since, --limit to narrow)
-  usage [options]                        Report 5-hour subscription usage (falls back to a list-price estimate)
-  kpis [options]                         Compute factory health KPIs and record a trend snapshot
   classifier                             Inspect or backtest the shadow PR classifier track record
   report [options]                       Print autonomy reports from local factory state
   risk [options] <pr>                    Print a PR's risk tier and each matched rule (read-only)
@@ -72,8 +70,6 @@ Advanced / experimental:
   self-update [options]                  Check npm for a newer factory release (--check), or install an exact stable release (--to)
   proxy                                  Run the opt-in lane reverse proxy in the foreground (run and supervise start it themselves)
   agent-job [options] <command...>       Run an ad-hoc rescue or steward command while holding a host agent job lease (host.maxAgentJobs, default 1); waits for a free lease and releases it when the command ends
-  local-small-dry-run [options] <issue>  Create a bounded local-small step plan and first context pack without changing source files
-  local-small-overnight [options]        Process a curated local-small queue one issue at a time: review-only PRs, never merges, parks on ambiguity
 
 Common environment variables:
   FACTORY_MERGE=1                     Squash-merge eligible PRs (--auto-merge / --no-auto-merge win)
@@ -82,8 +78,6 @@ Common environment variables:
   FACTORY_SANDBOX=0                   Disable the containment sandbox for agent runs (dangerous)
   FACTORY_PLAN_MODEL=<id>             Pick the PLAN model
   FACTORY_BUILD_MODEL=<id>            Pick the BUILD model
-  FACTORY_STOP_AT=<fraction>          Usage fraction (0-1] at which work pauses
-  FACTORY_RESUME_AT=<fraction>        Usage fraction (0-1] at which paused work resumes
   FACTORY_ALLOW_STALE=1               Run even when the built CLI is older than its source
 Every config key, its default, and its env var: docs/config.example.yaml
 

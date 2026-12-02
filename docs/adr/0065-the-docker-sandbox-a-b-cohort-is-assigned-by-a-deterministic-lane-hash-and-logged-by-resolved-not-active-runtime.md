@@ -1,6 +1,6 @@
 # ADR-0065: The docker-sandbox A/B cohort is assigned by a deterministic lane hash and logged by resolved, not active, runtime
 
-- Status: Accepted
+- Status: Deprecated
 - Date: 2026-08-30
 
 ## Context

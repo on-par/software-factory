@@ -14,70 +14,35 @@ const validDraft = {
 
 describe('AdrDraftSchema', () => {
   it('round-trips a fully populated draft', () => {
-    const raw = serialize(AdrDraftSchema, validDraft);
-    expect(deserialize(AdrDraftSchema, raw)).toEqual(validDraft);
+    expect(deserialize(AdrDraftSchema, serialize(AdrDraftSchema, validDraft))).toEqual(validDraft);
   });
 
-  it('defaults status to "proposed" when omitted', () => {
-    const { status, ...withoutStatus } = validDraft;
-    void status;
-    const parsed = AdrDraftSchema.parse(withoutStatus);
-    expect(parsed.status).toBe('proposed');
+  it('defaults status, references and prose fields when omitted', () => {
+    const { title } = validDraft;
+    expect(AdrDraftSchema.parse({ title })).toEqual({
+      title,
+      context: '',
+      decision: '',
+      consequences: '',
+      status: 'proposed',
+      references: [],
+    });
   });
 
-  it('accepts status "accepted"', () => {
-    const parsed = AdrDraftSchema.parse({ ...validDraft, status: 'accepted' });
-    expect(parsed.status).toBe('accepted');
+  it.each<[Record<string, unknown>, Record<string, unknown>]>([
+    [{ status: 'accepted' }, { status: 'accepted' }],
+    [{ references: null }, { references: [] }],
+    [{ references: [{ text: 'internal note' }] }, { references: [{ text: 'internal note' }] }],
+  ])('parses %j', (patch, expected) => {
+    expect(AdrDraftSchema.parse({ ...validDraft, ...patch })).toEqual({ ...validDraft, ...expected });
   });
 
-  it('defaults references to [] when omitted', () => {
-    const { references, ...withoutReferences } = validDraft;
-    void references;
-    const parsed = AdrDraftSchema.parse(withoutReferences);
-    expect(parsed.references).toEqual([]);
-  });
-
-  it('defaults references to [] for an explicit null (bare YAML key)', () => {
-    const parsed = AdrDraftSchema.parse({ ...validDraft, references: null });
-    expect(parsed.references).toEqual([]);
-  });
-
-  it('keeps a populated references array', () => {
-    const parsed = AdrDraftSchema.parse(validDraft);
-    expect(parsed.references).toEqual(validDraft.references);
-  });
-
-  it('defaults context/decision/consequences to "" when omitted', () => {
-    const { context, decision, consequences, ...rest } = validDraft;
-    void context;
-    void decision;
-    void consequences;
-    const parsed = AdrDraftSchema.parse(rest);
-    expect(parsed.context).toBe('');
-    expect(parsed.decision).toBe('');
-    expect(parsed.consequences).toBe('');
-  });
-
-  it('rejects an empty title', () => {
-    expect(() => AdrDraftSchema.parse({ ...validDraft, title: '' })).toThrow();
-  });
-
-  it('rejects a missing title', () => {
-    const { title, ...withoutTitle } = validDraft;
-    void title;
-    expect(() => AdrDraftSchema.parse(withoutTitle)).toThrow();
-  });
-
-  it('parses a reference with text only (no url)', () => {
-    const parsed = AdrDraftSchema.parse({ ...validDraft, references: [{ text: 'internal note' }] });
-    expect(parsed.references).toEqual([{ text: 'internal note' }]);
-  });
-
-  it('rejects a reference with an empty text', () => {
-    expect(() => AdrDraftSchema.parse({ ...validDraft, references: [{ text: '' }] })).toThrow();
-  });
-
-  it('rejects an unknown status value', () => {
-    expect(() => AdrDraftSchema.parse({ ...validDraft, status: 'accepted-ish' })).toThrow();
+  it.each<Record<string, unknown>>([
+    { title: '' },
+    { title: undefined },
+    { references: [{ text: '' }] },
+    { status: 'accepted-ish' },
+  ])('rejects %j', (patch) => {
+    expect(() => AdrDraftSchema.parse({ ...validDraft, ...patch })).toThrow();
   });
 });

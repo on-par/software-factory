@@ -67,19 +67,16 @@ const builders: Array<{ name: string; render: () => string }> = [
 ];
 
 describe('factory prompt builders are self-contained', () => {
-  for (const { name, render } of builders) {
-    it(`${name} renders no leading slash-command token`, () => {
+  it.each(builders)(
+    '$name renders no leading slash-command token and references no user-level skill',
+    ({ name, render }) => {
       const prompt = render();
       expect(prompt.startsWith('/'), `${name} produced a prompt beginning with a slash-command token`).toBe(false);
-    });
-
-    it(`${name} references no user-level skill`, () => {
-      const prompt = render();
       for (const skill of USER_LEVEL_SKILL_NAMES) {
         expect(prompt, `${name} references the user-level '${skill}' skill`).not.toMatch(skillReference(skill));
       }
-    });
-  }
+    },
+  );
 
   it('inlining BUILD builders send no spec frontmatter (#1595)', () => {
     const spec = '---\ndesign:\n  restatedProblem: x\nadr:\n  - title: y\n---\n# Spec: z\nbody';
@@ -93,17 +90,6 @@ describe('factory prompt builders are self-contained', () => {
     }
     expect(commitOnly).not.toContain(specPath);
     expect(opencode).not.toContain(specPath);
-  });
-
-  it('the claude BUILD prompt drops the ship-it reference but keeps the worktree fact', () => {
-    const prompt = buildClaudePrompt({
-      issue: workKeyFromIssue(962),
-      branch: 'ship-it/962-factory-build-prompt-carries-no',
-      specPath: '.factory/plans/issue-962.md',
-      constitutionCtx: '',
-    });
-    expect(prompt).not.toMatch(skillReference('ship-it'));
-    expect(prompt).toContain('ALREADY inside the isolated git worktree');
   });
 });
 
@@ -126,6 +112,7 @@ describe('BUILD and rework prompts ask the worker to read the code before editin
       expect(prompt.split(READ_BEFORE_EDIT_RULE).length).toBe(2);
       expect(prompt).toContain('read the code you will change');
     }
+    expect(claude).toContain('ALREADY inside the isolated git worktree');
 
     const summary: CheckSummary = {
       failures: 1,

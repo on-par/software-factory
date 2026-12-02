@@ -54,51 +54,30 @@ describe('stageBlocked', () => {
     expect(logs[0][1]).toContain('PLAN');
   });
 
-  it('blocks with the earliest reset when every provider is open on a timed reason', async () => {
-    const breaker = freshBreaker();
-    await breaker.open('anthropic', 'usage_cap', 2 * HOUR);
-    await breaker.open('openai', 'rate_limit', 4 * HOUR);
-    const r = await stageBlocked('plan', {
-      router,
-      breaker,
-      candidates: ['claude-a', 'claude-b', 'gpt-a'],
-      failoverEnabled: true,
-      now: () => NOW,
-    });
-    expect(r).toMatchObject({ blocked: true, providers: ['anthropic', 'openai'] });
-    expect(r.skip.size).toBe(0);
-    expect(r.nextAvailableAt).toBe(new Date(NOW + 2 * HOUR).toISOString());
-  });
-
-  it('takes nextAvailableAt from the timed entry when the other open provider is on timeout', async () => {
-    const breaker = freshBreaker();
-    await breaker.open('anthropic', 'timeout', HOUR);
-    await breaker.open('openai', 'usage_cap', 3 * HOUR);
-    const r = await stageBlocked('build', {
-      router,
-      breaker,
-      candidates: ['claude-a', 'gpt-a'],
-      failoverEnabled: true,
-      now: () => NOW,
-    });
-    expect(r.blocked).toBe(true);
-    expect(r.nextAvailableAt).toBe(new Date(NOW + 3 * HOUR).toISOString());
-  });
-
-  it('reports no reset when every open provider is on an untimed reason', async () => {
-    const breaker = freshBreaker();
-    await breaker.open('anthropic', 'timeout', HOUR);
-    await breaker.open('openai', 'unavailable', HOUR);
-    const r = await stageBlocked('plan', {
-      router,
-      breaker,
-      candidates: ['claude-a', 'gpt-a'],
-      failoverEnabled: true,
-      now: () => NOW,
-    });
-    expect(r.blocked).toBe(true);
-    expect(r.nextAvailableAt).toBeUndefined();
-  });
+  it.each([
+    ['both timed', ['usage_cap', 2], ['rate_limit', 4], 2],
+    ['one on timeout', ['timeout', 1], ['usage_cap', 3], 3],
+    ['both untimed', ['timeout', 1], ['unavailable', 1], undefined],
+  ] as const)(
+    'blocks when every provider is open (%s), taking the earliest timed reset',
+    async (_n, a, o, resetHours) => {
+      const breaker = freshBreaker();
+      await breaker.open('anthropic', a[0], a[1] * HOUR);
+      await breaker.open('openai', o[0], o[1] * HOUR);
+      const r = await stageBlocked('plan', {
+        router,
+        breaker,
+        candidates: ['claude-a', 'claude-b', 'gpt-a'],
+        failoverEnabled: true,
+        now: () => NOW,
+      });
+      expect(r).toMatchObject({ blocked: true, providers: ['anthropic', 'openai'] });
+      expect(r.skip.size).toBe(0);
+      expect(r.nextAvailableAt).toBe(
+        resetHours === undefined ? undefined : new Date(NOW + resetHours * HOUR).toISOString(),
+      );
+    },
+  );
 
   it('counts only the first provider when failover is disabled, and never skips', async () => {
     const breaker = freshBreaker();
@@ -291,7 +270,7 @@ describe('allProvidersDownReleasePayload (#3340)', () => {
   const timed = { provider: 'anthropic', reason: 'usage_cap', until: '2026-10-19T06:00:00.000Z' };
   const auth = { provider: 'openai', reason: 'auth', until: 'credentials-change' };
 
-  it('is all_capped when every down reason is timed, with the earliest reset and the injected clock', () => {
+  it('is all_capped when every down reason is timed (earliest reset, injected clock), else reset_pending', () => {
     const payload = allProvidersDownReleasePayload(
       'plan',
       [timed, { ...timed, provider: 'openai', reason: 'rate_limit' }],
@@ -306,9 +285,6 @@ describe('allProvidersDownReleasePayload (#3340)', () => {
       issue: 7,
       at: new Date(NOW).toISOString(),
     });
-  });
-
-  it('is reset_pending when any down provider has an untimed reason', () => {
     expect(allProvidersDownReleasePayload('build', [timed, auth], timed.until, workKeyFromIssue(7)).detail).toBe(
       'reset_pending',
     );

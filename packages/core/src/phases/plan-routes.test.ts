@@ -4,66 +4,24 @@ import { describe, expect, it } from 'vitest';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { buildPlanPrompt } from './plan.js';
 import { resolveReworkRoute, resolveRunnableBuildRoute, runnableBuildRoutes } from './plan-routes.js';
 
-const base: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
-
 const declared: ModelsConfig = {
-  ...base,
-  models: {
-    'my-model': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'my-agent',
-    },
-  },
-  tiers: { worker: ['my-model'] },
+  ...stubModelsConfig({ 'my-model': stubModel({ tier: 'worker', harness: 'my-agent' }) }, { worker: ['my-model'] }),
   harnesses: {
     'my-agent': { command: 'my-agent {model}', prompt: 'stdin', output: 'stdout', agentic: true, usage: 'none' },
   },
 };
 
-const undeclared: ModelsConfig = {
-  ...base,
-  models: {
-    'claude-worker': {
-      provider: 'anthropic',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: ['claude'],
-      envKey: null,
-    },
-    'codex-worker': {
-      provider: 'openai',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: ['codex'],
-      envKey: null,
-      codex: true,
-    },
+const undeclared = stubModelsConfig(
+  {
+    'claude-worker': stubModel({ provider: 'anthropic', tier: 'worker', capabilities: ['claude'] }),
+    'codex-worker': stubModel({ provider: 'openai', tier: 'worker', capabilities: ['codex'], codex: true }),
   },
-  tiers: { worker: ['claude-worker', 'codex-worker'] },
-};
+  { worker: ['claude-worker', 'codex-worker'] },
+);
 
 const routes: RoutesConfig = {
   version: 1,

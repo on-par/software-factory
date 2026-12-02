@@ -17,21 +17,13 @@ import { markBuildFilesIntentToAdd } from './check-intent-to-add.js';
 const tempDirs = createTempDirs();
 afterEach(async () => tempDirs.cleanup());
 
-const passingSummary: CheckSummary = {
-  failures: 0,
-  passes: 1,
+const summary = (ok: boolean): CheckSummary => ({
+  failures: ok ? 0 : 1,
+  passes: ok ? 1 : 0,
   skips: 0,
   total: 1,
-  results: [{ checker: 'compile', result: 'PASS', details: 'ok' }],
-};
-
-const failingSummary: CheckSummary = {
-  failures: 1,
-  passes: 0,
-  skips: 0,
-  total: 1,
-  results: [{ checker: 'compile', result: 'FAIL', details: 'repair required' }],
-};
+  results: [{ checker: 'compile', result: ok ? 'PASS' : 'FAIL', details: ok ? 'ok' : 'repair required' }],
+});
 
 const models: ModelsConfig = {
   version: 1,
@@ -120,81 +112,62 @@ describe('markBuildFilesIntentToAdd', () => {
   });
 });
 
+const stubRouter = (executor = new StubModelExecutor({ defaultOutput: 'ok' })) =>
+  new ModelRouter(models, routes, false, executor);
+
 describe('checkPhase intent-to-add preparation', () => {
-  it('new untracked files are visible to git ls-files during CHECK (#1886, PR #3265)', async () => {
+  it('new untracked files are visible to git ls-files during CHECK and ignored ones are not (#1886, PR #3265)', async () => {
     const { worktree, specPath, head } = await committedWorktree();
+    await writeFile(join(worktree, '.gitignore'), 'ignored.tmp\n');
+    await execGit(['add', '.gitignore'], { cwd: worktree });
+    await execGit(['commit', '-qm', 'ignore generated file'], { cwd: worktree });
+    const commit = (await execGit(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim();
+    expect(commit).not.toBe(head);
+    await writeFile(join(worktree, 'ignored.tmp'), 'ignored');
     const newFile = join(worktree, 'packages/x/src/new.test.ts');
     await writeFile(newFile, 'export {}\n');
     let listed = '';
-    const { log } = logCollector();
     const result = await checkPhase({
       issue: workKeyFromIssue(3271),
       worktree,
       specPath,
-      router: new ModelRouter(models, routes, false, new StubModelExecutor({ defaultOutput: 'ok' })),
+      router: stubRouter(),
       constitution: null,
-      log,
+      log: logCollector().log,
       runCheckers: async (ctx) => {
-        listed = (await execGit(['ls-files', 'packages'], { cwd: ctx.worktree })).stdout;
-        return passingSummary;
+        listed = (await execGit(['ls-files', '-z'], { cwd: ctx.worktree })).stdout;
+        return summary(true);
       },
     });
     expect(result.passed).toBe(true);
     expect(listed).toContain('packages/x/src/new.test.ts');
-    expect((await execGit(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim()).toBe(head);
+    expect(listed).not.toContain('ignored.tmp');
+    expect((await execGit(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim()).toBe(commit);
     expect(await readFile(newFile, 'utf8')).toBe('export {}\n');
     await execGit(['diff', '--cached', '--quiet'], { cwd: worktree });
   });
 
-  it('CHECK lists eligible new files while excluding ignored untracked files', async () => {
-    const { worktree, specPath } = await committedWorktree();
-    await writeFile(join(worktree, '.gitignore'), 'ignored.tmp\n');
-    await execGit(['add', '.gitignore'], { cwd: worktree });
-    await execGit(['commit', '-qm', 'ignore generated file'], { cwd: worktree });
-    await writeFile(join(worktree, 'ignored.tmp'), 'ignored');
-    await writeFile(join(worktree, 'eligible.ts'), 'eligible');
-    let listed = '';
-    await checkPhase({
-      issue: workKeyFromIssue(3271),
-      worktree,
-      specPath,
-      router: new ModelRouter(models, routes, false, new StubModelExecutor({ defaultOutput: 'ok' })),
-      constitution: null,
-      log: () => {},
-      runCheckers: async () => {
-        listed = (await execGit(['ls-files', '-z'], { cwd: worktree })).stdout;
-        return passingSummary;
-      },
-    });
-    expect(listed).toContain('eligible.ts');
-    expect(listed).not.toContain('ignored.tmp');
-  });
-
   it('prepares files created by the rework worker before the next checker round', async () => {
     const { worktree, specPath } = await committedWorktree();
-    const original = join(worktree, 'first.ts');
-    await writeFile(original, 'first');
+    await writeFile(join(worktree, 'first.ts'), 'first');
     const executor = new StubModelExecutor({
       scripts: {
         build_claude: [{ output: 'repaired', effect: async () => writeFile(join(worktree, 'second.ts'), 'second') }],
       },
     });
-    const router = new ModelRouter(models, routes, false, executor);
     const listedByRound: string[] = [];
     const { events, log } = logCollector();
-    let round = 0;
     const result = await checkPhase({
       issue: workKeyFromIssue(3271),
       worktree,
       specPath,
-      router,
+      router: stubRouter(executor),
       constitution: null,
       log,
       reworkRoute: 'claude',
       runCheckers: async (ctx) => {
         listedByRound.push((await execGit(['ls-files', '-z'], { cwd: ctx.worktree })).stdout);
-        round++;
-        return round === 1 ? failingSummary : passingSummary;
+        return summary(listedByRound.length > 1);
       },
     });
     expect(result.passed).toBe(true);
@@ -214,12 +187,12 @@ describe('checkPhase intent-to-add preparation', () => {
       issue: workKeyFromIssue(3271),
       worktree,
       specPath,
-      router: new ModelRouter(models, routes, false, new StubModelExecutor({ defaultOutput: 'ok' })),
+      router: stubRouter(),
       constitution: null,
       log,
       runCheckers: async () => {
         checkerRan = true;
-        return passingSummary;
+        return summary(true);
       },
     });
     expect(result.passed).toBe(true);

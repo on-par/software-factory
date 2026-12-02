@@ -6,14 +6,11 @@ import { styleText } from 'node:util';
 import type { Octokit } from '@octokit/rest';
 import {
   applyRepoConfig,
-  computeHealthKpis,
   describeEffectiveConfig,
-  formatKpiLines,
   getFactoryPaths,
   parseQueue,
   partitionLocalQueueByActivity,
   ProviderBreaker,
-  readEvents,
   resolveAutoFailover,
   resolveMergePolicy,
 } from '@on-par/factory-core';
@@ -70,7 +67,6 @@ export interface StatusRuntime {
     Pick<CliDeps, 'loadRepoConfig' | 'loadModelsConfig' | 'loadRoutesConfig' | 'loadFactoryConfigForRepo'>
   >;
   ModelRouter: Required<CliDeps>['ModelRouter'];
-  readCosts: Required<CliDeps>['readCosts'];
   getRepoRoot: () => Promise<string>;
   getGitHubRepo: () => Promise<string>;
   getOctokit: () => Octokit;
@@ -399,7 +395,7 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
       )}`,
     );
   } else {
-    console.log('\n  (Effective config and KPIs hidden — run `factory status --kpis` to view)');
+    console.log('\n  (Effective config hidden — run `factory status --kpis` to view)');
   }
 
   console.log(styleText('bold', '\n  Provider breaker:'));
@@ -431,15 +427,6 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
     }
   } else {
     console.log('    (none)');
-  }
-
-  if (opts.kpis) {
-    console.log(styleText('bold', '\n  KPIs:'));
-    const kpiEvents = readEvents(paths.events, { includeSegments: true });
-    const kpiCosts = existsSync(paths.costs) ? rt.readCosts(paths.costs) : [];
-    for (const line of formatKpiLines(computeHealthKpis(kpiEvents, kpiCosts))) {
-      console.log(`    ${line}`);
-    }
   }
 
   const stopLine = stopSentinelStatusLine(readStopFileStatus(paths));

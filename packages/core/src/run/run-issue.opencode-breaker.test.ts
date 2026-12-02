@@ -1,9 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
-import type { Octokit } from '@octokit/rest';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
@@ -12,18 +7,9 @@ import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
 import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
 import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
-
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
+import { breakerPath, runRequest, stubPorts } from './run-issue-test-helpers.js';
+import { runIssue, type RunRequest } from './run-issue.js';
 
 const ROUTES: RoutesConfig = {
   version: 1,
@@ -65,26 +51,7 @@ function routerWith(defs: Record<string, ModelDef>): ModelRouter {
   return new ModelRouter(models, ROUTES);
 }
 
-const breakerDir = mkdtempSync(join(tmpdir(), 'run-issue-oc-breaker-'));
-afterAll(() => rmSync(breakerDir, { recursive: true, force: true }));
-let counter = 0;
-
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
+const request = runRequest({ failover: { enabled: true, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' } });
 
 const policy: RunPolicy = {
   models: { version: 1, models: {}, tiers: {}, failover: request.failover as never, routingRules: {} } as never,
@@ -94,27 +61,22 @@ const policy: RunPolicy = {
     runtime: 'auto',
     network: { allow: [] },
     resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
   },
   budget: {},
   effective: {} as RunPolicy['effective'],
 };
 
 async function run(opts: { open: boolean; models?: Record<string, ModelDef>; request?: Partial<RunRequest> }) {
-  counter += 1;
-  const breaker = new ProviderBreaker(join(breakerDir, `breaker-oc-${counter}.json`));
+  const breaker = new ProviderBreaker(breakerPath());
   if (opts.open) await breaker.open('opencode-go', 'usage_cap', 30 * 60_000);
   const events: Array<[string, string]> = [];
   const buildPhase = vi
     .fn<typeof realBuildPhase>()
     .mockResolvedValue({ ok: true, model: 'm', route: 'opencode' } satisfies BuildResult);
-  const ports: RunPorts = {
+  const ports = stubPorts({
     router: routerWith(opts.models ?? { 'oc-build': OC, 'claude-build': CLAUDE }),
-    octokit: {} as Octokit,
-    workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
     events: () => (type: string, msg: string) => events.push([type, msg]),
     breaker,
-    resolveConstitution: () => null,
     planPhase: vi.fn<typeof realPlanPhase>().mockResolvedValue({
       ok: true,
       route: 'opencode',
@@ -129,7 +91,7 @@ async function run(opts: { open: boolean; models?: Record<string, ModelDef>; req
       reworkRounds: 0,
     } satisfies CheckPhaseResult),
     shipPhase: vi.fn<typeof realShipPhase>().mockResolvedValue({ ok: true, prNumber: 42 } satisfies ShipResult),
-  };
+  });
   const outcome = await runIssue({ ...request, ...opts.request }, policy, ports);
   return { events, outcome, buildPhase, call: buildPhase.mock.calls[0]?.[0] };
 }

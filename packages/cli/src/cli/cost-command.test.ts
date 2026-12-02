@@ -83,11 +83,6 @@ describe('cli commands (via main dispatch)', () => {
       expect(out).not.toContain('shared');
     });
 
-    it('uses a formatUsageReport override passed through main deps', async () => {
-      await runMainWith({ formatUsageReport: () => 'OVERRIDE USAGE' } as any, 'usage');
-      expect(logged()).toContain('OVERRIDE USAGE');
-    });
-
     it('aggregates costs by model with a grand total', async () => {
       h.costs = [
         { model: 'a', cost: 1 },

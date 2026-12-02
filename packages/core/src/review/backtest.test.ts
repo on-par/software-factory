@@ -3,9 +3,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { MAX_DIFF_CHARS } from '../checkers/design-smells.js';
-import { classifierOutcomeBucket } from '../kpis/classifier-outcomes.js';
-import { detectPostMergeDefects } from '../kpis/defects.js';
-import type { PrSource } from '../kpis/human.js';
+import { classifierOutcomeBucket } from '../trust/classifier-outcomes.js';
+import { detectPostMergeDefects } from '../trust/defects.js';
+import type { PrSource } from '../trust/human.js';
 import type { ModelRouter } from '../router/index.js';
 import type { FactoryEvent } from '../types/index.js';
 import {

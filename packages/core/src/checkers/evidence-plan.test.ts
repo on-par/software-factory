@@ -38,19 +38,27 @@ const commandResult = (exitCode: number, stdout = '', stderr = ''): CommandResul
 const entry = (kind: EvidencePlanEntry['kind'], fields: Record<string, string>): EvidencePlanEntry =>
   ({ kind, claim: 'claim', ...fields }) as EvidencePlanEntry;
 
+async function baseHeadRepo(): Promise<string> {
+  const worktree = await tempDirs.make('evidence-plan-');
+  const git = (...args: string[]) => execGit(args, { cwd: worktree });
+  await git('init', '-q');
+  await git('config', 'user.name', 'Evidence Test');
+  await git('config', 'user.email', 'evidence@example.test');
+  await writeFile(join(worktree, 'fixture.txt'), 'base');
+  await git('add', '.');
+  await git('commit', '-qm', 'base');
+  await git('update-ref', 'refs/remotes/origin/main', (await git('rev-parse', 'HEAD')).stdout.trim());
+  await writeFile(join(worktree, 'fixture.txt'), 'head');
+  await git('commit', '-qam', 'head');
+  return worktree;
+}
+
+const WEB_WORKSPACE = [{ dir: 'apps/web', name: 'web', runner: 'vitest' as const, manager: 'npm' as const }];
+const NPM_TEST = new Map([['test', ['npm', 'run', 'test']]]);
+
 describe('evidence plan runner', () => {
   it('evidence runner returns per-entry outcomes and scopes its own test', async () => {
-    const worktree = await tempDirs.make('evidence-plan-');
-    await execGit(['init', '-q'], { cwd: worktree });
-    await execGit(['config', 'user.name', 'Evidence Test'], { cwd: worktree });
-    await execGit(['config', 'user.email', 'evidence@example.test'], { cwd: worktree });
-    await writeFile(join(worktree, 'fixture.txt'), 'base');
-    await execGit(['add', '.'], { cwd: worktree });
-    await execGit(['commit', '-qm', 'base'], { cwd: worktree });
-    const base = (await execGit(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim();
-    await execGit(['update-ref', 'refs/remotes/origin/main', base], { cwd: worktree });
-    await writeFile(join(worktree, 'fixture.txt'), 'head');
-    await execGit(['commit', '-qam', 'head'], { cwd: worktree });
+    const worktree = await baseHeadRepo();
     const seen: string[][] = [];
     const allowlist = resolveEvidenceAllowlist(
       { packageManager: 'npm', scripts: { test: 'vitest run', lint: 'eslint' } },
@@ -99,114 +107,85 @@ describe('evidence plan runner', () => {
     });
   });
 
-  it('evidence runner SKIPs a piped command and never executes it', async () => {
-    let calls = 0;
-    const result = await runEvidencePlan(
-      [entry('command', { command: 'check | tee /tmp/out', passWhen: 'ok' })],
+  it.each<[string, EvidencePlanEntry, Map<string, string[]>, Record<string, unknown>, RegExp]>([
+    [
+      'a piped command',
+      entry('command', { command: 'check | tee /tmp/out', passWhen: 'ok' }),
       new Map([['check', ['echo']]]),
-      {
-        worktree: '/tmp/lane',
-        sandbox: policy(),
-        runCommand: async () => {
-          calls++;
-          return commandResult(0);
-        },
-      },
-    );
-    expect(result[0]).toMatchObject({ status: 'SKIP' });
-    expect(result[0]!.reason).toMatch(/^unsupported shell syntax \(.*no pipes/);
-    expect(calls).toBe(0);
-  });
-
-  it('a fail-to-pass selector with shell syntax SKIPs as unsupported shell syntax, not as not allowlisted', async () => {
-    const result = await runEvidencePlan(
-      [entry('fail-to-pass-test', { test: 'a.test.ts > out.txt' })],
+      {},
+      /^unsupported shell syntax \(.*no pipes/,
+    ],
+    [
+      'a fail-to-pass selector with shell syntax (not "not allowlisted")',
+      entry('fail-to-pass-test', { test: 'a.test.ts > out.txt' }),
       new Map([['test', ['npm', 'test']]]),
-      { worktree: '/tmp/lane', sandbox: policy(), runCommand: async () => commandResult(0) },
-    );
-    expect(result[0]!.reason).toMatch(/^unsupported shell syntax/);
+      {},
+      /^unsupported shell syntax/,
+    ],
+    [
+      'a prose selector',
+      entry('fail-to-pass-test', { test: 'src/a.test.ts proves the runner only runs targeted tests' }),
+      NPM_TEST,
+      { testRunner: 'vitest' },
+      /^selector could not be used/,
+    ],
+    [
+      'an unrecognised test runner (instead of running the whole suite)',
+      entry('fail-to-pass-test', { test: 'src/a.test.ts "does x"' }),
+      NPM_TEST,
+      {},
+      /^selector could not be used: test runner not recognised/,
+    ],
+    [
+      'a spec no workspace owns',
+      entry('fail-to-pass-test', { test: 'libs/y/x.spec.ts "does x"' }),
+      NPM_TEST,
+      { testRunner: null, workspaceTestRunners: WEB_WORKSPACE },
+      /^selector could not be used: test runner not recognised/,
+    ],
+  ])('SKIPs %s without spawning', async (_label, evidence, allowlist, opts, reason) => {
+    let calls = 0;
+    const result = await runEvidencePlan([evidence], allowlist, {
+      worktree: '/tmp/lane',
+      sandbox: policy(),
+      ...opts,
+      runCommand: async () => {
+        calls++;
+        return commandResult(0);
+      },
+    });
+    expect(result[0]!.status).toBe('SKIP');
+    expect(result[0]!.reason).toMatch(reason);
+    expect(calls).toBe(0);
   });
 
   it('a clean selector runs only the named tests on head and base', async () => {
-    const worktree = await tempDirs.make('evidence-plan-');
-    await execGit(['init', '-q'], { cwd: worktree });
-    await execGit(['config', 'user.name', 'Evidence Test'], { cwd: worktree });
-    await execGit(['config', 'user.email', 'evidence@example.test'], { cwd: worktree });
-    await writeFile(join(worktree, 'fixture.txt'), 'base');
-    await execGit(['add', '.'], { cwd: worktree });
-    await execGit(['commit', '-qm', 'base'], { cwd: worktree });
-    const base = (await execGit(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim();
-    await execGit(['update-ref', 'refs/remotes/origin/main', base], { cwd: worktree });
-    await writeFile(join(worktree, 'fixture.txt'), 'head');
-    await execGit(['commit', '-qam', 'head'], { cwd: worktree });
+    const worktree = await baseHeadRepo();
     const seen: string[] = [];
-    await runEvidencePlan(
-      [entry('fail-to-pass-test', { test: 'src/a.test.ts "does x"' })],
-      new Map([['test', ['npm', 'run', 'test']]]),
-      {
-        worktree,
-        sandbox: policy('firejail', worktree),
-        testRunner: 'vitest',
-        runCommand: async (argv, options) => {
-          seen.push(argv[2]!);
-          return commandResult(options?.cwd === worktree ? 0 : 1);
-        },
+    await runEvidencePlan([entry('fail-to-pass-test', { test: 'src/a.test.ts "does x"' })], NPM_TEST, {
+      worktree,
+      sandbox: policy('firejail', worktree),
+      testRunner: 'vitest',
+      runCommand: async (argv, options) => {
+        seen.push(argv[2]!);
+        return commandResult(options?.cwd === worktree ? 0 : 1);
       },
-    );
+    });
     expect(seen).toHaveLength(2);
     const tailArgs = ['--', 'src/a.test.ts', '-t', 'does x'].map(shellEscape).join(' ');
     for (const command of seen) expect(command.replaceAll("'\\''", "'")).toContain(tailArgs);
-  });
-
-  it('a prose selector SKIPs as selector could not be used without spawning', async () => {
-    let calls = 0;
-    const result = await runEvidencePlan(
-      [entry('fail-to-pass-test', { test: 'src/a.test.ts proves the runner only runs targeted tests' })],
-      new Map([['test', ['npm', 'run', 'test']]]),
-      {
-        worktree: '/tmp/lane',
-        sandbox: policy(),
-        testRunner: 'vitest',
-        runCommand: async () => {
-          calls++;
-          return commandResult(0);
-        },
-      },
-    );
-    expect(result[0]!.status).toBe('SKIP');
-    expect(result[0]!.reason).toMatch(/^selector could not be used/);
-    expect(calls).toBe(0);
-  });
-
-  it('an unrecognised test runner SKIPs instead of running the whole suite', async () => {
-    let calls = 0;
-    const result = await runEvidencePlan(
-      [entry('fail-to-pass-test', { test: 'src/a.test.ts "does x"' })],
-      new Map([['test', ['npm', 'run', 'test']]]),
-      {
-        worktree: '/tmp/lane',
-        sandbox: policy(),
-        runCommand: async () => {
-          calls++;
-          return commandResult(0);
-        },
-      },
-    );
-    expect(result[0]!.status).toBe('SKIP');
-    expect(result[0]!.reason).toMatch(/^selector could not be used: test runner not recognised/);
-    expect(calls).toBe(0);
   });
 
   it('runs a workspace spec with vitest in the owning npm workspace', async () => {
     const seen: string[] = [];
     const result = await runEvidencePlan(
       [entry('fail-to-pass-test', { test: 'apps/web/src/x.spec.ts "does x"' })],
-      new Map([['test', ['npm', 'run', 'test']]]),
+      NPM_TEST,
       {
         worktree: '/tmp/lane',
         sandbox: policy(),
         testRunner: null,
-        workspaceTestRunners: [{ dir: 'apps/web', name: 'web', runner: 'vitest', manager: 'npm' }],
+        workspaceTestRunners: WEB_WORKSPACE,
         runCommand: async (argv) => {
           seen.push(argv[2]!);
           return commandResult(0);
@@ -216,27 +195,6 @@ describe('evidence plan runner', () => {
     expect(result[0]!.status).not.toBe('SKIP');
     expect(seen.length).toBeGreaterThan(0);
     expect(seen[0]!.replace(/['\\"]/g, '')).toContain('npm exec --workspace apps/web -- vitest run src/x.spec.ts -t');
-  });
-
-  it('keeps skipping when no workspace owns the spec', async () => {
-    let calls = 0;
-    const result = await runEvidencePlan(
-      [entry('fail-to-pass-test', { test: 'libs/y/x.spec.ts "does x"' })],
-      new Map([['test', ['npm', 'run', 'test']]]),
-      {
-        worktree: '/tmp/lane',
-        sandbox: policy(),
-        testRunner: null,
-        workspaceTestRunners: [{ dir: 'apps/web', name: 'web', runner: 'vitest', manager: 'npm' }],
-        runCommand: async () => {
-          calls++;
-          return commandResult(0);
-        },
-      },
-    );
-    expect(result[0]!.status).toBe('SKIP');
-    expect(result[0]!.reason).toMatch(/^selector could not be used: test runner not recognised/);
-    expect(calls).toBe(0);
   });
 
   it('evidence runner skips unsupported evidence without spawning', async () => {
@@ -333,17 +291,7 @@ describe('evidence plan runner', () => {
   });
 
   it('fail-to-pass base and head both run with a loopback-allowed sandbox-exec profile (#3748)', async () => {
-    const worktree = await tempDirs.make('evidence-plan-loopback-');
-    await execGit(['init', '-q'], { cwd: worktree });
-    await execGit(['config', 'user.name', 'Evidence Test'], { cwd: worktree });
-    await execGit(['config', 'user.email', 'evidence@example.test'], { cwd: worktree });
-    await writeFile(join(worktree, 'fixture.txt'), 'base');
-    await execGit(['add', '.'], { cwd: worktree });
-    await execGit(['commit', '-qm', 'base'], { cwd: worktree });
-    const base = (await execGit(['rev-parse', 'HEAD'], { cwd: worktree })).stdout.trim();
-    await execGit(['update-ref', 'refs/remotes/origin/main', base], { cwd: worktree });
-    await writeFile(join(worktree, 'fixture.txt'), 'head');
-    await execGit(['commit', '-qam', 'head'], { cwd: worktree });
+    const worktree = await baseHeadRepo();
     const commands: string[] = [];
     const results = await runEvidencePlan(
       [entry('fail-to-pass-test', { test: 'probe.test.ts' })],

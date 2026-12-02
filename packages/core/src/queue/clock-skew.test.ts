@@ -1,5 +1,3 @@
-// packages/core/src/queue/clock-skew.test.ts — clock skew measurement against GitHub's Date header (#3149).
-
 import { describe, expect, it } from 'vitest';
 
 import { defaultFactoryConfig } from '@on-par/factory-config';
@@ -9,7 +7,6 @@ import {
   createClockSkewCache,
   isClockSkewExcessive,
   measureClockSkew,
-  measureGithubClockSkew,
   parseHttpDateMs,
   resolveQueueMaxClockSkewMs,
 } from './clock-skew.js';
@@ -72,18 +69,6 @@ describe('isClockSkewExcessive', () => {
     expect(isClockSkewExcessive(-60_001, 60_000)).toBe(true);
     expect(isClockSkewExcessive(-2000, 60_000)).toBe(false);
     expect(isClockSkewExcessive(null, 0)).toBe(false);
-  });
-});
-
-describe('measureGithubClockSkew', () => {
-  it('reads the Date header of rest.rateLimit.get', async () => {
-    const get = async () => ({ headers: { date: SERVER_DATE } });
-    expect(await measureGithubClockSkew({ rest: { rateLimit: { get } } }, { now: () => SERVER_MS + 3000 })).toBe(3000);
-  });
-  it('returns null when the header is absent or the call fails', async () => {
-    expect(await measureGithubClockSkew({ rest: { rateLimit: { get: async () => ({}) } } })).toBeNull();
-    const failing = { rest: { rateLimit: { get: async () => Promise.reject(new Error('boom')) } } };
-    expect(await measureGithubClockSkew(failing)).toBeNull();
   });
 });
 

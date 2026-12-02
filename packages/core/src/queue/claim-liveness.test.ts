@@ -1,5 +1,3 @@
-// packages/core/src/queue/claim-liveness.test.ts — the claim-liveness verdict table (#3442)
-
 import { describe, expect, it } from 'vitest';
 
 import { claimIsLive, claimLiveness, type ClaimLiveness } from './claim-liveness.js';

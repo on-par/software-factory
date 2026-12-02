@@ -10,7 +10,7 @@ export type LaneStatus = 'running' | 'waiting-merge' | 'ready' | 'merged' | 'fai
  *  `EVENT_TRAITS` entry uses a genuine `LogLevel`. */
 export interface EventTraits {
   severity: LogLevel | 'unknown';
-  /** Counts toward human-intervention KPIs (a lane that needs a human to look at it). */
+  /** Counts toward human-intervention metrics (a lane that needs a human to look at it). */
   isPark: boolean;
   /** Ends the run/lane's current attempt (success or failure). */
   isTerminal: boolean;

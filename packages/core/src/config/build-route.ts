@@ -34,7 +34,7 @@ export interface BuildRouteDecisionInput {
   codexDisabled?: boolean;
 }
 
-/** The one build-route decision shared by runIssue, `factory status` and the usage-watchdog setup.
+/** The one build-route decision shared by runIssue and `factory status`.
  *  Precedence: explicit repo route, then local-only mode, then the build pin's harness (a codex pin is
  *  dropped while codex is disabled), then PLAN decides (#1367, ADR-0092). */
 export function decideBuildRoute(registry: ModelRegistry, input: BuildRouteDecisionInput): EffectiveBuildRoute {

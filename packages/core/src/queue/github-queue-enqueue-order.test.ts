@@ -1,5 +1,3 @@
-// packages/core/src/queue/github-queue-enqueue-order.test.ts — enqueue order selection scans every open in-lane issue (#2987).
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -10,34 +8,9 @@ import {
   queueOrderLabel,
   type QueueGitHubClient,
 } from './github-queue.js';
-import { fakeIssueComments } from './fake-issue-comments.js';
+import { createFakeStore } from '../test-support/fake-queue-store.js';
 
-function createStore(issues: Array<{ number: number; labels: string[] }>) {
-  const state = new Map<number, Set<string>>(issues.map((i) => [i.number, new Set(i.labels)]));
-  const client: QueueGitHubClient = {
-    async listOpenIssuesWithLabels({ labels }) {
-      return [...state]
-        .filter(([, set]) => labels.every((l) => set.has(l)))
-        .map(([number, set]) => ({ number, labels: [...set] }));
-    },
-    async getIssueLabels({ issue_number }) {
-      return [...(state.get(issue_number) ?? new Set<string>())];
-    },
-    async addLabels({ issue_number, labels }) {
-      const set = state.get(issue_number) ?? new Set<string>();
-      for (const label of labels) set.add(label);
-      state.set(issue_number, set);
-    },
-    async removeLabel({ issue_number, name }) {
-      state.get(issue_number)?.delete(name);
-    },
-    ...fakeIssueComments(),
-    async ensureLabel() {
-      return false;
-    },
-  };
-  return client;
-}
+const createStore = (issues: Array<{ number: number; labels: string[] }>) => createFakeStore(issues).client;
 
 const queuedPeers = (count: number) =>
   Array.from({ length: count }, (_, i) => ({

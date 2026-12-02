@@ -1,5 +1,3 @@
-// packages/core/src/queue/github-queue-heartbeat.test.ts — heartbeat re-checks the claim before writing a lease (#3422).
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -48,9 +46,7 @@ describe('heartbeat interleaved with release', () => {
     const queue = createGithubQueue({ client: hook.client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
     await queue.claimNext('build');
     hook.arm(() => queue.release(42, 'parked'));
-
     const refreshed = await queue.heartbeat(42);
-
     const labels = store.state.get(42) ?? new Set<string>();
     expect(refreshed).toBe(false);
     expect([...labels].some((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX))).toBe(false);
@@ -58,39 +54,21 @@ describe('heartbeat interleaved with release', () => {
     expect(labels.has(PARKED_LABEL)).toBe(true);
   });
 
-  it('does not renew when the own claimed-by label is gone on the fresh read', async () => {
-    const store = createFakeStore([
-      { number: 1, labels: [IN_PROGRESS_LABEL, claimedByLabel('aaa-1'), claimExpiresLabel(1_700_000_000)] },
-    ]);
-    const hook = interleaved(store.client);
-    const queue = createGithubQueue({ client: hook.client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-    hook.arm(async () => {
-      store.state.get(1)?.delete(claimedByLabel('aaa-1'));
-    });
-
-    const refreshed = await queue.heartbeat(1);
-
-    const expiry = [...(store.state.get(1) ?? [])].filter((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX));
-    expect(refreshed).toBe(false);
-    expect(expiry).toEqual([claimExpiresLabel(1_700_000_000)]);
-  });
-
-  it('does not renew when factory:in-progress is gone on the fresh read', async () => {
-    const store = createFakeStore([
-      { number: 1, labels: [IN_PROGRESS_LABEL, claimedByLabel('aaa-1'), claimExpiresLabel(1_700_000_000)] },
-    ]);
-    const hook = interleaved(store.client);
-    const queue = createGithubQueue({ client: hook.client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-    hook.arm(async () => {
-      store.state.get(1)?.delete(IN_PROGRESS_LABEL);
-    });
-
-    const refreshed = await queue.heartbeat(1);
-
-    const expiry = [...(store.state.get(1) ?? [])].filter((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX));
-    expect(refreshed).toBe(false);
-    expect(expiry).toEqual([claimExpiresLabel(1_700_000_000)]);
-  });
+  it.each([claimedByLabel('aaa-1'), IN_PROGRESS_LABEL])(
+    'does not renew when %s is gone on the fresh read',
+    async (gone) => {
+      const store = createFakeStore([
+        { number: 1, labels: [IN_PROGRESS_LABEL, claimedByLabel('aaa-1'), claimExpiresLabel(1_700_000_000)] },
+      ]);
+      const hook = interleaved(store.client);
+      const queue = createGithubQueue({ client: hook.client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
+      hook.arm(async () => void store.state.get(1)?.delete(gone));
+      expect(await queue.heartbeat(1)).toBe(false);
+      expect([...(store.state.get(1) ?? [])].filter((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX))).toEqual([
+        claimExpiresLabel(1_700_000_000),
+      ]);
+    },
+  );
 });
 
 describe('heartbeat fault injection', () => {
@@ -106,7 +84,7 @@ describe('heartbeat fault injection', () => {
       { number: 1, labels: [IN_PROGRESS_LABEL, claimedByLabel('aaa-1'), oldLease, 'factory:lane:build'] },
     ]);
 
-  it('keeps a lease when the renewal addLabels throws', async () => {
+  it('keeps a lease when the renewal addLabels throws, and releaseStaleClaims frees the issue after expiry', async () => {
     const store = seeded();
     const client: QueueGitHubClient = {
       ...store.client,
@@ -115,12 +93,20 @@ describe('heartbeat fault injection', () => {
       },
     };
     const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1', now: () => NOW + 60_000 });
-
     await expect(queue.heartbeat(1)).rejects.toThrow('boom');
-
     const labels = store.state.get(1) ?? new Set<string>();
     expect(expiryOf(labels)).toEqual([oldLease]);
     assertLeaseInvariant(labels);
+    const results = await releaseStaleClaims({
+      client: store.client,
+      owner: 'o',
+      repo: 'r',
+      now: () => NOW + 86_400_000,
+    });
+    expect(results.map((r) => r.released)).toEqual([true]);
+    expect(labels.has(QUEUED_LABEL)).toBe(true);
+    expect(labels.has(IN_PROGRESS_LABEL)).toBe(false);
+    expect(expiryOf(labels)).toEqual([]);
   });
 
   it('keeps a lease when removing the old lease throws', async () => {
@@ -134,9 +120,7 @@ describe('heartbeat fault injection', () => {
     };
     const leaseMs = 10 * 60 * 1000;
     const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1', now: () => NOW, leaseMs });
-
     await expect(queue.heartbeat(1)).rejects.toThrow('boom');
-
     const labels = store.state.get(1) ?? new Set<string>();
     expect(labels.has(claimExpiresLabel(Math.floor((NOW + leaseMs) / 1000)))).toBe(true);
     assertLeaseInvariant(labels);
@@ -153,35 +137,8 @@ describe('heartbeat fault injection', () => {
     });
     await queue.claimNext('build');
     const claimLease = expiryOf(store.state.get(1) ?? []);
-
     expect(await queue.heartbeat(1)).toBe(true);
-
     expect(claimLease).toHaveLength(1);
     expect(expiryOf(store.state.get(1) ?? [])).toEqual(claimLease);
-  });
-
-  it('a lease-less leftover never happens: releaseStaleClaims frees the issue after expiry', async () => {
-    const store = seeded();
-    const failing: QueueGitHubClient = {
-      ...store.client,
-      async addLabels() {
-        throw new Error('boom');
-      },
-    };
-    const queue = createGithubQueue({ client: failing, owner: 'o', repo: 'r', claimantId: 'aaa-1', now: () => NOW });
-    await expect(queue.heartbeat(1)).rejects.toThrow('boom');
-
-    const results = await releaseStaleClaims({
-      client: store.client,
-      owner: 'o',
-      repo: 'r',
-      now: () => NOW + 86_400_000,
-    });
-
-    const labels = store.state.get(1) ?? new Set<string>();
-    expect(results.map((r) => r.released)).toEqual([true]);
-    expect(labels.has(QUEUED_LABEL)).toBe(true);
-    expect(labels.has(IN_PROGRESS_LABEL)).toBe(false);
-    expect(expiryOf(labels)).toEqual([]);
   });
 });

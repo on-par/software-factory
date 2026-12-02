@@ -75,19 +75,7 @@ describe('shipPhase draft PR (#3449)', () => {
     expect(logs.some(([type, msg]) => type === 'ship' && msg.includes('draft mode leaves it as is'))).toBe(true);
   });
 
-  it('sets draftReason requested when draft mode and CI pending coincide', async () => {
-    const { octokit } = createOctokit(true, [{ status: 'in_progress', conclusion: null }]);
-    vi.useFakeTimers();
-    try {
-      const promise = ship(octokit, [], true);
-      await vi.runAllTimersAsync();
-      expect((await promise).draftReason).toBe('requested');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('says it is leaving the PR as draft when CI times out', async () => {
+  it('sets draftReason requested and says it is leaving the PR as draft when CI times out', async () => {
     const { octokit, calls } = createOctokit(true, [{ status: 'in_progress', conclusion: null }]);
     const logs: Array<[string, string]> = [];
     vi.useFakeTimers();

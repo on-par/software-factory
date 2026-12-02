@@ -34,116 +34,65 @@ const baseIssue: EngineeringReadyIssue = {
   tracesTo: [],
 };
 
-describe('IssueKindSchema', () => {
-  it('accepts all four kinds', () => {
-    for (const kind of ['epic', 'story', 'task', 'bug']) {
-      expect(IssueKindSchema.parse(kind)).toBe(kind);
-    }
+const story: Story = {
+  ...baseIssue,
+  kind: 'story' as const,
+  role: 'factory operator',
+  want: 'a typed contract package',
+  soThat: 'proposer and writer apps share one schema',
+  epic: 464,
+};
+
+const epic: Epic = {
+  schemaVersion: CONTRACTS_SCHEMA_VERSION,
+  kind: 'epic' as const,
+  title: 'Kernel packages',
+  why: 'Proposer and writer apps need a shared typed seam.',
+  doneWhen: ['contracts, adr-kit, and repo-context all exist'],
+  children: ['#466', '#467', '#468'],
+  labels: ['epic'],
+  tracesTo: [],
+};
+
+describe('issue contract schemas', () => {
+  it.each(['epic', 'story', 'task', 'bug'])('IssueKindSchema accepts %s', (kind) => {
+    expect(IssueKindSchema.parse(kind)).toBe(kind);
   });
 
-  it('rejects an unknown kind', () => {
-    expect(() => IssueKindSchema.parse('spike')).toThrow();
+  it.each<[string, unknown, () => unknown]>([
+    [
+      'issue',
+      baseIssue,
+      () => deserialize(EngineeringReadyIssueSchema, serialize(EngineeringReadyIssueSchema, baseIssue)),
+    ],
+    ['story', story, () => deserialize(StorySchema, serialize(StorySchema, story))],
+    ['epic', epic, () => deserialize(EpicSchema, serialize(EpicSchema, epic))],
+  ])('round-trips the %s fixture', (_label, value, roundTrip) => {
+    expect(roundTrip()).toEqual(value);
   });
-});
 
-describe('EngineeringReadyIssueSchema', () => {
-  it('round-trips a fixture', () => {
-    const raw = serialize(EngineeringReadyIssueSchema, baseIssue);
-    expect(deserialize(EngineeringReadyIssueSchema, raw)).toEqual(baseIssue);
+  it.each([
+    ['unknown kind', () => IssueKindSchema.parse('spike')],
+    ['empty inScope', () => EngineeringReadyIssueSchema.parse({ ...baseIssue, inScope: [] })],
+    ['empty acceptanceCriteria', () => EngineeringReadyIssueSchema.parse({ ...baseIssue, acceptanceCriteria: [] })],
+    ['story with kind task', () => StorySchema.parse({ ...story, kind: 'task' })],
+    ['malformed epic tracesTo', () => EpicSchema.parse({ ...epic, tracesTo: ['nope'] })],
+  ])('rejects %s', (_label, parse) => {
+    expect(parse).toThrow();
   });
 
-  it('defaults schemaVersion when omitted from the input JSON', () => {
-    const { schemaVersion, ...withoutVersion } = baseIssue;
-    void schemaVersion;
-    const parsed = EngineeringReadyIssueSchema.parse(JSON.parse(JSON.stringify(withoutVersion)));
+  it('defaults schemaVersion and tracesTo when omitted', () => {
+    const { schemaVersion: _schemaVersion, tracesTo: _tracesTo, ...bare } = baseIssue;
+    const parsed = EngineeringReadyIssueSchema.parse(bare);
     expect(parsed.schemaVersion).toBe(CONTRACTS_SCHEMA_VERSION);
-  });
-
-  it('rejects an empty inScope', () => {
-    expect(() => EngineeringReadyIssueSchema.parse({ ...baseIssue, inScope: [] })).toThrow();
-  });
-
-  it('rejects an empty acceptanceCriteria', () => {
-    expect(() => EngineeringReadyIssueSchema.parse({ ...baseIssue, acceptanceCriteria: [] })).toThrow();
-  });
-
-  it('defaults tracesTo to [] when omitted', () => {
-    const { tracesTo, ...withoutTracesTo } = baseIssue;
-    void tracesTo;
-    const parsed = EngineeringReadyIssueSchema.parse(withoutTracesTo);
     expect(parsed.tracesTo).toEqual([]);
   });
 
   it('parses a story with tracesTo referencing an intent statement', () => {
-    const parsed = StorySchema.parse({
-      ...baseIssue,
-      kind: 'story' as const,
-      role: 'factory operator',
-      want: 'a typed contract package',
-      soThat: 'proposer and writer apps share one schema',
-      tracesTo: ['INT-PROBLEM-01'],
-    });
-    expect(parsed.tracesTo).toEqual(['INT-PROBLEM-01']);
-  });
-});
-
-describe('StorySchema', () => {
-  const story: Story = {
-    ...baseIssue,
-    kind: 'story' as const,
-    role: 'factory operator',
-    want: 'a typed contract package',
-    soThat: 'proposer and writer apps share one schema',
-    epic: 464,
-  };
-
-  it('round-trips a fixture', () => {
-    const raw = serialize(StorySchema, story);
-    expect(deserialize(StorySchema, raw)).toEqual(story);
+    expect(StorySchema.parse({ ...story, tracesTo: ['INT-PROBLEM-01'] }).tracesTo).toEqual(['INT-PROBLEM-01']);
   });
 
-  it('rejects kind: task', () => {
-    expect(() => StorySchema.parse({ ...story, kind: 'task' })).toThrow();
-  });
-});
-
-describe('EpicSchema tracesTo', () => {
-  it('rejects a malformed tracesTo entry', () => {
-    expect(() =>
-      EpicSchema.parse({
-        schemaVersion: CONTRACTS_SCHEMA_VERSION,
-        kind: 'epic' as const,
-        title: 'Kernel packages',
-        why: 'Proposer and writer apps need a shared typed seam.',
-        doneWhen: ['contracts, adr-kit, and repo-context all exist'],
-        children: ['#466'],
-        labels: ['epic'],
-        tracesTo: ['nope'],
-      }),
-    ).toThrow();
-  });
-});
-
-describe('CONTRACTS_SCHEMA_VERSION', () => {
-  it('stays at 1 — tracesTo is additive', () => {
+  it('keeps CONTRACTS_SCHEMA_VERSION at 1', () => {
     expect(CONTRACTS_SCHEMA_VERSION).toBe(1);
-  });
-});
-
-describe('EpicSchema', () => {
-  const epic: Epic = {
-    schemaVersion: CONTRACTS_SCHEMA_VERSION,
-    kind: 'epic' as const,
-    title: 'Kernel packages',
-    why: 'Proposer and writer apps need a shared typed seam.',
-    doneWhen: ['contracts, adr-kit, and repo-context all exist'],
-    children: ['#466', '#467', '#468'],
-    labels: ['epic'],
-    tracesTo: [],
-  };
-
-  it('round-trips a fixture', () => {
-    const raw = serialize(EpicSchema, epic);
-    expect(deserialize(EpicSchema, raw)).toEqual(epic);
   });
 });

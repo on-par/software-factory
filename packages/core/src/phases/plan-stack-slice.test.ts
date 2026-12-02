@@ -1,38 +1,18 @@
 import { workKeyFromIssue } from '../work/work-key.js';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+import type { RoutesConfig } from '../config/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { parseDecompositionOutput } from '../readiness/decompose.js';
 import { renderSlicePlanComment, slicePlanFromDecomposition } from '../readiness/slice-plan.js';
 import { ModelRouter } from '../router/index.js';
 import { planPhase } from './plan.js';
 import { specWithDesign, StubModelExecutor } from './plan-test-helpers.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] });
 
 const routes: RoutesConfig = {
   version: 1,
@@ -42,12 +22,8 @@ const routes: RoutesConfig = {
   },
 };
 
-const tempDirs = new Set<string>();
-
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
 const BOT = 42;
 
@@ -55,23 +31,13 @@ const oversizedBody = `## Problem statement
 The import queue stalls under load and loses jobs.
 
 ## In scope
-- Item 1
-- Item 2
-- Item 3
-- Item 4
-- Item 5
-- Item 6
+${Array.from({ length: 6 }, (_, i) => `- Item ${i + 1}`).join('\n')}
 
 ## Out of scope
 Changing the queue API.
 
 ## Acceptance criteria
-- [ ] Criterion 1
-- [ ] Criterion 2
-- [ ] Criterion 3
-- [ ] Criterion 4
-- [ ] Criterion 5
-- [ ] Criterion 6
+${Array.from({ length: 6 }, (_, i) => `- [ ] Criterion ${i + 1}`).join('\n')}
 
 ## Verification
 npm run test`;
@@ -106,8 +72,7 @@ const planComment = () => {
 };
 
 async function run(opts: { mode: 'off' | 'stack'; sliceIndex?: number }) {
-  const worktree = await mkdtemp(join(tmpdir(), 'plan-stack-slice-test-'));
-  tempDirs.add(worktree);
+  const worktree = await tempDirs.make('plan-stack-slice-test-');
   const stub = new StubModelExecutor({ scripts: { plan: [{ output: specWithDesign('Spec') }] } });
   const router = new ModelRouter(models, routes, false, stub);
   const messages: string[] = [];

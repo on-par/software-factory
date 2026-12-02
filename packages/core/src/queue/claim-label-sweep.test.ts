@@ -1,5 +1,3 @@
-// packages/core/src/queue/claim-label-sweep.test.ts — Orphaned lease-label sweep (#1623).
-
 import { describe, expect, it } from 'vitest';
 
 import { sweepOrphanClaimLabels } from './claim-label-sweep.js';

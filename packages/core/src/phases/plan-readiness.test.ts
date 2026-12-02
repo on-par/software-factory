@@ -129,12 +129,6 @@ async function plan(opts: PlanOpts) {
 const out = (output: string) => ({ output });
 
 describe('PLAN readiness gate (ADR-0167, #3470)', () => {
-  it('a clear issue with no template headings passes the readiness gate', async () => {
-    const { result, tasks } = await plan({ body: PROSE, judge: [out(verdict('ready'))] });
-    expect(result.ok).toBe(true);
-    expect(tasks).toEqual(['readiness_judge', 'plan']);
-  });
-
   it('a vague one-liner is not-ready with exactly one question', async () => {
     const worktree = await makeJudgedRunDir();
     const { store, octokit } = commentStoreOctokit({
@@ -161,13 +155,7 @@ describe('PLAN readiness gate (ADR-0167, #3470)', () => {
     }
   });
 
-  it('a templated issue still passes the readiness gate', async () => {
-    const { result, tasks } = await plan({ body: TEMPLATED, judge: [out(verdict('ready'))] });
-    expect(result.ok).toBe(true);
-    expect(tasks).toEqual(['readiness_judge', 'plan']);
-  });
-
-  it('the readiness gate does not depend on heading strings', async () => {
+  it('clear issues pass and the readiness gate does not depend on heading strings', async () => {
     for (const judged of [verdict('ready'), verdict('not-ready', { q: QUESTIONS })]) {
       const outcomes = [];
       for (const body of [TEMPLATED, RENAMED, PROSE]) {
@@ -177,6 +165,9 @@ describe('PLAN readiness gate (ADR-0167, #3470)', () => {
       expect(outcomes[1]).toEqual(outcomes[0]);
       expect(outcomes[2]).toEqual(outcomes[0]);
     }
+    const ready = await plan({ body: PROSE, judge: [out(verdict('ready'))] });
+    expect(ready.result.ok).toBe(true);
+    expect(ready.tasks).toEqual(['readiness_judge', 'plan']);
     const parked = await plan({ body: TEMPLATED, judge: [out(verdict('not-ready', { q: QUESTIONS }))] });
     expect(parked.result).toMatchObject({ ok: false, parkReason: 'not-ready', questions: QUESTIONS });
     expect(parked.tasks).toEqual(['readiness_judge']);

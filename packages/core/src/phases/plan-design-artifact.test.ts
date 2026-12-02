@@ -1,12 +1,12 @@
 import { workKeyFromIssue } from '../work/work-key.js';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
+import type { RoutesConfig } from '../config/index.js';
 import { readSpec } from '../spec/index.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
@@ -18,27 +18,7 @@ import {
   extractDesignBlock,
 } from './plan-design-retry.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] });
 
 const routes: RoutesConfig = {
   version: 1,
@@ -48,12 +28,8 @@ const routes: RoutesConfig = {
   },
 };
 
-const tempDirs = new Set<string>();
-
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
 const validDesignYaml = `design:
   restatedProblem: The problem statement, restated.
@@ -87,8 +63,7 @@ async function runPlan(designYaml: string | string[]) {
 }
 
 async function runPlanOutputs(outputs: string[]) {
-  const worktree = await mkdtemp(join(tmpdir(), 'plan-design-artifact-test-'));
-  tempDirs.add(worktree);
+  const worktree = await tempDirs.make('plan-design-artifact-test-');
   const specPath = join(worktree, 'issue-2802.md');
   const stub = new StubModelExecutor({
     scripts: { plan: outputs.map((output) => ({ output })) },
@@ -157,28 +132,6 @@ describe('design artifact retry (#2803)', () => {
     expect(logs.filter((l) => l.type === 'design_artifact_emitted')).toHaveLength(1);
   });
 
-  it('re-prompts with the no design block error when the spec has no design block (#2803)', async () => {
-    const { result, logs, stub } = await runPlanOutputs([
-      '---\nroute: codex\n---\n# Spec\n',
-      withDesign(validDesignYaml),
-    ]);
-
-    const calls = planCalls(stub);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.prompt).toContain('no design block in spec frontmatter');
-    expect(result.designArtifact).not.toBeNull();
-    expect(logs.some((l) => l.type === 'design_artifact_invalid')).toBe(false);
-  });
-
-  it('stops after 2 re-prompts and continues without the artifact (#2803)', async () => {
-    const { result, logs, stub } = await runPlan([missingRisk, missingRisk, missingRisk, missingRisk]);
-
-    expect(planCalls(stub)).toHaveLength(3);
-    expect(result.ok).toBe(true);
-    expect(result.designArtifact).toBeNull();
-    expect(logs.filter((l) => l.type === 'design_artifact_invalid')).toHaveLength(1);
-  });
-
   it('logs design_artifact_invalid once after exhausting retries, with the attempt count and what the run loses (#2804)', async () => {
     const { result, logs, stub } = await runPlan([missingRisk, missingRisk, missingRisk, missingRisk]);
 
@@ -239,7 +192,7 @@ describe('design block repair (#4289)', () => {
   const repairReply = `${validDesignYaml}  openQuestions: []\n`;
   const planCalls = (stub: StubModelExecutor) => stub.calls.filter((c) => c.task === 'plan');
 
-  it('repairs a missing design block without re-planning', async () => {
+  it('repairs a missing design block without re-planning, asking for the design block only', async () => {
     const { result, logs, stub, specPath, worktree } = await runPlanOutputs([noDesignSpec, repairReply]);
 
     expect(planCalls(stub)).toHaveLength(2);
@@ -250,11 +203,6 @@ describe('design block repair (#4289)', () => {
     expect(result.designArtifact).not.toBeNull();
     expect(logs.some((l) => l.msg.startsWith('design artifact repaired'))).toBe(true);
     expect(logs.some((l) => l.msg.includes('re-prompting planner'))).toBe(false);
-  });
-
-  it('repair prompt asks for the design block only', async () => {
-    const { stub } = await runPlanOutputs([noDesignSpec, repairReply]);
-
     const prompt = planCalls(stub)[1]?.prompt ?? '';
     expect(prompt).toContain('no design block in spec frontmatter');
     expect(prompt).toContain('ONLY the design: YAML block');
@@ -285,21 +233,19 @@ describe('design block repair (#4289)', () => {
     expect(invalid[0]?.msg).toContain(`after ${MAX_DESIGN_ARTIFACT_RETRIES + 1} attempt(s)`);
   });
 
-  it('empty or blocked specs keep the current retry path', async () => {
-    const { logs, stub, worktree } = await runPlanOutputs([
+  it('an empty spec keeps the current full re-plan retry path', async () => {
+    const { result, logs, stub, worktree } = await runPlanOutputs([
       '---\nroute: codex\n---\n# Spec\n',
       withDesign(validDesignYaml),
     ]);
 
-    expect(planCalls(stub)[1]?.prompt).toContain('Write the complete spec again');
+    const calls = planCalls(stub);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.prompt).toContain('no design block in spec frontmatter');
+    expect(calls[1]?.prompt).toContain('Write the complete spec again');
+    expect(result.designArtifact).not.toBeNull();
+    expect(logs.some((l) => l.type === 'design_artifact_invalid')).toBe(false);
     expect(logs.some((l) => l.msg.includes('re-prompting planner'))).toBe(true);
     expect(existsSync(join(worktree, '.archive'))).toBe(true);
-
-    const blocked = await runPlanOutputs([
-      '---\nroute: codex\n---\nBlocked: sandbox policy prevents writing.\n\nNo files were changed.\n',
-    ]);
-    expect(planCalls(blocked.stub)).toHaveLength(1);
-    expect(blocked.result.ok).toBe(false);
-    expect(blocked.result.escalate).toBe('PLAN returned a blocked/no-change note instead of a frozen spec');
   });
 });

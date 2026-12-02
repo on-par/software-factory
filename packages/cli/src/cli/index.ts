@@ -9,7 +9,6 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -39,10 +38,8 @@ import {
   type FactoryConfig,
   type FactoryEvent,
   type GithubIssueParams,
-  type HealthKpis,
   type IngestSettings,
-  type KpiHistoryRecord,
-  type KpiReconstruction,
+  type HumanEventReconstruction,
   type LaneProxy,
   type LeaseHealth,
   type DoctorProbes,
@@ -51,22 +48,16 @@ import {
   type ParkReason,
   type QueueDiagnostic,
   type ReapedLease,
-  type RepoFactoryConfig,
   type RunOutcome,
   type RunPorts,
   type SandboxRuntime,
-  type UsageReading,
-  type WatchdogPolicyOverrides,
-  type WatchdogPolicySource,
   type WorkRequest,
   acquirePortLease,
   aggregateCosts,
-  appendKpiHistoryLine,
   applyRepoConfig,
   buildPhase,
   checkPhase,
   clearProxyState,
-  computeHealthKpis,
   ConstitutionLoader,
   createDefaultWorkSourceRegistry,
   createLogger,
@@ -76,10 +67,7 @@ import {
   detectPostMergeDefects,
   diagnoseModels,
   probeDeclaredHarnesses,
-  estimateTrailingSpend,
   fetchDefectSources,
-  fetchSubscriptionUsage,
-  formatUsageReport,
   getConstitutionsDir,
   getFactoryPaths,
   GITHUB_ISSUE_SOURCE,
@@ -87,8 +75,7 @@ import {
   InvalidWorkRequestInputError,
   isCommandAvailable,
   isProxyRunning,
-  kpiBranchPrefixes,
-  kpisToHistoryRecord,
+  factoryPrBranchPrefixes,
   laneBaseUrl,
   laneEnv,
   laneHostLabel,
@@ -104,33 +91,25 @@ import {
   mergedPrRefs,
   ModelRegistry,
   ModelRouter,
-  parkReasonFor,
-  parseKpiHistory,
   parseQueue,
   planPhase,
   readEvents,
   readPortLeases,
   readQueue,
-  readUsage,
   reapOrphanProcesses,
-  reconstructKpiEvents,
+  reconstructWithHumanEvents,
   recordLeasePgid,
   releasePortLease,
-  renderKpiReport,
-  renderKpiTrend,
   resolveDefectWindowDays,
   resolveEffectiveModelPins,
   resolveEnvironmentProxy,
   resolveMergePolicy,
   resolveSkipCI,
   resolveTimeouts,
-  resolveUsageCap,
-  resolveWatchdogPolicy,
   runAutoIngest,
   shipPhase,
   formatCostTotal,
   validateQueue,
-  watchUsage,
   writeLocalRunReport,
   isNumericWorkKey,
   issueNumberOf,
@@ -142,10 +121,6 @@ import {
   type EnqueueResult,
   type GardenCluster,
   type QueueBackend,
-  type OvernightItemOutcome,
-  type OvernightPreflightResult,
-  type OvernightQueueDeps,
-  type OvernightStateItem,
   type RepoConfigYamlMigration,
   type UnmergedGreenPr,
   acquirePidFile,
@@ -177,7 +152,6 @@ import {
   createRunRuntime,
   createShipExecutor,
   createGithubQueue,
-  createLocalSmallDryRun,
   createOctokitFilingClient,
   createOctokitGreenPrClient,
   createOctokitQueueClient,
@@ -212,7 +186,6 @@ import {
   resolveDraftPrPolicy,
   resolvePrClassifierPolicy,
   resolveReviewFloorRules,
-  runOvernightQueue,
   parseRemoteSlug,
   setupWorktree,
   checkInPlaceCheckout,
@@ -229,7 +202,6 @@ import {
   laneSlug,
   formatStopMarker,
   readStopMarker,
-  detectClaudePlan,
   findSlicePlanComment,
   listBlockedBy,
   checkResumeBaseDrift,
@@ -268,13 +240,11 @@ import { landIssue } from './land.js';
 import { STOP_SET_MESSAGE } from './stop-sentinel.js';
 import { landReporter } from './land-result.js';
 import { setLandRuntime } from './land-runtime.js';
-import { recordKpiTierDemotions, runAckTierDemotion } from './tier-demotion.js';
+import { recordRunTierDemotions, runAckTierDemotion } from './tier-demotion.js';
 import { cmdRun, type RunOptions } from './run.js';
 import { cmdRunUntilDoneWith } from './run-until-done-command.js';
 import type { RunLaneDeps } from './run-lane.js';
 import { shipIssue } from './ship.js';
-import type { KpisJson } from './json-contract.js';
-import { readKpisDrafts } from './kpis-drafts.js';
 import { cmdStatus, type StatusOptions } from './status.js';
 import { cmdSupervise, type SuperviseOptions } from './supervise.js';
 import { setShipRuntime } from './ship-runtime.js';
@@ -298,7 +268,6 @@ import {
 } from './update-state.js';
 import { buildStopResumeJson } from './stop-resume-json.js';
 import { resumeFromCiRework, resumePhase } from './resume-ci-rework.js';
-import { collectUsageJson } from './usage-json.js';
 import { parseResetIssues, runReset } from './reset.js';
 import {
   cmdDaemonLogs,
@@ -436,7 +405,6 @@ function resolveGitOps(overrides: Partial<GitOps>, base: GitOps = gitOps): GitOp
 
 export type InternalOpKey =
   | 'watchChecks'
-  | 'createLocalSmallDryRun'
   | 'readCosts'
   | 'sweepWorktrees'
   | 'reapCleanShipWorktree'
@@ -453,7 +421,6 @@ type InternalOps = Required<Pick<CliDeps, InternalOpKey>>;
 
 const DEFAULT_INTERNAL_OPS: InternalOps = {
   watchChecks,
-  createLocalSmallDryRun,
   readCosts,
   sweepWorktrees,
   reapCleanShipWorktree,
@@ -475,7 +442,6 @@ let internalOps: InternalOps = DEFAULT_INTERNAL_OPS;
 function resolveInternalOps(overrides: Partial<InternalOps>, base: InternalOps = internalOps): InternalOps {
   return {
     watchChecks: overrides.watchChecks ?? base.watchChecks,
-    createLocalSmallDryRun: overrides.createLocalSmallDryRun ?? base.createLocalSmallDryRun,
     readCosts: overrides.readCosts ?? base.readCosts,
     sweepWorktrees: overrides.sweepWorktrees ?? base.sweepWorktrees,
     reapCleanShipWorktree: overrides.reapCleanShipWorktree ?? base.reapCleanShipWorktree,
@@ -530,11 +496,6 @@ export type CoreOpKey =
   | 'isCommandAvailable'
   | 'defaultFindPortListeners'
   | 'reapOrphanProcesses'
-  | 'estimateTrailingSpend'
-  | 'formatUsageReport'
-  | 'watchUsage'
-  | 'fetchSubscriptionUsage'
-  | 'detectClaudePlan'
   | 'diagnoseModels'
   | 'probeDeclaredHarnesses'
   | 'writeLocalRunReport';
@@ -547,11 +508,6 @@ const DEFAULT_CORE_OPS: CoreOps = {
   isCommandAvailable,
   defaultFindPortListeners,
   reapOrphanProcesses,
-  estimateTrailingSpend,
-  formatUsageReport,
-  watchUsage,
-  fetchSubscriptionUsage,
-  detectClaudePlan,
   diagnoseModels,
   probeDeclaredHarnesses,
   writeLocalRunReport,
@@ -569,11 +525,6 @@ function resolveCoreOps(overrides: Partial<CoreOps>, base: CoreOps = coreOps): C
     isCommandAvailable: overrides.isCommandAvailable ?? base.isCommandAvailable,
     defaultFindPortListeners: overrides.defaultFindPortListeners ?? base.defaultFindPortListeners,
     reapOrphanProcesses: overrides.reapOrphanProcesses ?? base.reapOrphanProcesses,
-    estimateTrailingSpend: overrides.estimateTrailingSpend ?? base.estimateTrailingSpend,
-    formatUsageReport: overrides.formatUsageReport ?? base.formatUsageReport,
-    watchUsage: overrides.watchUsage ?? base.watchUsage,
-    fetchSubscriptionUsage: overrides.fetchSubscriptionUsage ?? base.fetchSubscriptionUsage,
-    detectClaudePlan: overrides.detectClaudePlan ?? base.detectClaudePlan,
     diagnoseModels: overrides.diagnoseModels ?? base.diagnoseModels,
     probeDeclaredHarnesses: overrides.probeDeclaredHarnesses ?? base.probeDeclaredHarnesses,
     writeLocalRunReport: overrides.writeLocalRunReport ?? base.writeLocalRunReport,
@@ -616,8 +567,6 @@ Common environment variables:
   FACTORY_SANDBOX=0                   Disable the containment sandbox for agent runs (dangerous)
   FACTORY_PLAN_MODEL=<id>             Pick the PLAN model
   FACTORY_BUILD_MODEL=<id>            Pick the BUILD model
-  FACTORY_STOP_AT=<fraction>          Usage fraction (0-1] at which work pauses
-  FACTORY_RESUME_AT=<fraction>        Usage fraction (0-1] at which paused work resumes
   FACTORY_ALLOW_STALE=1               Run even when the built CLI is older than its source
 Every config key, its default, and its env var: docs/config.example.yaml
 
@@ -1476,23 +1425,6 @@ async function cmdDraft(opts: { text?: string; file?: string; json?: boolean }) 
   });
 }
 
-async function currentCommitSha(): Promise<string | null> {
-  try {
-    const { stdout } = await shellOps.exec('git rev-parse HEAD');
-    return stdout.trim();
-  } catch {
-    return null;
-  }
-}
-
-function resolvedModelTiers(repoRoot: string, stateRoot?: string): Record<string, string[]> {
-  const modelsConfig = applyRepoConfig(
-    configLoaders.loadModelsConfig(),
-    configLoaders.loadRepoConfig(repoRoot, stateRoot),
-  );
-  return modelsConfig.tiers ?? {};
-}
-
 function readTextFileOrEmpty(path: string): string {
   try {
     return readFileSync(path, 'utf-8');
@@ -1502,47 +1434,41 @@ function readTextFileOrEmpty(path: string): string {
   }
 }
 
-/** Local events plus human-* events reconstructed from GitHub via the incremental, budget-guarded sweep;
- *  warns and marks the result partial when the fetch fails or the guard skips it (#2342). */
-async function reconstructHumanEventsForKpis(
+async function reconstructHumanEventsFromGitHub(
   events: FactoryEvent[],
   branchPrefix: string,
-): Promise<KpiReconstruction & { owner: string; repoName: string }> {
+): Promise<HumanEventReconstruction & { owner: string; repoName: string }> {
   let owner = '';
   let repoName = '';
-  const recon = await reconstructKpiEvents(events, async (issues) => {
+  const recon = await reconstructWithHumanEvents(events, async (issues) => {
     [owner, repoName] = (await getGitHubRepo()).split('/');
-    const cachePath = getFactoryPaths(await getRepoRoot()).kpiSweepCache;
-    return fetchHumanEventSourcesCached(getOctokit(), owner, repoName, issues, kpiBranchPrefixes(branchPrefix), {
+    const cachePath = getFactoryPaths(await getRepoRoot()).prSweepCache;
+    return fetchHumanEventSourcesCached(getOctokit(), owner, repoName, issues, factoryPrBranchPrefixes(branchPrefix), {
       cachePath,
     });
   });
-  if (recon.partial) {
-    console.error(
-      styleText(
-        'yellow',
-        `factory: GitHub human-event reconstruction failed (${recon.error}) — KPI snapshot marked partial (local log only)`,
-      ),
-    );
-  }
   return { ...recon, owner, repoName };
 }
 
-async function appendKpiSnapshot(
-  paths: ReturnType<typeof getFactoryPaths>,
-  repoRoot: string,
-  kpis: HealthKpis,
-  opts: { partial?: boolean } = {},
-): Promise<{ record: KpiHistoryRecord; history: KpiHistoryRecord[] }> {
-  const record = kpisToHistoryRecord(kpis, new Date().toISOString().slice(0, 10), {
-    commitSha: await currentCommitSha(),
-    models: resolvedModelTiers(repoRoot, paths.root),
-    partial: opts.partial,
-  });
-  const updated = appendKpiHistoryLine(readTextFileOrEmpty(paths.kpiHistory), record);
-  ensureDir(paths.state);
-  writeFileSync(paths.kpiHistory, updated);
-  return { record, history: parseKpiHistory(updated) };
+async function recordTrustOutcomes(
+  events: FactoryEvent[],
+  branchPrefix: string,
+): Promise<{ partial: boolean; error: string | null }> {
+  const paths = getFactoryPaths(await getRepoRoot());
+  const recon = await reconstructHumanEventsFromGitHub(events, branchPrefix);
+  if (recon.sources.length > 0) {
+    const windowDays = resolveDefectWindowDays(configLoaders.loadFactoryConfigForRepo(paths.config));
+    const now = new Date().toISOString();
+    const merged = mergedPrRefs(recon.sources);
+    const defectSources = await fetchDefectSources(getOctokit(), recon.owner, recon.repoName, merged, {
+      now,
+      windowDays,
+    });
+    const allEvents = [...recon.events, ...detectPostMergeDefects(defectSources, recon.events, { now, windowDays })];
+    persistClassifierOutcomes(paths, allEvents, recon.sources, { now, windowDays });
+    await recordRunTierDemotions(paths.tierDemotions, allEvents, now, getOctokit(), recon.owner, recon.repoName);
+  }
+  return { partial: recon.partial, error: recon.error };
 }
 
 function persistClassifierOutcomes(
@@ -1721,164 +1647,6 @@ async function cmdGarden(
   }
   if (opts.json) console.log(text);
   else for (const line of text.split('\n')) console.log(line);
-}
-
-async function cmdKpis(opts: { branchPrefix?: string; json?: boolean } = {}) {
-  const repoRoot = await getRepoRoot();
-  const paths = getFactoryPaths(repoRoot);
-  const branchPrefix = branchPrefixOrExit(opts.branchPrefix, paths.config);
-  const events = readEvents(paths.events, { includeSegments: true });
-  const costs = existsSync(paths.costs) ? internalOps.readCosts(paths.costs) : [];
-  const recon = await reconstructHumanEventsForKpis(events, branchPrefix);
-  let allEvents = recon.events;
-  const prSources = recon.sources;
-  const { owner, repoName } = recon;
-  if (prSources.length > 0) {
-    try {
-      const windowDays = resolveDefectWindowDays(configLoaders.loadFactoryConfigForRepo(paths.config));
-      const now = new Date().toISOString();
-      const merged = mergedPrRefs(prSources);
-      const sources = await fetchDefectSources(getOctokit(), owner, repoName, merged, { now, windowDays });
-      allEvents = [...allEvents, ...detectPostMergeDefects(sources, allEvents, { now, windowDays })];
-      try {
-        persistClassifierOutcomes(paths, allEvents, prSources, { now, windowDays });
-      } catch (err: any) {
-        console.error(styleText('yellow', `factory: classifier outcomes not recorded (${err?.message ?? err})`));
-      }
-      await recordKpiTierDemotions(paths.tierDemotions, allEvents, now, getOctokit(), owner, repoName);
-    } catch (err: any) {
-      console.error(
-        styleText(
-          'yellow',
-          `factory: post-merge defect signals unavailable (${err?.message ?? err}) — postMergeDefectRate omitted from this snapshot`,
-        ),
-      );
-    }
-  }
-
-  const kpis = computeHealthKpis(allEvents, costs);
-
-  let history: KpiHistoryRecord[];
-  try {
-    ({ history } = await appendKpiSnapshot(paths, repoRoot, kpis, { partial: recon.partial }));
-  } catch (err: any) {
-    console.error(
-      styleText(
-        'yellow',
-        `factory: KPI snapshot failed (${err?.message ?? err}) — showing the report without persisting a new snapshot`,
-      ),
-    );
-    const existing = readTextFileOrEmpty(paths.kpiHistory);
-    history = existing ? parseKpiHistory(existing) : [];
-  }
-
-  if (opts.json) {
-    const openFactoryDrafts = hasGitHubToken()
-      ? await readKpisDrafts({ getGitHubRepo, getOctokit }, branchPrefix)
-      : null;
-    const out: KpisJson = { schemaVersion: 1, kpis: { ...kpis }, openFactoryDrafts };
-    console.log(JSON.stringify(out));
-    return;
-  }
-  console.log(renderKpiReport(kpis));
-  console.log(renderKpiTrend(history));
-}
-
-export interface UsageKnobs {
-  cap: number;
-  stopAt: number;
-  resumeAt: number;
-  pollMs: number;
-  watch: boolean;
-  estimator: boolean;
-  /** Where `watch` was decided — `'flag'` when `--usage-watch`/`--no-usage-watch` was supplied. */
-  watchSource: WatchdogPolicySource;
-  stopAtSource: WatchdogPolicySource;
-  resumeAtSource: WatchdogPolicySource;
-  pollSource: WatchdogPolicySource;
-}
-
-export function resolveUsageKnobs(
-  env: NodeJS.ProcessEnv = process.env,
-  repoConfig: RepoFactoryConfig | null = null,
-  overrides: WatchdogPolicyOverrides = {},
-): UsageKnobs {
-  const { cap } = resolveUsageCap(repoConfig, env);
-  const watchdog = resolveWatchdogPolicy(repoConfig, env, overrides);
-
-  return {
-    cap,
-    stopAt: watchdog.stopAt,
-    resumeAt: watchdog.resumeAt,
-    pollMs: watchdog.pollMs,
-    watch: watchdog.watch,
-    estimator: watchdog.estimator,
-    watchSource: watchdog.sources.watch,
-    stopAtSource: watchdog.sources.stopAt,
-    resumeAtSource: watchdog.sources.resumeAt,
-    pollSource: watchdog.sources.pollMs,
-  };
-}
-
-/** Human-readable name for whatever decided the usage-watch gate, used in the `factory run`
- *  and `factory supervise` logs so an explicit operator override is always attributable (#1404). `repoConfigLabel` names the
- *  repo config file that was loaded (#2570). */
-export function usageWatchSourceLabel(
-  source: WatchdogPolicySource,
-  watch: boolean,
-  repoConfigLabel = 'the repo config',
-): string {
-  switch (source) {
-    case 'flag':
-      return watch ? 'flag: --usage-watch' : 'flag: --no-usage-watch';
-    case 'repo':
-      return `${repoConfigLabel}: budget.watchdog.watch`;
-    case 'env':
-      return 'env: FACTORY_USAGE_WATCH';
-    case 'default':
-      return 'default';
-  }
-}
-
-export async function cmdUsage(
-  deps: Pick<
-    CliDeps,
-    ShellOpKey | 'fetchSubscriptionUsage' | 'estimateTrailingSpend' | 'formatUsageReport' | 'detectClaudePlan'
-  > = {},
-  opts: { json?: boolean } = {},
-) {
-  const ops = resolveCoreOps(deps);
-  const repoRoot = await getRepoRoot(resolveShellOps(deps));
-  let knobs: UsageKnobs;
-  try {
-    knobs = resolveUsageKnobs(process.env, configLoaders.loadRepoConfig(repoRoot));
-  } catch (err: any) {
-    throw new CliExitError(`factory: ${err.message}`, 2);
-  }
-
-  if (opts.json) {
-    console.log(JSON.stringify(await collectUsageJson(ops, knobs.cap)));
-    return;
-  }
-
-  const subscriptionPromise = ops.fetchSubscriptionUsage();
-  const spend = ops.estimateTrailingSpend();
-  const heuristicLine = ops.formatUsageReport(spend, knobs.cap);
-
-  const subscription = await subscriptionPromise;
-  if (subscription !== null) {
-    const resets = subscription.fiveHourResetsAt ? `, resets ${subscription.fiveHourResetsAt}` : '';
-    console.log(`5h subscription usage: ${Math.round(subscription.fiveHourUtilization)}% of plan limit${resets}`);
-    console.log(`heuristic list-price estimate: ${heuristicLine}`);
-  } else {
-    console.log(
-      styleText(
-        'yellow',
-        `factory: real subscription usage unavailable — falling back to a rough list-price proxy, not the real subscription limit`,
-      ),
-    );
-    console.log(heuristicLine);
-  }
 }
 
 /** GitHub is polled far less often than local files: a queue changes on the order of minutes. */
@@ -2541,114 +2309,6 @@ async function cmdRunIssue(
       { scope: { kind: 'issue', key: workKeyFromIssue(issueNum) } },
     ),
   );
-}
-
-async function cmdLocalSmallDryRun(issueNum: number, opts: { spec?: string; output?: string }) {
-  const repoRoot = await getRepoRoot();
-  const ghRepo = await getGitHubRepo();
-  const paths = getFactoryPaths(repoRoot);
-  const octokit = getOctokit();
-  const [owner, repoName] = ghRepo.split('/');
-  const specPath = resolve(repoRoot, opts.spec ?? resolve(paths.plans, `issue-${issueNum}.md`));
-  const outputDir = resolve(repoRoot, opts.output ?? resolve(paths.state, 'local-small', `issue-${issueNum}`));
-  const { data: issue } = await octokit.rest.issues.get({ owner, repo: repoName, issue_number: issueNum });
-
-  const result = await internalOps.createLocalSmallDryRun({
-    issue: issueNum,
-    issueTitle: issue.title,
-    issueBody: issue.body ?? '',
-    repoRoot,
-    specPath,
-    outputDir,
-  });
-
-  console.log(styleText('green', `local-small dry run: ${result.planPath}`));
-  console.log(styleText('green', `local-small context: ${result.contextPath}`));
-}
-
-async function cmdLocalSmallOvernight(opts: { queue?: string; state?: string }) {
-  const repoRoot = await getRepoRoot();
-  const paths = getFactoryPaths(repoRoot);
-  const queueFile = resolve(repoRoot, opts.queue ?? resolve(paths.state, 'local-small', 'overnight-queue'));
-  const statePath = resolve(repoRoot, opts.state ?? resolve(paths.state, 'local-small', 'overnight-state.json'));
-
-  if (!existsSync(queueFile)) {
-    throw new CliExitError(
-      `factory: overnight queue not found at ${queueFile} — create it with "<lane> <issue#>" lines`,
-      2,
-    );
-  }
-
-  const { entries, diagnostics } = parseQueue(readFileSync(queueFile, 'utf-8'));
-  warnQueueDiagnostics(diagnostics);
-  if (entries.length === 0) {
-    throw new CliExitError(`factory: overnight queue at ${queueFile} has no valid entries`, 2);
-  }
-
-  await withRepoRunLock(paths, 'factory local-small-overnight', async () => {
-    const ghRepo = await getGitHubRepo();
-    process.env.FACTORY_LOCAL_ONLY = '1';
-
-    const preflight = async (): Promise<OvernightPreflightResult> => {
-      if (availableAgentClis(coreOps.isCommandAvailable).length === 0)
-        return { ok: false, reason: missingAgentCliMessage() };
-      const registry = new coreOps.ModelRegistry(
-        applyRepoConfig(configLoaders.loadModelsConfig(), configLoaders.loadRepoConfig(repoRoot)),
-      );
-      const diagnoses = coreOps.diagnoseModels(
-        registry,
-        modelDoctorProbes(),
-        resolveExperimental(),
-        true, // localOnly
-      );
-      if (!hasReachableWorker(diagnoses)) {
-        const reasons = diagnoses.filter((d) => !d.reachable).map((d) => `${d.model}: ${d.reason}`);
-        return { ok: false, reason: `no reachable local worker model — ${reasons.join('; ')}` };
-      }
-      return { ok: true };
-    };
-
-    const processItem = async (issue: number): Promise<OvernightItemOutcome> => {
-      try {
-        await shipIssue(issue, { autoRework: true, interactive: false }, { repoRoot, ghRepo, lane: 'overnight' });
-        return { status: 'ready' };
-      } catch (err: any) {
-        if (err instanceof IssueSkippedError) return { status: 'parked', reason: err.message };
-        return parkReasonFor(err) === 'escalate'
-          ? { status: 'parked', reason: err.message }
-          : { status: 'failed', reason: err.message };
-      }
-    };
-
-    const report = (item: OvernightStateItem) => {
-      console.log(styleText('yellow', `factory: issue #${item.issue} ${item.status} — ${item.reason ?? 'unknown'}`));
-      logEvent(
-        paths.events,
-        'overnight-park',
-        item.issue,
-        `${item.status}: ${item.reason ?? 'unknown'} — see ${paths.reports}`,
-      );
-    };
-    const log = (type: EventKind, msg: string) => logEvent(paths.events, type, '-', msg);
-
-    const deps: OvernightQueueDeps = { preflight, processItem, report, log };
-    const result = await runOvernightQueue({ issues: entries.map((e) => e.issue), statePath }, deps);
-
-    const ready = result.processed.filter((item) => item.status === 'ready');
-    const parked = result.processed.filter((item) => item.status === 'parked');
-    const failed = result.processed.filter((item) => item.status === 'failed');
-    console.log(styleText('green', `overnight ready: ${ready.length}`));
-    console.log(styleText('yellow', `overnight parked: ${parked.length}`));
-    console.log(styleText('red', `overnight failed: ${failed.length}`));
-    console.log(styleText('yellow', `overnight skipped (already resumed): ${result.skipped.length}`));
-
-    if (result.halted) {
-      throw new CliExitError(
-        `factory: overnight halted before issue #${result.halted.issue}: ${result.halted.reason} — fix the environment and re-run to resume`,
-        4,
-      );
-    }
-  });
 }
 
 function worktreePathFor(
@@ -3412,17 +3072,6 @@ async function cmdFactoryd(opts: {
   process.exit(0);
 }
 
-function usageFlagOverrides(
-  opts: { usageWatch?: boolean; usageThreshold?: string; usagePoll?: string },
-  threshold: 'stopAt' | 'resumeAt',
-): WatchdogPolicyOverrides {
-  return {
-    watch: opts.usageWatch,
-    [threshold]: opts.usageThreshold === undefined ? undefined : Number(opts.usageThreshold),
-    pollSeconds: opts.usagePoll === undefined ? undefined : Number(opts.usagePoll),
-  };
-}
-
 /** Wraps cmdRun so an empty queue is a no-op (not a throw) while auto-ingest is enabled and watching. */
 export function createSuperviseRunQueue(
   paths: ReturnType<typeof getFactoryPaths>,
@@ -3725,58 +3374,25 @@ export async function cmdResumeApproved(opts: { branchPrefix?: string } = {}) {
 }
 
 export interface SuperviseDeps {
-  cap: number;
-  resumeAt: number;
   pollMs: number;
-  watch?: boolean;
-  /** Where `watch` was decided, so the loop can attribute an explicit operator override
-   *  to the flag rather than always blaming FACTORY_USAGE_WATCH (#1404). */
-  watchSource?: WatchdogPolicySource;
-  /** Display label for the loaded repo config file, used when watch was decided by the repo config (#2570). */
-  repoConfigLabel?: string;
-  /** Where the resume threshold was decided, for attribution of explicit CLI overrides. */
-  resumeAtSource?: WatchdogPolicySource;
-  /** Where the poll interval was decided, for attribution of explicit CLI overrides. */
-  pollSource?: WatchdogPolicySource;
-  estimator?: boolean;
   stopFile: string;
   eventsFile: string;
-  now?: boolean;
   runQueue: () => Promise<void>;
-  readUsageFn?: () => Promise<UsageReading | null>;
   pathExists?: (path: string) => boolean;
-  clearStop?: (path: string) => void;
-  /** Reads who set the STOP file; supervise clears only usage-watchdog stops (#3209). */
   readStopMarker?: (path: string) => StopMarker | null;
   sleep?: (ms: number) => Promise<void>;
   emitEvent?: typeof logEvent;
   writeLine?: (line: string) => void;
-  /** When set, run once per cycle before draining the queue; returns count appended. Its presence
-   *  also switches the loop into perpetual-poll mode (see superviseLoop). */
   ingest?: () => Promise<number>;
 }
 
-const USAGE_UNAVAILABLE_LINE =
-  '[factory] supervise: usage signal unavailable — proceeding without resume gate (set FACTORY_USAGE_ESTIMATOR=1 to gate on the heuristic)';
-
 export async function superviseLoop(deps: SuperviseDeps): Promise<void> {
   const {
-    cap,
-    resumeAt,
     pollMs,
-    watch = true,
-    watchSource = 'default',
-    repoConfigLabel,
-    resumeAtSource = 'default',
-    pollSource = 'default',
-    estimator = false,
     stopFile,
     eventsFile,
-    now,
     runQueue,
-    readUsageFn = () => readUsage({ cap, estimator }),
     pathExists = existsSync,
-    clearStop = (path: string) => rmSync(path, { force: true }),
     readStopMarker: readMarker = readStopMarker,
     sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     emitEvent = logEvent,
@@ -3785,69 +3401,11 @@ export async function superviseLoop(deps: SuperviseDeps): Promise<void> {
   } = deps;
 
   let cycle = 0;
-  if (resumeAtSource === 'flag') {
-    const detail = 'usage watchdog threshold set by flag: --usage-threshold';
-    writeLine(`[factory] supervise: ${detail}`);
-    emitEvent(eventsFile, 'watchdog', 'usage', detail);
-  }
-  if (pollSource === 'flag') {
-    const detail = 'usage watchdog poll set by flag: --usage-poll';
-    writeLine(`[factory] supervise: ${detail}`);
-    emitEvent(eventsFile, 'watchdog', 'usage', detail);
-  }
   while (true) {
     cycle++;
-    let pct = 0;
-    let source = 'unavailable';
-
-    if (!watch) {
-      writeLine(
-        `[factory] supervise: usage watchdog disabled (${usageWatchSourceLabel(watchSource, watch, repoConfigLabel)}) — skipping resume gate`,
-      );
-    } else {
-      if (watchSource === 'flag') {
-        writeLine(
-          `[factory] supervise: usage watchdog enabled (${usageWatchSourceLabel(watchSource, watch, repoConfigLabel)}) — enforcing resume gate`,
-        );
-      }
-      let reading = await readUsageFn();
-      if (reading === null) {
-        writeLine(USAGE_UNAVAILABLE_LINE);
-      } else {
-        pct = reading.pct;
-        source = reading.source;
-        let detail = reading.detail;
-        if (cycle > 1 || !now) {
-          while (pct >= resumeAt) {
-            writeLine(
-              `[factory] supervise: trailing usage (${source}) ${Math.round(pct * 100)}% >= resume gate ${Math.round(resumeAt * 100)}% (${detail}) — waiting ${pollMs / 1000}s`,
-            );
-            await sleep(pollMs);
-            reading = await readUsageFn();
-            if (reading === null) {
-              writeLine(USAGE_UNAVAILABLE_LINE);
-              pct = 0;
-              source = 'unavailable';
-              break;
-            }
-            pct = reading.pct;
-            source = reading.source;
-            detail = reading.detail;
-          }
-        }
-      }
-    }
-
-    emitEvent(
-      eventsFile,
-      'resumed',
-      'usage',
-      `supervise cycle ${cycle}: trailing usage (${source}) at ${Math.round(pct * 100)}% of cap — starting run`,
-    );
+    emitEvent(eventsFile, 'resumed', 'all', `supervise cycle ${cycle}: starting run`);
     const marker = readMarker(stopFile);
-    if (marker?.source === 'usage-watchdog') {
-      clearStop(stopFile);
-    } else if (marker) {
+    if (marker) {
       writeLine(
         `[factory] supervise: STOP set by ${marker.source}${marker.at ? ` at ${marker.at}` : ''}; waiting for factory resume`,
       );
@@ -3865,7 +3423,7 @@ export async function superviseLoop(deps: SuperviseDeps): Promise<void> {
     }
     break;
   }
-  emitEvent(eventsFile, 'supervisor-done', 'usage', 'supervise finished — queue drained or lanes need attention');
+  emitEvent(eventsFile, 'supervisor-done', 'all', 'supervise finished — queue drained or lanes need attention');
 }
 
 export function getCliVersion(): string {
@@ -3974,9 +3532,8 @@ export interface CliDeps {
   checkResumeBaseDrift?: typeof checkResumeBaseDrift;
   checkInPlaceCheckout?: typeof checkInPlaceCheckout;
   setupInPlaceCheckout?: typeof setupInPlaceCheckout;
-  /** factory-core/internal ops (CI watch, costs, worktree GC, reconcile reaps, local-small). Each defaults to the export of the same name. */
+  /** factory-core/internal ops (CI watch, costs, worktree GC, reconcile reaps). Each defaults to the export of the same name. */
   watchChecks?: typeof watchChecks;
-  createLocalSmallDryRun?: typeof createLocalSmallDryRun;
   readCosts?: typeof readCosts;
   sweepWorktrees?: typeof sweepWorktrees;
   reapCleanShipWorktree?: typeof reapCleanShipWorktree;
@@ -3996,11 +3553,6 @@ export interface CliDeps {
   isCommandAvailable?: typeof isCommandAvailable;
   defaultFindPortListeners?: typeof defaultFindPortListeners;
   reapOrphanProcesses?: typeof reapOrphanProcesses;
-  estimateTrailingSpend?: typeof estimateTrailingSpend;
-  formatUsageReport?: typeof formatUsageReport;
-  watchUsage?: typeof watchUsage;
-  fetchSubscriptionUsage?: typeof fetchSubscriptionUsage;
-  detectClaudePlan?: typeof detectClaudePlan;
   diagnoseModels?: typeof diagnoseModels;
   probeDeclaredHarnesses?: typeof probeDeclaredHarnesses;
   writeLocalRunReport?: typeof writeLocalRunReport;
@@ -4169,15 +3721,12 @@ function runSupervise(opts: SuperviseOptions): Promise<void> {
     getOctokit: () => getOctokit(),
     branchPrefixOrExit,
     warnQueueDiagnostics,
-    resolveUsageKnobs,
-    usageFlagOverrides,
     withRepoRunLock,
     superviseLoop,
     createSuperviseRunQueue,
     createIngestHook,
     cmdRun: (o) => runRun(o),
     CliExitError,
-    repoConfigFileFor,
   });
 }
 
@@ -4186,7 +3735,6 @@ function runStatus(opts: StatusOptions = {}): Promise<void> {
   return cmdStatus(opts, {
     configLoaders,
     ModelRouter: coreOps.ModelRouter,
-    readCosts: internalOps.readCosts,
     getRepoRoot: () => getRepoRoot(),
     getGitHubRepo: () => getGitHubRepo(),
     getOctokit: () => getOctokit(),
@@ -4203,7 +3751,6 @@ function runStatus(opts: StatusOptions = {}): Promise<void> {
 function runRun(opts: RunOptions = {}): Promise<void> {
   return cmdRun(opts, {
     configLoaders,
-    coreOps,
     shellOps,
     readCosts: internalOps.readCosts,
     getRepoRoot: () => getRepoRoot(),
@@ -4220,15 +3767,11 @@ function runRun(opts: RunOptions = {}): Promise<void> {
     preflightQueuedIssue,
     createQueuePreflightOps,
     warnQueueDiagnostics,
-    resolveUsageKnobs,
-    usageFlagOverrides,
-    usageWatchSourceLabel,
     probeClaudeKeychain,
     startLaneProxy,
     sweepBetweenLaneIssues,
     reapParkedLaneWorktree,
-    reconstructHumanEventsForKpis,
-    appendKpiSnapshot,
+    recordTrustOutcomes,
     CliExitError,
   });
 }
@@ -4261,10 +3804,8 @@ export const PROGRAM_HANDLERS = {
   cmdHarnessCheck,
   cmdDoctor: runDoctor,
   cmdCost,
-  cmdUsage,
   cmdStatus: runStatus,
   cmdRuns,
-  cmdKpis,
   cmdClassifierReport,
   cmdClassifierAckDemotion: async () => runAckTierDemotion(await getRepoRoot()),
   cmdReport,
@@ -4288,8 +3829,6 @@ export const PROGRAM_HANDLERS = {
   cmdShip: withShutdown(cmdShip),
   cmdRunIssue: withShutdown(cmdRunIssue),
   cmdRunBrief: withShutdown(cmdRunBrief),
-  cmdLocalSmallDryRun,
-  cmdLocalSmallOvernight,
   cmdLand,
   cmdResumeApproved,
   cmdRun: withShutdown(runRun),

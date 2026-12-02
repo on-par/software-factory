@@ -7,19 +7,15 @@ import type { Octokit } from '@octokit/rest';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { checkInfraParkMessage } from '../checkers/triage.js';
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { createTempDirs } from '../harness/temp-dir.js';
-import type { BuildResult } from '../phases/build.js';
 import { checkPhase as realCheckPhase } from '../phases/check.js';
-import type { PlanResult } from '../phases/plan.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import type { CheckSummary } from '../types/index.js';
-import type { WorkRequest } from '../work/index.js';
 import { parkUnblockHint } from './park-comment.js';
-import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { runIssue, type RunPorts } from './run-issue.js';
+import { BUILD_OK, MODELS, PLAN_OK, ROUTES, runPolicy, runRequest, WORK } from './run-test-helpers.js';
 import { workKeyFromIssue } from '../work/work-key.js';
 import { recordArgs } from '../test-support/recorders.js';
 import { commentStoreOctokit } from '../test-support/comment-store.js';
@@ -29,53 +25,8 @@ import { requestRunStop } from './run-stop.js';
 const tempDirs = createTempDirs();
 afterAll(() => tempDirs.cleanup());
 
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-const ROUTES: RoutesConfig = { version: 1, routes: {} };
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-const request: RunRequest = {
-  issue: 1,
-  repo: 'o/r',
-  branch: 'issue-1-fix-the-thing',
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-  localOnly: true,
-};
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
+const request = runRequest({ localOnly: true });
+const policy = runPolicy();
 
 type Log = ReturnType<RunPorts['events']>;
 
@@ -212,13 +163,13 @@ describe('runIssue — remaining-work handoff (#4269)', () => {
     total: 1,
     results: [{ checker: 'tests', result: 'FAIL', details: 'killed by SIGTERM' }],
   };
-  const handoffRequest: RunRequest = {
-    ...request,
+  const handoffRequest = runRequest({
+    localOnly: true,
     issue: 7,
     branch: 'issue-7-x',
     work: { ...WORK, acceptanceCriteria: ['Stops with a handoff. proof: run test', 'Docs updated'] },
     runDeadlineAt: new Date(DEADLINE).toISOString(),
-  };
+  });
   const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
   it('a budget that expires during BUILD parks with a handoff listing every criterion as remaining', async () => {

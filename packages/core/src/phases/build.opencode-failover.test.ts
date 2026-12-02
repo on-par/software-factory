@@ -1,33 +1,20 @@
 import { workKeyFromIssue } from '../work/work-key.js';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
+import { stubModel } from '../test-support/index.js';
 import { SimModelExecutor } from '../testing/sim/model.js';
 import { buildPhase } from './build.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const tempDirs = new Set<string>();
-
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
 describe('buildPhase opencode failover (#2885)', () => {
-  const model = (extra: Partial<ModelsConfig['models'][string]>): ModelsConfig['models'][string] => ({
-    provider: 'custom',
-    tier: 'worker',
-    costPerMtokInput: 0,
-    costPerMtokOutput: 0,
-    contextWindow: 1000,
-    capabilities: [],
-    envKey: null,
-    ...extra,
-  });
+  const model = (extra: Parameters<typeof stubModel>[0]) => stubModel({ tier: 'worker', ...extra });
   const ocModels = (tier: string[]): ModelsConfig =>
     ({
       version: 1,
@@ -59,8 +46,7 @@ describe('buildPhase opencode failover (#2885)', () => {
     extra: { routePinned?: boolean; autoFailover?: { enabled: boolean } } = {},
     message?: string,
   ) {
-    const worktree = await mkdtemp(join(tmpdir(), 'build-phase-test-'));
-    tempDirs.add(worktree);
+    const worktree = await tempDirs.make('build-phase-test-');
     const scripts = {
       build_opencode: [
         { fail, message },
@@ -146,14 +132,12 @@ describe('buildPhase opencode failover (#2885)', () => {
     expect(stub.calls.some((c) => c.task === 'build_claude' || c.task === 'build_codex')).toBe(false);
   });
 
-  it('says the reset time is unknown when the cap carries no reset hint', async () => {
-    const { run } = await setup('usage_cap', ['oc-a']);
-    await expect(run).rejects.toMatchObject({ message: expect.stringContaining('reset time unknown') });
-  });
-
-  it('does not fail over a repo-pinned opencode route', async () => {
+  it('does not fail over a repo-pinned opencode route and says the reset time is unknown without a hint', async () => {
     const { run, stub, logCalls } = await setup('usage_cap', ['oc-a', 'claude-sonnet-5'], { routePinned: true });
-    await expect(run).rejects.toMatchObject({ reason: 'usage_cap' });
+    await expect(run).rejects.toMatchObject({
+      reason: 'usage_cap',
+      message: expect.stringContaining('reset time unknown'),
+    });
     expect(logCalls.some(([t]) => t === 'worker_failover')).toBe(false);
     expect(stub.calls.map((c) => c.task)).toEqual(['build_opencode']);
   });

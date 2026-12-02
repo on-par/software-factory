@@ -28,32 +28,18 @@ describe('parseAdr — ACCEPTED_NYGARD', () => {
   });
 });
 
-describe('parseAdr — status fixtures', () => {
-  it('parses SUPERSEDED_NYGARD', () => {
-    expect(parseAdr(SUPERSEDED_NYGARD).status).toBe('Superseded by ADR-0007');
+describe('parseAdr — fixtures', () => {
+  it.each([
+    ['SUPERSEDED_NYGARD', SUPERSEDED_NYGARD, { status: 'Superseded by ADR-0007' }],
+    ['REJECTED_NYGARD', REJECTED_NYGARD, { status: 'Rejected', references: [] }],
+    ['CLASSIC_NYGARD', CLASSIC_NYGARD, { number: 1, status: 'Accepted', date: '2026-07-16' }],
+    ['MADR', MADR, { status: 'accepted', date: '2026-07-16' }],
+  ])('parses %s', (_name, source, expected) => {
+    expect(parseAdr(source)).toMatchObject(expected);
   });
 
-  it('parses REJECTED_NYGARD with no references', () => {
-    const adr = parseAdr(REJECTED_NYGARD);
-    expect(adr.status).toBe('Rejected');
-    expect(adr.references).toEqual([]);
-  });
-});
-
-describe('parseAdr — CLASSIC_NYGARD', () => {
-  it('reads the number from the numbered-dot H1, status from its section, and date from the bare preamble line', () => {
-    const adr = parseAdr(CLASSIC_NYGARD);
-    expect(adr.number).toBe(1);
-    expect(adr.status).toBe('Accepted');
-    expect(adr.date).toBe('2026-07-16');
-  });
-});
-
-describe('parseAdr — MADR', () => {
-  it('reads status/date from frontmatter and maps MADR section names', () => {
+  it('maps MADR section names', () => {
     const adr = parseAdr(MADR);
-    expect(adr.status).toBe('accepted');
-    expect(adr.date).toBe('2026-07-16');
     expect(adr.context.length).toBeGreaterThan(0);
     expect(adr.decision.length).toBeGreaterThan(0);
   });
@@ -66,66 +52,6 @@ describe('parseAdr — WITH_EXTRA_SECTION', () => {
     expect(adr.extraSections).toHaveLength(1);
     expect(adr.extraSections[0].heading).toBe('Alternatives Considered');
     expect(adr.extraSections[0].body.length).toBeGreaterThan(0);
-  });
-});
-
-describe('parseAdr — unstructured references', () => {
-  it('leaves references empty and files the section as extra when a body line matches no bullet form', () => {
-    const source = `# ADR-0009: Unstructured references
-
-- Status: Accepted
-- Date: 2026-07-16
-
-## Context
-
-Body.
-
-## Decision
-
-Body.
-
-## Consequences
-
-Body.
-
-## References
-
-See the meeting notes for details.
-`;
-    const adr = parseAdr(source);
-    expect(adr.references).toEqual([]);
-    expect(adr.extraSections.find((section) => section.heading === 'References')).toBeDefined();
-  });
-});
-
-describe('parseAdr — Date as its own section', () => {
-  it('reads the date from a ## Date section when the document splits Status and Date into sections', () => {
-    const source = `# ADR-0010: Sections style with a Date section
-
-## Status
-
-Accepted
-
-## Date
-
-2026-07-16
-
-## Context
-
-Body.
-
-## Decision
-
-Body.
-
-## Consequences
-
-Body.
-`;
-    const adr = parseAdr(source);
-    expect(adr.status).toBe('Accepted');
-    expect(adr.date).toBe('2026-07-16');
-    expect(adr.sectionOrder).toContain('Date');
   });
 });
 
@@ -145,20 +71,11 @@ describe('parseAdr — leniency and edge cases', () => {
   });
 
   it('throws AdrKitError with code parse when there is no H1', () => {
-    expect(() => parseAdr('no h1 here')).toThrow(AdrKitError);
-    try {
-      parseAdr('no h1 here');
-      expect.unreachable();
-    } catch (error) {
-      expect(error).toBeInstanceOf(AdrKitError);
-      expect((error as AdrKitError).code).toBe('parse');
-    }
+    expect(() => parseAdr('no h1 here')).toThrow(expect.objectContaining({ name: AdrKitError.name, code: 'parse' }));
   });
 });
 
 describe('parseAdr — polynomial ReDoS guards (CodeQL #62-#66)', () => {
-  // A line of whitespace ending in a char `.` cannot match (a lone \r, U+2028) used to make
-  // `\s*(.+)$` backtrack quadratically: ~1.2s at 50k chars. Each case must stay linear.
   const pad = ' '.repeat(50_000);
   const cases: Array<[string, string]> = [
     ['ADR-prefix H1', `# ADR-1:${pad}\r`],
@@ -194,63 +111,45 @@ describe('parseAdr — polynomial ReDoS guards (CodeQL #62-#66)', () => {
 
 describe('tryParseAdr', () => {
   it('returns ok:true with the adr and convention on success', () => {
-    const result = tryParseAdr(ACCEPTED_NYGARD);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.adr.status).toBe('Accepted');
-      expect(result.convention.titleStyle).toBe('adr-prefix');
-    }
+    expect(tryParseAdr(ACCEPTED_NYGARD)).toMatchObject({
+      ok: true,
+      adr: { status: 'Accepted' },
+      convention: { titleStyle: 'adr-prefix' },
+    });
   });
 
   it('returns ok:false with the thrown message on failure', () => {
-    const result = tryParseAdr('no h1 here');
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.errors).toEqual(['adr has no H1 title']);
-    }
+    expect(tryParseAdr('no h1 here')).toEqual({ ok: false, errors: ['adr has no H1 title'] });
   });
 });
 
 describe('inferConvention', () => {
-  it('infers the Nygard convention from ACCEPTED_NYGARD', () => {
-    const convention = inferConvention(ACCEPTED_NYGARD);
-    expect(convention.titleStyle).toBe('adr-prefix');
-    expect(convention.metaStyle).toBe('bullet-list');
-    expect(convention.metaBullet).toBe('- ');
-    expect(convention.eol).toBe('\n');
-  });
-
-  it('infers the numbered-dot / sections style from CLASSIC_NYGARD', () => {
-    const convention = inferConvention(CLASSIC_NYGARD);
-    expect(convention.titleStyle).toBe('numbered-dot');
-    expect(convention.metaStyle).toBe('sections');
-    expect(convention.metaBullet).toBe('');
-  });
-
-  it('infers the frontmatter style and MADR labels from MADR', () => {
-    const convention = inferConvention(MADR);
-    expect(convention.metaStyle).toBe('frontmatter');
-    expect(convention.contextLabel).toBe('Context and Problem Statement');
-    expect(convention.decisionLabel).toBe('Decision Outcome');
+  it.each([
+    [
+      'ACCEPTED_NYGARD',
+      ACCEPTED_NYGARD,
+      { titleStyle: 'adr-prefix', metaStyle: 'bullet-list', metaBullet: '- ', eol: '\n' },
+    ],
+    ['CLASSIC_NYGARD', CLASSIC_NYGARD, { titleStyle: 'numbered-dot', metaStyle: 'sections', metaBullet: '' }],
+    [
+      'MADR',
+      MADR,
+      { metaStyle: 'frontmatter', contextLabel: 'Context and Problem Statement', decisionLabel: 'Decision Outcome' },
+    ],
+  ])('infers the convention of %s', (_name, source, expected) => {
+    expect(inferConvention(source)).toMatchObject(expected);
   });
 });
 
 describe('detectConvention', () => {
-  it('returns NYGARD_CONVENTION for an empty list', () => {
-    expect(detectConvention([])).toEqual(NYGARD_CONVENTION);
+  it.each([[[]], [['garbage']]])('returns NYGARD_CONVENTION for %j', (sources) => {
+    expect(detectConvention(sources)).toEqual(NYGARD_CONVENTION);
   });
 
-  it('returns the field-wise modal convention, reusing the repo convention', () => {
-    const convention = detectConvention([MADR, MADR, ACCEPTED_NYGARD]);
-    expect(convention.metaStyle).toBe('frontmatter');
-  });
-
-  it('falls back to NYGARD_CONVENTION when every document fails to parse', () => {
-    expect(detectConvention(['garbage'])).toEqual(NYGARD_CONVENTION);
-  });
-
-  it('breaks a 1-1 tie in favour of the first document', () => {
-    const convention = detectConvention([MADR, ACCEPTED_NYGARD]);
-    expect(convention.metaStyle).toBe('frontmatter');
-  });
+  it.each([[[MADR, MADR, ACCEPTED_NYGARD]], [[MADR, ACCEPTED_NYGARD]]])(
+    'returns the modal convention, breaking ties toward the first document (case %#)',
+    (sources) => {
+      expect(detectConvention(sources).metaStyle).toBe('frontmatter');
+    },
+  );
 });

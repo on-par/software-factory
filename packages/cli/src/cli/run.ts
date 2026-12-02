@@ -6,28 +6,23 @@ import { styleText } from 'node:util';
 
 import type { Octokit } from '@octokit/rest';
 import {
-  applyRepoConfig,
   clearProxyState,
   getFactoryPaths,
   provisionLaneContainer,
-  resolveCodexDisabled,
-  resolveEffectiveBuildRoute,
   resolveEnvironmentProxy,
   resolveLaneBreakerThreshold,
   resolveMergePolicy,
   workKeyFromIssue,
 } from '@on-par/factory-core';
 import { createRunQueue } from './run-queue.js';
-import type { FactoryEvent, HealthKpis, KpiReconstruction, QueueDiagnostic } from '@on-par/factory-core';
+import type { FactoryEvent, QueueDiagnostic } from '@on-par/factory-core';
 import {
   createDockerEngine,
   logEvent,
   recordSliceMerged,
   resolveBaseHealthChecks,
   resolveLaneDiscoveryIntervalMs,
-  resolveLocalOnly,
   resolveRunMaxLanes,
-  resolveRunUsageHarness,
   restackOnPrerequisite,
   settleParkedPullRequest,
   slugify,
@@ -42,20 +37,17 @@ import type {
   CliDeps,
   CliExitError,
   PlannedLane,
-  UsageKnobs,
   createQueuePreflightOps,
   planRunLanes,
   preflightQueuedIssue,
   reapParkedLaneWorktree,
-  resolveUsageKnobs,
   startLaneProxy,
   sweepBetweenLaneIssues,
-  usageWatchSourceLabel,
   withRepoRunLock,
 } from './index.js';
 import { awaitingCiLaneDeps } from './awaiting-ci-wiring.js';
 import type { CiPendingDraftSweepOpts } from './ci-pending-draft-sweep.js';
-import { runEndOfRunKpiSnapshot } from './kpi-sweep.js';
+import { runEndOfRunTrustSweep } from './trust-sweep.js';
 import { waitForMerge } from './land.js';
 import { landDeferredLaneDeps } from './land-deferred-wiring.js';
 import { hostClaimGuards } from './host-claim-guards.js';
@@ -74,9 +66,6 @@ export interface RunOptions {
   localQueue?: boolean;
   autoMerge?: boolean;
   prClassifier?: boolean;
-  usageWatch?: boolean;
-  usageThreshold?: string;
-  usagePoll?: string;
   branchPrefix?: string;
   notify?: string;
   /** `--max-lanes <n>`; beats run.maxLanes (#3958). */
@@ -85,10 +74,7 @@ export interface RunOptions {
 
 /** index.ts's helpers for `factory run`, built at call time so main() deps injection reaches the handler. */
 export interface RunRuntime {
-  configLoaders: Required<
-    Pick<CliDeps, 'loadFactoryConfigForRepo' | 'loadRepoConfig' | 'loadModelsConfig' | 'resolveEffectiveModelPins'>
-  >;
-  coreOps: Required<Pick<CliDeps, 'ModelRegistry' | 'watchUsage'>>;
+  configLoaders: Required<Pick<CliDeps, 'loadFactoryConfigForRepo' | 'loadRepoConfig'>>;
   shellOps: Required<Pick<CliDeps, 'exec'>>;
   readCosts: Required<CliDeps>['readCosts'];
   getRepoRoot: () => Promise<string>;
@@ -115,26 +101,14 @@ export interface RunRuntime {
   preflightQueuedIssue: typeof preflightQueuedIssue;
   createQueuePreflightOps: typeof createQueuePreflightOps;
   warnQueueDiagnostics: (diagnostics: QueueDiagnostic[]) => void;
-  resolveUsageKnobs: typeof resolveUsageKnobs;
-  usageFlagOverrides: (
-    opts: { usageWatch?: boolean; usageThreshold?: string; usagePoll?: string },
-    threshold: 'stopAt' | 'resumeAt',
-  ) => Parameters<typeof resolveUsageKnobs>[2];
-  usageWatchSourceLabel: typeof usageWatchSourceLabel;
   probeClaudeKeychain: () => KeychainProbeStatus;
   startLaneProxy: typeof startLaneProxy;
   sweepBetweenLaneIssues: typeof sweepBetweenLaneIssues;
   reapParkedLaneWorktree: typeof reapParkedLaneWorktree;
-  reconstructHumanEventsForKpis: (
+  recordTrustOutcomes: (
     events: FactoryEvent[],
     branchPrefix: string,
-  ) => Promise<KpiReconstruction & { owner: string; repoName: string }>;
-  appendKpiSnapshot: (
-    paths: ReturnType<typeof getFactoryPaths>,
-    repoRoot: string,
-    kpis: HealthKpis,
-    opts?: { partial?: boolean },
-  ) => Promise<unknown>;
+  ) => Promise<{ partial: boolean; error: string | null }>;
   CliExitError: typeof CliExitError;
 }
 
@@ -191,76 +165,14 @@ export async function cmdRun(opts: RunOptions, rt: RunRuntime): Promise<void> {
     });
     rt.warnQueueDiagnostics(diagnostics);
 
-    let knobs: UsageKnobs;
     let laneBreakerThreshold: number;
     let baseHealthChecks: string[] | undefined;
     try {
-      knobs = rt.resolveUsageKnobs(
-        process.env,
-        rt.configLoaders.loadRepoConfig(repoRoot),
-        rt.usageFlagOverrides(opts, 'stopAt'),
-      );
       laneBreakerThreshold = resolveLaneBreakerThreshold(rt.configLoaders.loadRepoConfig(repoRoot));
       baseHealthChecks = resolveBaseHealthChecks(rt.configLoaders.loadRepoConfig(repoRoot));
     } catch (err: any) {
       throw new rt.CliExitError(`factory: ${err.message}`, 2);
     }
-    if (knobs.watchSource === 'flag') {
-      const detail = `usage watchdog ${knobs.watch ? 'enabled' : 'disabled'} by ${rt.usageWatchSourceLabel(knobs.watchSource, knobs.watch)}`;
-      console.log(`[factory] run: ${detail}`);
-      logEvent(paths.events, 'watchdog', 'all', detail);
-    }
-    if (knobs.stopAtSource === 'flag') {
-      const detail = 'usage watchdog threshold set by flag: --usage-threshold';
-      console.log(`[factory] run: ${detail}`);
-      logEvent(paths.events, 'watchdog', 'all', detail);
-    }
-    if (knobs.pollSource === 'flag') {
-      const detail = 'usage watchdog poll set by flag: --usage-poll';
-      console.log(`[factory] run: ${detail}`);
-      logEvent(paths.events, 'watchdog', 'all', detail);
-    }
-    let watchdogHarness: string | undefined;
-    if (knobs.watch) {
-      try {
-        const repoConfig = rt.configLoaders.loadRepoConfig(repoRoot);
-        const registry = new rt.coreOps.ModelRegistry(applyRepoConfig(rt.configLoaders.loadModelsConfig(), repoConfig));
-        const pins = rt.configLoaders.resolveEffectiveModelPins(registry, repoConfig, process.env);
-        const localOnly = resolveLocalOnly();
-        const codexDisabled = resolveCodexDisabled(repoConfig);
-        const build = resolveEffectiveBuildRoute(registry, repoConfig, pins, { localOnly, codexDisabled });
-        watchdogHarness = resolveRunUsageHarness({
-          buildRoute: build.route,
-          buildRouteSource: build.source,
-          planHarnesses: [pins.plan, pins.planFallback]
-            .filter((m): m is string => !!m)
-            .map((m) => registry.getHarnessId(m)),
-          codexDisabled,
-          localOnly,
-        });
-      } catch {
-        watchdogHarness = undefined; // unresolvable config keeps today's Claude gating
-      }
-    }
-    const controller = new AbortController();
-    const watchdog = knobs.watch
-      ? rt.coreOps
-          .watchUsage({
-            cap: knobs.cap,
-            stopAt: knobs.stopAt,
-            pollMs: knobs.pollMs,
-            stopFile: paths.stop,
-            eventsFile: paths.events,
-            signal: controller.signal,
-            estimator: knobs.estimator,
-            ...(watchdogHarness ? { harness: watchdogHarness } : {}),
-          })
-          .catch((err: any) => {
-            // a watchdog crash must never take down the run
-            logEvent(paths.events, 'warn', '-', `usage watchdog crashed: ${err.message}`);
-          })
-      : Promise.resolve();
-
     const { proxy } = await rt.startLaneProxy(paths, resolveEnvironmentProxy(factoryConfig));
 
     const workspaceBackend = factoryConfig.workspace?.backend ?? 'host';
@@ -445,8 +357,6 @@ export async function cmdRun(opts: RunOptions, rt: RunRuntime): Promise<void> {
         log: (type, msg, lane) =>
           logEvent(paths.events, type === 'lane-wait' ? 'watchdog' : type, '-', msg, lane ? { lane } : undefined),
       }));
-      controller.abort();
-      await watchdog;
       if (opts.localQueue !== true)
         await settleDeferredOnly(paths, ghRepo, rt.getOctokit, lanes, deferrals.prerequisite);
       logEvent(paths.events, 'run-done', 'all', 'all lanes finished');
@@ -467,7 +377,6 @@ export async function cmdRun(opts: RunOptions, rt: RunRuntime): Promise<void> {
       }
     }
 
-    if (lanes.length > 0 || started.length > 0)
-      await runEndOfRunKpiSnapshot(paths, repoRoot, branchPrefix, runStartedAt, rt);
+    if (lanes.length > 0 || started.length > 0) await runEndOfRunTrustSweep(paths, branchPrefix, runStartedAt, rt);
   });
 }

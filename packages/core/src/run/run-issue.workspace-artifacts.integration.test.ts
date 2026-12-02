@@ -4,12 +4,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { Octokit } from '@octokit/rest';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { writeBenchmarkArtifacts, type BenchmarkManifest } from '../reports/benchmark-artifacts.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import { commitAll, specContentFor } from '../test-support/index.js';
@@ -18,7 +16,8 @@ import { createLocalBriefAdapter, LOCAL_BRIEF_SOURCE } from '../work/local-brief
 import { resolveLocalOnlyPolicy } from '../work/local-only.js';
 import { localOnlyWorkspace } from './ports.js';
 import type { RunPolicy } from './policy.js';
-import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { stubPorts } from './run-issue-test-helpers.js';
+import { runIssue, type RunRequest } from './run-issue.js';
 
 const ISSUE = 91213;
 
@@ -146,7 +145,6 @@ describe('runIssue — workspace artifacts integration (#1213)', () => {
         runtime: 'auto',
         network: { allow: [] },
         resources: { cpuMs: 0, memMb: 0 },
-        docker: { rolloutPercent: 0 },
       },
       budget: {},
       effective: {} as RunPolicy['effective'],
@@ -156,13 +154,10 @@ describe('runIssue — workspace artifacts integration (#1213)', () => {
     const eventsFile = join(stateDir, 'events.ndjson');
     const artifactsDir = tempDir('factory-artifacts-');
 
-    const ports: RunPorts = {
+    const ports = stubPorts({
       router,
-      octokit: {} as Octokit,
       workspace: workspacePort,
       events: (phase) => (type, msg, extra) => logEvent(eventsFile, type, request.issue, msg, { ...extra, phase }),
-      breaker: new ProviderBreaker(join(stateDir, 'breaker.json')),
-      resolveConstitution: () => null,
       writeBenchmarkArtifacts: async (info) => {
         await writeBenchmarkArtifacts({
           issue: workKeyFromIssue(request.issue),
@@ -182,7 +177,7 @@ describe('runIssue — workspace artifacts integration (#1213)', () => {
           reportPath: info.reportPath,
         });
       },
-    };
+    });
 
     const outcome = await runIssue(request, policy, ports);
 

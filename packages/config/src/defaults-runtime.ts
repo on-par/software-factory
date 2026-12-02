@@ -1,5 +1,3 @@
-export const defaultBudget = { usageCapUsd: 227, watchdogStopAt: 0.75 } as const;
-
 export const defaultSchemaFields = {
   mergeAdmin: false,
   processGroupGraceMs: 5000,

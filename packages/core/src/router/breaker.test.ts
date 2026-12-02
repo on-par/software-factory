@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ProviderOrder } from '../config/provider-order.js';
+import { createTempDirs } from '../harness/temp-dir.js';
 import { pickOrderedProvider } from '../run/provider-breaker-gate.js';
 
 import {
@@ -20,20 +20,14 @@ import {
 } from './breaker.js';
 import { recordArgs } from '../test-support/recorders.js';
 
-const tempDirs = new Set<string>();
+const tempDirs = createTempDirs();
 
-afterEach(async () => {
-  for (const dir of tempDirs) await rm(dir, { recursive: true, force: true });
-  tempDirs.clear();
-});
+afterEach(() => tempDirs.cleanup());
 
 async function tmpFile(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'breaker-test-'));
-  tempDirs.add(dir);
-  return join(dir, 'breaker.json');
+  return join(await tempDirs.make('breaker-test-'), 'breaker.json');
 }
 
-/** The provider message inside the recorded OpenCode Go usage-cap error event. */
 function opencodeCapMessage(): string {
   const raw = readFileSync(
     fileURLToPath(new URL('../__fixtures__/opencode/error-usage-cap.jsonl', import.meta.url)),
@@ -131,17 +125,9 @@ describe('ProviderBreaker', () => {
     if (status.open) expect(status.remainingMs).toBe(1_800_000);
   });
 
-  it('treats a missing file as closed', async () => {
+  it.each([false, true])('treats a missing or corrupt (%s) file as closed', async (corrupt) => {
     const file = await tmpFile();
-    const breaker = new ProviderBreaker(file);
-    expect(await breaker.status('openai')).toEqual({ open: false });
-    expect(await breaker.list()).toEqual([]);
-  });
-
-  it('treats a corrupt (non-JSON) file as closed', async () => {
-    const file = await tmpFile();
-    const { writeFile } = await import('node:fs/promises');
-    await writeFile(file, 'not json{{{');
+    if (corrupt) await writeFile(file, 'not json{{{');
     const breaker = new ProviderBreaker(file);
     expect(await breaker.status('openai')).toEqual({ open: false });
     expect(await breaker.list()).toEqual([]);
@@ -171,13 +157,25 @@ describe('ProviderBreaker', () => {
 });
 
 describe('gateBuildOnBreaker', () => {
-  it('blocks codex and logs provider_breaker_skip when a provider is open', async () => {
-    const file = await tmpFile();
+  it.each([
+    [
+      100_000,
+      true,
+      [['provider_breaker_skip', expect.stringMatching(/breaker open for openai \(usage_cap\).*29m remaining/)]],
+    ],
+    [
+      1_800_001,
+      false,
+      [['provider_breaker_close', 'breaker closed for openai (cooldown) — codex workers eligible again']],
+    ],
+    [null, false, []],
+  ] as const)('at t=%s blocks codex=%s with the matching logs', async (at, blocked, expected) => {
     let t = 0;
-    const breaker = new ProviderBreaker(file, () => t);
-    await breaker.open('openai', 'usage_cap', 1_800_000);
-    t = 100_000;
-
+    const breaker = new ProviderBreaker(await tmpFile(), () => t);
+    if (at !== null) {
+      await breaker.open('openai', 'usage_cap', 1_800_000);
+      t = at;
+    }
     const logs: Array<[string, string]> = [];
     const result = await gateBuildOnBreaker({
       breaker,
@@ -185,119 +183,48 @@ describe('gateBuildOnBreaker', () => {
       log: (type, msg) => logs.push([type, msg]),
     });
 
-    expect(result.codexBlocked).toBe(true);
-    expect(logs).toHaveLength(1);
-    expect(logs[0][0]).toBe('provider_breaker_skip');
-    expect(logs[0][1]).toMatch(/breaker open for openai \(usage_cap\).*29m remaining/);
-  });
-
-  it('logs provider_breaker_close and does not block when the breaker just expired', async () => {
-    const file = await tmpFile();
-    let t = 0;
-    const breaker = new ProviderBreaker(file, () => t);
-    await breaker.open('openai', 'usage_cap', 1_800_000);
-    t = 1_800_001;
-
-    const logs: Array<[string, string]> = [];
-    const result = await gateBuildOnBreaker({
-      breaker,
-      providers: ['openai'],
-      log: (type, msg) => logs.push([type, msg]),
-    });
-
-    expect(result.codexBlocked).toBe(false);
-    expect(logs).toEqual([
-      ['provider_breaker_close', 'breaker closed for openai (cooldown) — codex workers eligible again'],
-    ]);
-  });
-
-  it('logs nothing and does not block when the breaker is closed/absent', async () => {
-    const file = await tmpFile();
-    const breaker = new ProviderBreaker(file);
-
-    const logs: Array<[string, string]> = [];
-    const result = await gateBuildOnBreaker({
-      breaker,
-      providers: ['openai'],
-      log: (type, msg) => logs.push([type, msg]),
-    });
-
-    expect(result.codexBlocked).toBe(false);
-    expect(logs).toEqual([]);
+    expect(result.codexBlocked).toBe(blocked);
+    expect(logs).toEqual(expected);
   });
 });
 
 describe('parseResetCooldownMs', () => {
-  it('parses the recorded OpenCode Go usage-cap fixture message to its reset instant', () => {
-    const now = Date.parse('2026-10-31T00:00:00Z');
+  const oct31 = Date.parse('2026-10-31T00:00:00Z');
+  const buf = 2 * 60_000;
+
+  it('parses the recorded OpenCode Go usage-cap fixture message to its reset instant, then null once past', () => {
     const msg = opencodeCapMessage();
     expect(msg).toContain('resets at 2026-11-01T00:00:00Z');
-    expect(parseResetCooldownMs(msg, undefined, now)).toBe(Date.parse('2026-11-01T00:00:00Z') - now + 2 * 60_000);
-    expect(parseResetCooldownMs(msg, 0, now)).toBe(86_400_000);
+    expect(parseResetCooldownMs(msg, undefined, oct31)).toBe(Date.parse('2026-11-01T00:00:00Z') - oct31 + buf);
+    expect(parseResetCooldownMs(msg, 0, oct31)).toBe(86_400_000);
+    expect(parseResetCooldownMs(msg, undefined, Date.parse('2026-11-02T00:00:00Z'))).toBeNull();
   });
 
-  it('returns null for the recorded fixture message once its reset instant is in the past', () => {
-    const now = Date.parse('2026-11-02T00:00:00Z');
-    expect(parseResetCooldownMs(opencodeCapMessage(), undefined, now)).toBeNull();
-  });
-
-  it('parses "Resets in 1hr 30min" as 90 minutes', () => {
-    expect(parseResetCooldownMs('Resets in 1hr 30min.', 0)).toBe(90 * 60_000);
-    expect(parseResetCooldownMs('Resets in 1hr 30min.')).toBe(90 * 60_000 + 2 * 60_000);
-  });
-  it('parses "Xhr Ymin" and pads with the buffer', () => {
-    const text =
-      'AI_APICallError: Weekly usage limit reached. Resets in 3hr 17min. To continue using this model now, enable usage from your available balance: https://opencode.ai/workspace/wrk_x/go';
-    expect(parseResetCooldownMs(text)).toBe((3 * 60 + 17) * 60_000 + 2 * 60_000);
-    expect(parseResetCooldownMs('Resets in 3hr 17min')).toBe(11_940_000);
-  });
-
-  it('parses minutes-only durations', () => {
-    expect(parseResetCooldownMs('Weekly usage limit reached. Resets in 50min.')).toBe(50 * 60_000 + 2 * 60_000);
-    expect(parseResetCooldownMs('Weekly usage limit reached. Resets in 10min.')).toBe(10 * 60_000 + 2 * 60_000);
-  });
-
-  it('parses odd but real provider output like "1hr 60min" as its literal total', () => {
-    expect(parseResetCooldownMs('Resets in 1hr 60min.')).toBe((1 * 60 + 60) * 60_000 + 2 * 60_000);
-  });
-
-  it('honors a custom buffer', () => {
-    expect(parseResetCooldownMs('Resets in 10min.', 0)).toBe(10 * 60_000);
-  });
-
-  it('returns null when there is no reset hint', () => {
-    expect(parseResetCooldownMs('AI_APICallError: Service Unavailable')).toBeNull();
-    expect(parseResetCooldownMs('')).toBeNull();
-  });
-
-  it('returns null when "resets in" appears without a parseable duration', () => {
-    expect(parseResetCooldownMs('Your quota resets in a little while.')).toBeNull();
-  });
-
-  it('parses an absolute "resets at" ISO instant against the injected now', () => {
-    const now = Date.parse('2026-10-31T00:00:00Z');
-    expect(parseResetCooldownMs('Your limit resets at 2026-11-01T00:00:00Z.', undefined, now)).toBe(86_520_000);
-    expect(parseResetCooldownMs('Your limit RESETS AT 2026-11-01T00:00:00Z.', undefined, now)).toBe(86_520_000);
-    expect(parseResetCooldownMs('Your limit resets at 2026-11-01T02:00:00+02:00.', undefined, now)).toBe(86_520_000);
-  });
-
-  it('caps a far-future reset at MAX_REPORTED_COOLDOWN_MS', () => {
-    const now = Date.parse('2026-10-31T00:00:00Z');
-    const far = new Date(now + 90 * 24 * 60 * 60_000).toISOString();
-    expect(parseResetCooldownMs(`resets at ${far}`, undefined, now)).toBe(MAX_REPORTED_COOLDOWN_MS);
-  });
-
-  it('returns null for a reset instant in the past', () => {
-    const now = Date.parse('2026-10-31T00:00:00Z');
-    expect(parseResetCooldownMs('resets at 2026-10-30T00:00:00Z', undefined, now)).toBeNull();
-    expect(parseResetCooldownMs('resets at 2026-10-31T00:00:00Z', undefined, now)).toBeNull();
-  });
-
-  it('returns null for an unparseable or offset-less reset instant', () => {
-    const now = Date.parse('2026-10-31T00:00:00Z');
-    expect(parseResetCooldownMs('resets at 2026-13-45T99:00:00Z', undefined, now)).toBeNull();
-    expect(parseResetCooldownMs('resets at 2026-11-01T00:00:00', undefined, now)).toBeNull();
-    expect(parseResetCooldownMs('resets at noon', undefined, now)).toBeNull();
+  it.each([
+    ['Resets in 1hr 30min.', 0, 90 * 60_000],
+    ['Resets in 1hr 30min.', undefined, 90 * 60_000 + buf],
+    [
+      'AI_APICallError: Weekly usage limit reached. Resets in 3hr 17min. To continue using this model now, enable usage from your available balance: https://opencode.ai/workspace/wrk_x/go',
+      undefined,
+      (3 * 60 + 17) * 60_000 + buf,
+    ],
+    ['Weekly usage limit reached. Resets in 50min.', undefined, 50 * 60_000 + buf],
+    ['Resets in 1hr 60min.', undefined, 120 * 60_000 + buf],
+    ['Resets in 10min.', 0, 10 * 60_000],
+    ['Your limit resets at 2026-11-01T00:00:00Z.', undefined, 86_520_000],
+    ['Your limit RESETS AT 2026-11-01T00:00:00Z.', undefined, 86_520_000],
+    ['Your limit resets at 2026-11-01T02:00:00+02:00.', undefined, 86_520_000],
+    [`resets at ${new Date(oct31 + 90 * 24 * 60 * 60_000).toISOString()}`, undefined, MAX_REPORTED_COOLDOWN_MS],
+    ['AI_APICallError: Service Unavailable', undefined, null],
+    ['', undefined, null],
+    ['Your quota resets in a little while.', undefined, null],
+    ['resets at 2026-10-30T00:00:00Z', undefined, null],
+    ['resets at 2026-10-31T00:00:00Z', undefined, null],
+    ['resets at 2026-13-45T99:00:00Z', undefined, null],
+    ['resets at 2026-11-01T00:00:00', undefined, null],
+    ['resets at noon', undefined, null],
+  ] as const)('parses %j (buffer %s) as %s', (text, buffer, expected) => {
+    expect(parseResetCooldownMs(text, buffer, oct31)).toBe(expected);
   });
 });
 
@@ -374,7 +301,7 @@ describe('auth entries (#3232)', () => {
     await hand.openUntilCredentialsChange('p', 'local_auth');
     const raw = JSON.parse(await readFile(file, 'utf-8'));
     delete raw.providers.p.credentialFingerprint;
-    await (await import('node:fs/promises')).writeFile(file, JSON.stringify(raw));
+    await writeFile(file, JSON.stringify(raw));
     expect(await hand.status('p')).toMatchObject({ open: false, closeCause: 'creds_changed' });
 
     const throwing = new ProviderBreaker(file, () => 1, {
@@ -399,7 +326,6 @@ describe('auth entries (#3232)', () => {
   it('closes on a real fingerprint when the auth file content changes', async () => {
     const dir = dirname(await tmpFile());
     const authFile = join(dir, '.credentials.json');
-    const { writeFile } = await import('node:fs/promises');
     const { credentialFingerprint } = await import('./credential-fingerprint.js');
     const fingerprint = (p: string) =>
       credentialFingerprint(p, { env: { CLAUDE_CONFIG_DIR: dir }, homedir: () => dir });
@@ -409,14 +335,6 @@ describe('auth entries (#3232)', () => {
     expect((await breaker.status('anthropic')).open).toBe(true);
     await writeFile(authFile, 'two');
     expect(await breaker.status('anthropic')).toMatchObject({ open: false, closeCause: 'creds_changed' });
-  });
-
-  it('timed close reports cooldown', async () => {
-    let clock = 0;
-    const breaker = new ProviderBreaker(await tmpFile(), () => clock);
-    await breaker.open('openai', 'rate_limit', 1000);
-    clock = 2000;
-    expect(await breaker.status('openai')).toMatchObject({ open: false, closeCause: 'cooldown' });
   });
 
   it('formatBreakerRemaining handles finite and infinite input', () => {
@@ -445,7 +363,7 @@ describe('auth entries (#3232)', () => {
 });
 
 describe('restore probe claim across lanes (#3339)', () => {
-  const CAPPED_UNTIL = '2026-10-20T12:00:00.000Z'; // 07:00 CT
+  const CAPPED_UNTIL = '2026-10-20T12:00:00.000Z';
   const T_0705 = Date.parse('2026-10-20T12:05:00Z');
 
   async function lanes() {

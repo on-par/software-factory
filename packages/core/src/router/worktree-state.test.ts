@@ -1,18 +1,9 @@
 import { existsSync, statSync } from 'node:fs';
-import {
-  mkdir as mkdirFs,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  symlink,
-  writeFile as writeFileFs,
-} from 'node:fs/promises';
+import { mkdir as mkdirFs, readdir, readFile, realpath, rm, symlink, writeFile as writeFileFs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { createTempDirs } from '../harness/temp-dir.js';
 import { makeRepo } from '../test-support/git-repo.js';
@@ -20,13 +11,15 @@ import { defaultExecFn } from '../utils/exec.js';
 import type { GitExecFn, WorktreeSnapshot } from './worktree-state.js';
 import { captureWorktreeState, resetWorktreeState } from './worktree-state.js';
 
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
+
 let symlinksSupported = true;
 try {
-  const probeDir = await mkdtemp(join(tmpdir(), 'wt-symlink-probe-'));
+  const probeDir = await tempDirs.make('wt-symlink-probe-');
   const probeLink = join(probeDir, '..', `probe-link-${Date.now()}`);
   await symlink(probeDir, probeLink);
   await rm(probeLink, { force: true }).catch(() => {});
-  await rm(probeDir, { recursive: true, force: true });
 } catch {
   symlinksSupported = false;
 }
@@ -50,103 +43,47 @@ function makeFakeExec(handlers: Array<[RegExp, Handler]>): { execFn: GitExecFn; 
 
 const worktree = '/fake/worktree';
 
+const ok = (stdout: string) => () => ({ stdout, stderr: '' });
+const boom = (message: string) => () => {
+  throw new Error(message);
+};
+
 describe('captureWorktreeState', () => {
-  it('returns null and logs when git rev-parse --show-toplevel rejects', async () => {
-    const { execFn } = makeFakeExec([
-      [
-        /git rev-parse --show-toplevel/,
-        () => {
-          throw new Error('not a git repo');
-        },
-      ],
-    ]);
+  it.each([
+    ['git rev-parse --show-toplevel rejects', boom('not a git repo')],
+    ['toplevel resolves to a different directory', ok('/somewhere/else\n')],
+  ])('returns null and logs when %s', async (_n, toplevel) => {
+    const { execFn } = makeFakeExec([[/git rev-parse --show-toplevel/, toplevel]]);
     const logs: string[] = [];
 
-    const result = await captureWorktreeState(execFn, worktree, (msg) => logs.push(msg));
-
-    expect(result).toBeNull();
+    expect(await captureWorktreeState(execFn, worktree, (msg) => logs.push(msg))).toBeNull();
     expect(logs).toContain(`worktree state guard disabled: ${worktree} is not a git worktree root`);
   });
 
-  it('returns null when toplevel resolves to a different directory than worktree', async () => {
+  it.each([
+    [' M src/a.ts\n', null, 'worktree state guard disabled: baseline has uncommitted tracked changes'],
+    ['?? notes.txt\n', { headSha: 'abc123', statusText: '?? notes.txt\n', untrackedPaths: ['notes.txt'] }, null],
+  ])('with baseline status %j returns %j', async (status, expected, log) => {
+    const realWorktree = await tempDirs.make('wt-state-fake-');
     const { execFn } = makeFakeExec([
-      [/git rev-parse --show-toplevel/, () => ({ stdout: '/somewhere/else\n', stderr: '' })],
+      [/git rev-parse --show-toplevel/, ok(`${realWorktree}\n`)],
+      [/git rev-parse HEAD/, ok('abc123\n')],
+      [/git status --porcelain/, ok(status)],
     ]);
     const logs: string[] = [];
 
-    const result = await captureWorktreeState(execFn, worktree, (msg) => logs.push(msg));
-
-    expect(result).toBeNull();
-    expect(logs).toContain(`worktree state guard disabled: ${worktree} is not a git worktree root`);
-  });
-
-  describe('with a real worktree directory', () => {
-    let realWorktree: string;
-
-    beforeEach(async () => {
-      realWorktree = await mkdtemp(join(tmpdir(), 'wt-state-fake-'));
-    });
-
-    afterEach(async () => {
-      await rm(realWorktree, { recursive: true, force: true });
-    });
-
-    it('returns null when baseline status has a tracked modification', async () => {
-      const { execFn } = makeFakeExec([
-        [/git rev-parse --show-toplevel/, () => ({ stdout: `${realWorktree}\n`, stderr: '' })],
-        [/git rev-parse HEAD/, () => ({ stdout: 'abc123\n', stderr: '' })],
-        [/git status --porcelain/, () => ({ stdout: ' M src/a.ts\n', stderr: '' })],
-      ]);
-      const logs: string[] = [];
-
-      const result = await captureWorktreeState(execFn, realWorktree, (msg) => logs.push(msg));
-
-      expect(result).toBeNull();
-      expect(logs).toContain('worktree state guard disabled: baseline has uncommitted tracked changes');
-    });
-
-    it('returns a snapshot when baseline is clean or untracked-only', async () => {
-      const { execFn } = makeFakeExec([
-        [/git rev-parse --show-toplevel/, () => ({ stdout: `${realWorktree}\n`, stderr: '' })],
-        [/git rev-parse HEAD/, () => ({ stdout: 'abc123\n', stderr: '' })],
-        [/git status --porcelain/, () => ({ stdout: '?? notes.txt\n', stderr: '' })],
-      ]);
-      const logs: string[] = [];
-
-      const result = await captureWorktreeState(execFn, realWorktree, (msg) => logs.push(msg));
-
-      expect(result).toEqual({
-        headSha: 'abc123',
-        statusText: '?? notes.txt\n',
-        untrackedPaths: ['notes.txt'],
-      });
-    });
+    expect(await captureWorktreeState(execFn, realWorktree, (msg) => logs.push(msg))).toEqual(expected);
+    if (log) expect(logs).toContain(log);
   });
 });
 
 describe('captureWorktreeState with a real git repository', () => {
   const cleanupPaths: string[] = [];
-  const dirs = createTempDirs();
+  const dirs = tempDirs;
 
   afterEach(async () => {
-    await dirs.cleanup();
     await Promise.all(cleanupPaths.map((path) => rm(path, { recursive: true, force: true })));
     cleanupPaths.length = 0;
-  });
-
-  it.skipIf(!symlinksSupported)('captures a snapshot when the worktree is a symlink to the repo root', async () => {
-    const repoDir = makeRepo(dirs, 'wt-state-repo-', { 'tracked.txt': 'original\n' }, 'init');
-    const linkPath = join(tmpdir(), `wt-state-link-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    await symlink(repoDir, linkPath);
-    cleanupPaths.push(linkPath);
-    const logs: string[] = [];
-
-    const result = await captureWorktreeState(defaultExecFn, linkPath, (msg) => logs.push(msg));
-
-    const { stdout: expectedHead } = await defaultExecFn('git rev-parse HEAD', { cwd: repoDir });
-    expect(result).not.toBeNull();
-    expect(result!.headSha).toBe(expectedHead.trim());
-    expect(logs.some((msg) => msg.includes('worktree state guard disabled'))).toBe(false);
   });
 
   it('still disables the guard for a subdirectory', async () => {
@@ -162,7 +99,7 @@ describe('captureWorktreeState with a real git repository', () => {
   });
 
   it.skipIf(!symlinksSupported)(
-    'resetWorktreeState restores a tracked file dirtied after a snapshot captured via a symlink',
+    'captures a snapshot via a symlink to the repo root and resetWorktreeState restores a dirtied tracked file',
     async () => {
       const repoDir = makeRepo(dirs, 'wt-state-repo-', { 'tracked.txt': 'original\n' }, 'init');
       const linkPath = join(tmpdir(), `wt-state-link-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -171,7 +108,9 @@ describe('captureWorktreeState with a real git repository', () => {
       const logs: string[] = [];
 
       const snapshot = await captureWorktreeState(defaultExecFn, linkPath, (msg) => logs.push(msg));
-      expect(snapshot).not.toBeNull();
+      const { stdout: expectedHead } = await defaultExecFn('git rev-parse HEAD', { cwd: repoDir });
+      expect(snapshot!.headSha).toBe(expectedHead.trim());
+      expect(logs.some((msg) => msg.includes('worktree state guard disabled'))).toBe(false);
 
       await writeFileFs(join(repoDir, 'tracked.txt'), 'dirtied\n');
 
@@ -202,7 +141,6 @@ describe('captureWorktreeState with a real git repository', () => {
       expect(statSync(result.tracePath!).mode & 0o777).toBe(0o600);
     }
 
-    // The trace survives `git clean -fd`, never shows in status, and `git add -A` never stages it.
     const { stdout: status } = await defaultExecFn('git status --porcelain --ignored=no', { cwd: repoDir });
     expect(status).toBe('');
     await defaultExecFn('git add -A', { cwd: repoDir });
@@ -212,8 +150,7 @@ describe('captureWorktreeState with a real git repository', () => {
 
   it.skipIf(!symlinksSupported)('refuses to write a trace through a symlinked trace directory', async () => {
     const repoDir = makeRepo(dirs, 'wt-state-repo-', { 'tracked.txt': 'original\n' }, 'init');
-    const outside = await mkdtemp(join(tmpdir(), 'wt-state-outside-'));
-    cleanupPaths.push(outside);
+    const outside = await tempDirs.make('wt-state-outside-');
     await mkdirFs(join(repoDir, '.factory'), { recursive: true });
     await symlink(outside, join(repoDir, '.factory', 'attempt-traces'));
     await writeFileFs(join(repoDir, '.gitignore'), '.factory/\n');
@@ -234,13 +171,6 @@ describe('captureWorktreeState with a real git repository', () => {
 });
 
 describe('resetWorktreeState', () => {
-  const writtenFiles: string[] = [];
-
-  afterEach(async () => {
-    await Promise.all(writtenFiles.map((path) => rm(path, { recursive: true, force: true })));
-    writtenFiles.length = 0;
-  });
-
   const snapshot: WorktreeSnapshot = {
     headSha: 'abc123',
     statusText: '',
@@ -270,8 +200,7 @@ describe('resetWorktreeState', () => {
     ]);
     const logs: string[] = [];
 
-    const tmpWorktree = await mkdtemp(join(tmpdir(), 'wt-state-trace-'));
-    writtenFiles.push(tmpWorktree);
+    const tmpWorktree = await tempDirs.make('wt-state-trace-');
 
     const result = await resetWorktreeState(execFn, tmpWorktree, snapshot, (msg) => logs.push(msg));
 

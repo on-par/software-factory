@@ -13,7 +13,7 @@ import { schema as githubSchema } from '@octokit/graphql-schema';
 import { buildSchema, parse, specifiedRules, validate, type GraphQLSchema } from 'graphql';
 import { describe, expect, it } from 'vitest';
 
-import { buildPrDetailsQuery } from '../packages/core/src/kpis/sweep.js';
+import { buildPrDetailsQuery } from '../packages/core/src/trust/sweep.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 

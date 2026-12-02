@@ -1,7 +1,5 @@
 import type { QueueListJson, QueueListOrderConflictJson } from './queue-list.js';
 import type { buildQueueListJson } from './queue-list.js';
-import type { UsageJson, UsageJsonSource } from './usage-json.js';
-import type { buildUsageJson } from './usage-json.js';
 import type { CostJson, CostModelRowJson, CostRowJson } from './cost-json.js';
 import type { buildCostJson } from './cost-json.js';
 import type { RunsJson } from './runs.js';
@@ -14,18 +12,15 @@ import type {
   QueueListJson as ContractQueueListJson,
   RunDiffstatJson as ContractRunDiffstatJson,
   RunsJson as ContractRunsJson,
-  UsageJson as ContractUsageJson,
 } from './json-contract.js';
 import { expect, it } from 'vitest';
 
 type Equal<Left, Right> = [Left] extends [Right] ? ([Right] extends [Left] ? true : false) : false;
 type QueueBuilderMatches = Equal<ReturnType<typeof buildQueueListJson>, ContractQueueListJson>;
-type UsageBuilderMatches = Equal<ReturnType<typeof buildUsageJson>, ContractUsageJson>;
 type CostBuilderMatches = Equal<ReturnType<typeof buildCostJson>, ContractCostJson>;
 type RunsBuilderMatches = Equal<Awaited<ReturnType<typeof buildRunsJson>>['json'], ContractRunsJson>;
 type DiffstatBuilderMatches = Equal<Awaited<ReturnType<typeof buildRunDiffstatJson>>, ContractRunDiffstatJson>;
 type QueueConflictAliasMatches = Equal<QueueListOrderConflictJson, QueueListJson['orderConflicts'][number]>;
-type UsageSourceAliasMatches = Equal<UsageJsonSource, UsageJson['source']>;
 type CostRowAliasMatches = Equal<CostRowJson, CostJson['rows'][number]>;
 type CostModelAliasMatches = Equal<CostModelRowJson, CostJson['perModel'][number]>;
 type LogsKeysMatch = Equal<keyof FactoryEvent, Exclude<keyof LogsLineJson, 'cursor'>>;
@@ -52,16 +47,6 @@ function typeContractChecks(): void {
     lanes: [],
     orderConflicts: [],
     // @ts-expect-error Undeclared queue fields must fail excess-property checking.
-    unexpected: true,
-  };
-  const invalidUsage: UsageJson = {
-    schemaVersion: 1,
-    source: 'unavailable',
-    utilizationPct: null,
-    resetsAt: null,
-    windowHours: 5,
-    estimateUsd: null,
-    // @ts-expect-error Undeclared usage fields must fail excess-property checking.
     unexpected: true,
   };
   const invalidCost: CostJson = {
@@ -94,21 +79,19 @@ function typeContractChecks(): void {
     // @ts-expect-error Undeclared diffstat fields must fail excess-property checking.
     unexpected: true,
   };
-  void [invalidDaemon, invalidQueue, invalidUsage, invalidCost, invalidRuns, invalidDiffstat];
+  void [invalidDaemon, invalidQueue, invalidCost, invalidRuns, invalidDiffstat];
 }
 
 void typeContractChecks;
 const typeChecks: [
   QueueBuilderMatches,
-  UsageBuilderMatches,
   CostBuilderMatches,
   RunsBuilderMatches,
   DiffstatBuilderMatches,
   QueueConflictAliasMatches,
-  UsageSourceAliasMatches,
   CostRowAliasMatches,
   CostModelAliasMatches,
-] = [true, true, true, true, true, true, true, true, true];
+] = [true, true, true, true, true, true, true];
 void typeChecks;
 
 const additionalTypeChecks: [

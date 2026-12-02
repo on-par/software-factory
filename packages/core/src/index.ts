@@ -47,18 +47,8 @@ export {
   resolveTimeouts,
 } from './config/index.js';
 export { resolveReadinessJudgeMode } from './config/readiness-mode.js';
-export type {
-  BuildRoutePin,
-  EffectiveBuildRoute,
-  EffectiveModelPins,
-  EffectiveUsageCap,
-  EffectiveWatchdogPolicy,
-  EfficiencyPolicy,
-  RepoFactoryConfig,
-  WatchdogPolicyOverrides,
-  WatchdogPolicySource,
-} from './config/repo.js';
-export { decideBuildRoute, resolveEffectiveBuildRoute, type BuildRouteDecisionInput } from './config/build-route.js';
+export type { BuildRoutePin, EffectiveModelPins, EfficiencyPolicy, RepoFactoryConfig } from './config/repo.js';
+export { decideBuildRoute, type BuildRouteDecisionInput } from './config/build-route.js';
 export {
   applyRepoConfig,
   describeEffectiveConfig,
@@ -67,8 +57,6 @@ export {
   resolveEffectiveModelPins,
   resolveEfficiencyPolicy,
   resolveLaneBreakerThreshold,
-  resolveUsageCap,
-  resolveWatchdogPolicy,
   routeForBuildModel,
 } from './config/repo.js';
 export type {
@@ -384,67 +372,48 @@ export {
   resolveArtifactsDir,
   writeBenchmarkArtifacts,
 } from './reports/benchmark-artifacts.js';
-export type { SandboxAbCohortMetrics, SandboxAbRecommendation, SandboxAbReport } from './reports/sandbox-ab.js';
-export {
-  computeSandboxAbReport,
-  DOCKER_SANDBOX_RUNTIME,
-  recommendSandboxAb,
-  renderSandboxAbReport,
-} from './reports/sandbox-ab.js';
 
-// KPIs
+// Trust outcomes
 export type {
-  CommitSource,
   ClassifierClassStats,
   ClassifierOutcomeBucket,
   ClassifierOutcomeRecord,
   ClassifierOutcomeVerdict,
   ClassifierReport,
-  DefectSourceClient,
-  DefectSources,
-  HealthKpis,
-  HumanSourceClient,
-  KpiDriftMetricResult,
-  KpiDriftReport,
-  KpiHistoryRecord,
-  KpiReconstruction,
-  MergedPrRef,
-  PrCommentSource,
-  PrSource,
-  RepoCommitSource,
-  RepoIssueSource,
-} from './kpis/index.js';
+} from './trust/classifier-outcomes.js';
 export {
-  appendKpiHistoryLine,
-  computeHealthKpis,
-  computeKpiDrift,
-  DEFAULT_DEFECT_WINDOW_DAYS,
-  detectPostMergeDefects,
-  fetchDefectSources,
-  fetchHumanEventSources,
-  formatKpiLines,
-  hasUnresolvedPark,
-  HUMAN_EVENT_TYPES,
-  isDefectWindowClosed,
-  isHumanEvent,
   classifierOutcomeBucket,
   formatClassifierReport,
   joinClassifierOutcomes,
-  KPI_DRIFT_THRESHOLD_RATIO,
-  KPI_DRIFT_WINDOW_SIZE,
-  kpiBranchPrefixes,
-  kpisToHistoryRecord,
   mergeClassifierOutcomes,
-  mergedPrRefs,
   parseClassifierOutcomes,
   summarizeClassifierOutcomes,
-  parseKpiHistory,
+} from './trust/classifier-outcomes.js';
+export type { CommitSource, HumanEventReconstruction, HumanSourceClient, PrSource } from './trust/human.js';
+export {
+  factoryPrBranchPrefixes,
+  fetchHumanEventSources,
+  hasUnresolvedPark,
+  HUMAN_EVENT_TYPES,
+  isHumanEvent,
   reconstructHumanEvents,
-  reconstructKpiEvents,
-  renderKpiDriftLine,
-  renderKpiReport,
-  renderKpiTrend,
-} from './kpis/index.js';
+  reconstructWithHumanEvents,
+} from './trust/human.js';
+export type {
+  DefectSourceClient,
+  DefectSources,
+  MergedPrRef,
+  PrCommentSource,
+  RepoCommitSource,
+  RepoIssueSource,
+} from './trust/defects.js';
+export {
+  DEFAULT_DEFECT_WINDOW_DAYS,
+  detectPostMergeDefects,
+  fetchDefectSources,
+  isDefectWindowClosed,
+  mergedPrRefs,
+} from './trust/defects.js';
 
 // Ingest
 export type { AutoIngestDeps, AutoIngestOptions, AutoIngestResult, FileOverlapSkip } from './ingest/index.js';
@@ -463,17 +432,11 @@ export type {
   HistoryRecord,
   JudgeAggregate,
   JudgeSample,
-  LocalSmallRuntime,
-  LocalSmallScoreboardInput,
-  LocalSmallScoreboardReport,
-  LocalSmallScoreboardRow,
-  LocalSmallScoreboardRun,
   RegressionIssue,
   RunEvalOpts,
 } from './eval/index.js';
 export {
   appendHistoryLine,
-  buildLocalSmallScoreboard,
   compareToBaseline,
   formatRegressionIssue,
   isRouteAsserted,
@@ -481,7 +444,6 @@ export {
   parseHistory,
   REGRESSION_ISSUE_MARKER,
   REGRESSION_ISSUE_TITLE,
-  renderLocalSmallScoreboardMarkdown,
   renderTrend,
   runEval,
   summaryToHistoryRecord,
@@ -493,29 +455,9 @@ export type { FactoryLogger, LogContext, LogExtra, LoggerOptions } from './logge
 export { createLogger } from './logger/index.js';
 export type { LogLevel } from './types/index.js';
 
-// Usage
-export type {
-  CostsRead,
-  CostsSummary,
-  IssueCostRow,
-  ModelCostRow,
-  ReadUsageOptions,
-  TrailingUsageOptions,
-  UsageReading,
-  UsageSource,
-  WatchUsageOptions,
-} from './usage/index.js';
-export {
-  aggregateCosts,
-  formatCostTotal,
-  estimateTrailingSpend,
-  formatUsageReport,
-  readCostsFile,
-  readUsage,
-  watchUsage,
-} from './usage/index.js';
-export type { SubscriptionUsage, SubscriptionUsageDeps } from './usage/subscription.js';
-export { fetchSubscriptionUsage } from './usage/subscription.js';
+// Costs
+export type { CostsRead, CostsSummary, IssueCostRow, ModelCostRow } from './costs/index.js';
+export { aggregateCosts, formatCostTotal, readCostsFile } from './costs/index.js';
 
 // Types
 export type * from './types/index.js';

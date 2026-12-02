@@ -34,7 +34,7 @@ function repoWith(files: Record<string, string>): { repoRoot: string; root: stri
 }
 
 const V1_YAML =
-  '# my pins\nversion: 1\nmodels:\n  plan: claude-opus-5\n  build: gpt-5.6-sol\nusage:\n  capUsd: 50\nsweep:\n  loopIntervalSeconds: 300\n';
+  '# my pins\nversion: 1\nmodels:\n  plan: claude-opus-5\n  build: gpt-5.6-sol\nefficiency:\n  fastPath: true\nsweep:\n  loopIntervalSeconds: 300\n';
 
 describe('runMigrate on a YAML config', () => {
   it("does not throw on '# comment\\nversion: 2\\n' and runs the constitution and .gitignore steps", async () => {
@@ -74,8 +74,11 @@ describe('runMigrate on a YAML config', () => {
     const parsed = readRepoConfigFile(join(root, 'config.yaml')) as Record<string, unknown>;
     expect(parsed.version).toBe(2);
     expect(parsed.sweep).toEqual({ loopIntervalSeconds: 300 });
-    expect(parsed).not.toHaveProperty('usage');
-    expect(loadRepoConfig(repoRoot)).toMatchObject({ models: { pins: before?.models?.pins }, budget: { capUsd: 50 } });
+    expect(parsed).not.toHaveProperty('efficiency');
+    expect(loadRepoConfig(repoRoot)).toMatchObject({
+      models: { pins: before?.models?.pins },
+      budget: { fastPath: true },
+    });
     expect(existsSync(join(root, 'config.json'))).toBe(false);
     expect(logs).toContain('rewrote .factory/config.yaml to v2');
   });

@@ -1,5 +1,3 @@
-// packages/core/src/queue/github-queue-claim-fault.test.ts — a claimNext that fails halfway never leaves a claimed issue without a lease (#3434).
-
 import { describe, expect, it } from 'vitest';
 
 import {

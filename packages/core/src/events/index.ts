@@ -27,7 +27,7 @@ function parseFile(path: string): FactoryEvent[] {
 
 /** Parse all events currently in the file. Missing file → []. Malformed lines are skipped.
  *  With `includeSegments`, rotated segments (#1631) come first, oldest to newest, then the live file —
- *  the full history, for readers such as KPIs. */
+ *  the full history, for readers such as the trust sweep. */
 export function readEvents(eventsFile: string, opts: { includeSegments?: boolean } = {}): FactoryEvent[] {
   if (!opts.includeSegments) return parseFile(eventsFile);
   return [...listEventSegmentPaths(eventsFile).flatMap(parseFile), ...parseFile(eventsFile)];

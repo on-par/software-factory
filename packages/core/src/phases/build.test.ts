@@ -10,7 +10,7 @@ import type { collectDesignDiff } from '../checkers/design-smells.js';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { createPhaseTestSetup, stubModel, stubModelsConfig } from '../test-support/index.js';
 import { ModelRouter } from '../router/index.js';
-import { StubModelExecutor } from '../router/stub.js';
+import type { StubModelExecutor, StubModelExecutorOptions } from '../router/stub.js';
 import type { SandboxPolicy } from '../sandbox/index.js';
 import { buildFastPathSpec } from '../efficiency/fast-path.js';
 import { UNTRUSTED_ISSUE_BODY_NOTICE } from '../utils/untrusted-input.js';
@@ -39,156 +39,192 @@ const routes: RoutesConfig = {
   },
 };
 
+const failoverModels = stubModelsConfig(
+  {
+    'codex-a': stubModel({
+      provider: 'openai',
+      tier: 'worker',
+      capabilities: ['codex'],
+      codex: true,
+      harness: 'codex-cli',
+    }),
+    'codex-b': stubModel({
+      provider: 'openai',
+      tier: 'worker',
+      capabilities: ['codex'],
+      codex: true,
+      harness: 'codex-cli',
+    }),
+    'claude-sonnet-5': stubModel({ provider: 'anthropic', tier: 'worker', harness: 'claude-cli' }),
+  },
+  { worker: ['codex-a', 'codex-b', 'claude-sonnet-5'] },
+);
+
+const failoverRoutes: RoutesConfig = {
+  version: 1,
+  routes: {
+    build_codex: { tier: 'worker', description: 'stub', requires: 'codex' },
+    build_claude: { tier: 'worker', description: 'stub', requires: 'claude' },
+  },
+};
+
+const ESCALATE_OUTPUT = 'progress line\nESCALATE: the acceptance criteria are ambiguous\nmore text';
+const ESCALATE_LINE = 'ESCALATE: the acceptance criteria are ambiguous';
+const QUOTA_THEN_CLAUDE = {
+  build_codex: [{ fail: 'usage_cap' as const }, { fail: 'usage_cap' as const }],
+  build_claude: [{ output: 'claude output' }],
+};
+
+const shallowDesign = {
+  restatedProblem: 'x',
+  approach: { chosen: 'y', rejected: [] },
+  interfacesTouched: ['a.ts'],
+  behaviorContract: ['z'],
+  verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
+  riskBlastRadius: 'none',
+  openQuestions: [] as string[],
+};
+const deepDesign = {
+  ...shallowDesign,
+  targetTypes: [{ name: 'Foo', file: 'a.ts', kind: 'changed' }],
+  signatures: [{ symbol: 'doThing', file: 'a.ts', signature: '(x: string) => void' }],
+  callGraph: [{ from: 'buildPhase', to: 'doThing' }],
+};
+
 const setup = createPhaseTestSetup();
 
 afterEach(() => setup.cleanup());
 
-describe('buildPhase FACTORY_CODEX kill-switch', () => {
-  it('uses build_codex and logs no warn when codex is not disabled', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-79.md');
-    const { router, stub } = setup.router(models, routes, {
-      build_codex: [{ output: 'codex output' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const logs: Array<{ type: string; msg: string }> = [];
+type BuildOpts = Parameters<typeof buildPhase>[0];
+type LogEntry = { type: string; msg: string; extra?: { failoverReason?: string } };
+type Files = { spec?: string; design?: object; extra?: Record<string, string> };
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(79),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/79-add-factory-codex-0-kill-switch',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: (type, msg) => {
-        logs.push({ type, msg });
-      },
-    });
+function stubbed(scripts: StubModelExecutorOptions['scripts'], m: ModelsConfig = models, r: RoutesConfig = routes) {
+  return setup.router(m, r, scripts);
+}
 
-    expect(result.ok).toBe(true);
-    expect(result.route).toBe('codex');
-    expect(stub.calls[stub.calls.length - 1].task).toBe('build_codex');
-    expect(logs.some((l) => l.type === 'warn')).toBe(false);
+function lastPrompt(stub: StubModelExecutor): string {
+  return stub.calls.at(-1)?.prompt ?? '';
+}
+
+function fakeRouter(output = 'done') {
+  const seen: { prompt?: string; options?: any } = {};
+  const router = {
+    run: async (_task: string, prompt: string, options: any) => {
+      seen.prompt = prompt;
+      seen.options = options;
+      return { model: 'fake-model', output, exitCode: 0, attempts: [] };
+    },
+  } as any;
+  return { router, seen };
+}
+
+async function start(
+  n: number,
+  opts: Partial<BuildOpts> | ((worktree: string) => Partial<BuildOpts>) = {},
+  files: Files = {},
+) {
+  const worktree = await setup.worktree('build-phase-test-');
+  const specPath = join(worktree, `issue-${n}.md`);
+  if (files.spec !== undefined) await writeFile(specPath, files.spec);
+  if (files.design) await writeFile(join(worktree, `issue-${n}.design.json`), JSON.stringify(files.design));
+  for (const [name, content] of Object.entries(files.extra ?? {})) await writeFile(join(worktree, name), content);
+  const logs: LogEntry[] = [];
+  const run = buildPhase({
+    issue: workKeyFromIssue(n),
+    repo: 'on-par/software-factory',
+    worktree,
+    specPath,
+    branch: `ship-it/${n}`,
+    route: 'claude',
+    router: fakeRouter().router,
+    constitution: null,
+    log: (type, msg, extra) => void logs.push(extra ? { type, msg, extra } : { type, msg }),
+    ...(typeof opts === 'function' ? opts(worktree) : opts),
+  });
+  return { run, logs, worktree };
+}
+
+async function build(...args: Parameters<typeof start>) {
+  const started = await start(...args);
+  return { ...started, result: await started.run };
+}
+
+function clearEnv(...names: string[]) {
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const name of names) {
+      saved[name] = process.env[name];
+      delete process.env[name];
+    }
+  });
+  afterEach(() => {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+}
+
+function sandboxPolicy(worktree: string, allowHosts: string[]): SandboxPolicy {
+  return {
+    runtime: 'sandbox-exec',
+    worktree,
+    writablePaths: [worktree],
+    writableFilePrefixes: [],
+    allowHosts,
+    cpuMs: 300_000,
+    memMb: 4096,
+  };
+}
+
+describe('buildPhase codex route', () => {
+  it.each([
+    ['codex enabled', undefined],
+    ['codex disabled (#664)', { codexDisabled: true, codexBreakerOpen: false, localOnly: false }],
+  ])('runs the codex route as given with no fallback of its own: %s', async (_name, routeCapabilities) => {
+    const { router, stub } = stubbed({ build_codex: [{ output: 'codex output' }], build_claude: [{ output: 'x' }] });
+    const { result, logs } = await build(79, { route: 'codex', router, routeCapabilities });
+
+    expect(result).toMatchObject({ ok: true, route: 'codex' });
+    expect(stub.calls.at(-1)?.task).toBe('build_codex');
+    expect(logs.some((l) => l.type === 'warn' || l.msg.includes('codex unavailable'))).toBe(false);
   });
 
   it('forwards the per-run .NET isolation env to router.run on a .NET worktree (#1910)', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    await writeFile(join(worktree, 'App.sln'), '');
-    const captured: { options?: any } = {};
-    const fakeRouter = {
-      run: async (_task: string, _prompt: string, options: any) => {
-        captured.options = options;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
+    const { router, seen } = fakeRouter();
+    await build(1910, { route: 'codex', router, runId: 'r1' }, { extra: { 'App.sln': '' } });
 
-    await buildPhase({
-      issue: workKeyFromIssue(1910),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath: join(worktree, 'issue-1910.md'),
-      branch: 'ship-it/1910-dotnet',
-      route: 'codex',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-      runId: 'r1',
-    });
-
-    expect(captured.options.env).toMatchObject({
-      SharedCompilationId: 'factory-r1',
-      MSBUILDDISABLENODEREUSE: '1',
-    });
-  });
-
-  it('runs the codex route as given; buildPhase has no codex fallback of its own (#664)', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-664.md');
-    const { router, stub } = setup.router(models, routes, {
-      build_codex: [{ output: 'codex output' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(664),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/664',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: (type, msg) => {
-        logs.push({ type, msg });
-      },
-      routeCapabilities: { codexDisabled: true, codexBreakerOpen: false, localOnly: false },
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.route).toBe('codex');
-    expect(stub.calls[stub.calls.length - 1].task).toBe('build_codex');
-    expect(logs.some((l) => l.msg.includes('codex unavailable'))).toBe(false);
+    expect(seen.options.env).toMatchObject({ SharedCompilationId: 'factory-r1', MSBUILDDISABLENODEREUSE: '1' });
   });
 });
 
 describe('buildPhase local-only codex prompt', () => {
-  it('sends the compact local-small prompt with the trimmed spec', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-82.md');
-    await writeFile(specPath, '   # Frozen spec 82\nDo the small thing.   \n');
-
-    const stub = new StubModelExecutor({ scripts: { build_codex: [{ output: 'codex output' }] } });
-    const router = new ModelRouter(models, routes, false, stub, false, false);
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(82),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/82-local-small',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      localOnly: true,
-    });
+  it('sends the compact single-commit local-small prompt with the trimmed spec', async () => {
+    const { router, stub } = stubbed({ build_codex: [{ output: 'codex output' }] });
+    const { result } = await build(
+      82,
+      { route: 'codex', router, localOnly: true },
+      { spec: '   # Frozen spec 82\nDo the small thing.   \n' },
+    );
 
     expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(stub.calls[stub.calls.length - 1].task).toBe('build_codex');
+    expect(stub.calls.at(-1)?.task).toBe('build_codex');
+    const prompt = lastPrompt(stub);
     expect(prompt).toContain('Local-small build for issue #82.');
     expect(prompt).toContain('# Frozen spec 82');
     expect(prompt).not.toContain('   # Frozen spec 82');
     expect(prompt).not.toContain('[truncated for local model');
+    expect(prompt).toContain('Create exactly one git commit.');
+    expect(prompt).not.toContain('Commit atomically');
   });
 
   it('truncates an oversized spec for the local model', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-83.md');
-    const bigSpec = 'x'.repeat(7000);
-    await writeFile(specPath, bigSpec);
-
-    const stub = new StubModelExecutor({ scripts: { build_codex: [{ output: 'codex output' }] } });
-    const router = new ModelRouter(models, routes, false, stub, false, false);
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(83),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/83-big-spec',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      localOnly: true,
-    });
+    const { router, stub } = stubbed({ build_codex: [{ output: 'codex output' }] });
+    const { result } = await build(83, { route: 'codex', router, localOnly: true }, { spec: 'x'.repeat(7000) });
 
     expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
+    const prompt = lastPrompt(stub);
     expect(prompt).toContain(
       '[truncated for local model: keep the implementation minimal and inspect files as needed]',
     );
@@ -198,360 +234,125 @@ describe('buildPhase local-only codex prompt', () => {
 });
 
 describe('buildPhase escalation', () => {
-  it('returns not-ok and surfaces the ESCALATE line when the worker escalates', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-84.md');
-    const { router } = setup.router(models, routes, {
-      build_claude: [{ output: 'progress line\nESCALATE: the acceptance criteria are ambiguous\nmore text' }],
-    });
-    const logs: Array<{ type: string; msg: string }> = [];
+  it('returns not-ok with the ESCALATE line, emits started→failed, and never collects a diff', async () => {
+    const { router } = stubbed({ build_claude: [{ output: ESCALATE_OUTPUT }] });
+    const bus = createLifecycleBus();
+    const received: any[] = [];
+    bus.on((e) => received.push(e));
+    let collectDiffCalled = false;
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(84),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/84-ambiguous',
-      route: 'claude',
+    const { result, logs } = await build(84, {
       router,
-      constitution: null,
-      log: (type, msg) => {
-        logs.push({ type, msg });
+      bus,
+      laneId: 'lane-1',
+      collectDiff: async () => {
+        collectDiffCalled = true;
+        return { text: '', baseRef: 'origin/main', truncated: false };
       },
     });
 
     expect(result.ok).toBe(false);
-    expect(result.escalate).toBe('ESCALATE: the acceptance criteria are ambiguous');
-    expect(logs).toContainEqual({ type: 'escalate', msg: 'ESCALATE: the acceptance criteria are ambiguous' });
-  });
-
-  it('includes the skip-CI guidance in the claude prompt when skipCI is set', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-85.md');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'ready for review' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(85),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/85-skip-ci',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      skipCI: true,
-      publishFromBuild: true,
-    });
-
-    expect(result.ok).toBe(true);
-    expect(stub.calls[stub.calls.length - 1].prompt).toContain('CI is intentionally skipped');
+    expect(result.escalate).toBe(ESCALATE_LINE);
+    expect(result.reason).not.toBe('no_diff');
+    expect(collectDiffCalled).toBe(false);
+    expect(logs).toContainEqual({ type: 'escalate', msg: ESCALATE_LINE });
+    expect(received.map((e) => e.status)).toEqual(['started', 'failed']);
+    expect(received[1].detail.length).toBeGreaterThan(0);
   });
 });
 
-describe('buildPhase disablePublish', () => {
-  it('claude route + disablePublish: true sends the commit-only prompt, never the publish prompt', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-508.md');
-    await writeFile(specPath, '# Frozen spec 508\nDo the thing.\n');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'committed' }] });
+describe('buildPhase worker prompt variants', () => {
+  const steering = (text: string) => ({
+    messages: [{ id: '1', issue: 7, text, queuedAt: '2026-01-01T00:00:00.000Z' }],
+    attachments: [],
+  });
+  const headless = 'Run fully autonomously in headless mode for issue #7, BUILD phase.';
+  const commitOnly = 'Do NOT push, do NOT open a pull request';
+  const atomic = ['Commit atomically', 'independently testable functional change'];
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(508),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/508-local-only',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      disablePublish: true,
-    });
+  it.each<[string, 'claude' | 'codex', Partial<BuildOpts>, string[], string[]]>([
+    [
+      'claude default is commit-only (#1867)',
+      'claude',
+      {},
+      [commitOnly],
+      ['open PR exists', 'ready-for-review PR', 'headless mode for issue', '## Operator guidance (steering)'],
+    ],
+    [
+      'claude disablePublish',
+      'claude',
+      { disablePublish: true },
+      [commitOnly, ...atomic],
+      ['/ship-it', 'ready-for-review PR'],
+    ],
+    [
+      'claude publishFromBuild',
+      'claude',
+      { publishFromBuild: true },
+      [headless, 'open PR exists', atomic[0]],
+      ['/ship-it'],
+    ],
+    [
+      'disablePublish wins over publishFromBuild',
+      'claude',
+      { publishFromBuild: true, disablePublish: true },
+      [commitOnly],
+      ['open PR exists'],
+    ],
+    ['claude skipCI', 'claude', { skipCI: true, publishFromBuild: true }, ['CI is intentionally skipped'], []],
+    ['codex default', 'codex', {}, [...atomic, 'unrelated functional changes', 'exactly ONE commit'], []],
+    ['codex disablePublish', 'codex', { disablePublish: true }, [commitOnly], []],
+    [
+      'claude steering',
+      'claude',
+      { steering: steering('prefer the simpler fix') },
+      ['## Operator guidance (steering)', 'prefer the simpler fix'],
+      [],
+    ],
+    [
+      'codex steering',
+      'codex',
+      { steering: steering('watch out for the flaky test') },
+      ['## Operator guidance (steering)', 'watch out for the flaky test'],
+      [],
+    ],
+  ])('%s', async (_name, route, opts, present, absent) => {
+    const { router, stub } = stubbed({ build_claude: [{ output: 'done' }], build_codex: [{ output: 'done' }] });
+    const { result } = await build(7, { route, router, ...opts });
 
     expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('Do NOT push, do NOT open a pull request');
-    expect(prompt).not.toContain('/ship-it');
-    expect(prompt).not.toContain('ready-for-review PR');
+    const prompt = lastPrompt(stub);
+    for (const text of present) expect(prompt).toContain(text);
+    for (const text of absent) expect(prompt).not.toContain(text);
   });
 
-  it('claude route with publishFromBuild sends the publish prompt without a slash command prefix', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-509.md');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'ready for review' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(509),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/509-normal',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      publishFromBuild: true,
-    });
+  it.each([undefined, 'pinned-model'])('resolves the build model with modelOverride=%s', async (modelOverride) => {
+    const { router, stub } = stubbed({ build_claude: [{ output: 'claude output' }] });
+    const { result } = await build(80, { router, modelOverride });
 
     expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('Run fully autonomously in headless mode for issue #509, BUILD phase.');
-    expect(prompt).toContain('open PR exists');
-    expect(prompt).not.toContain('/ship-it');
-  });
-
-  it('codex route + disablePublish: true keeps the already commit-only prompt unchanged', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-510.md');
-    const { router, stub } = setup.router(models, routes, { build_codex: [{ output: 'committed' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(510),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/510-codex-local-only',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      disablePublish: true,
-    });
-
-    expect(result.ok).toBe(true);
-    expect(stub.calls[stub.calls.length - 1].prompt).toContain('Do NOT push, do NOT open a pull request');
-  });
-});
-
-describe('buildPhase atomic commit policy', () => {
-  it('codex route renders the atomic policy', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-538-codex.md');
-    await writeFile(specPath, '# Frozen spec 538\nDo the thing.\n');
-    const { router, stub } = setup.router(models, routes, { build_codex: [{ output: 'committed' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(538),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/538-atomic-codex',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-    });
-
-    expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('Commit atomically');
-    expect(prompt).toContain('independently testable functional change');
-    expect(prompt).toContain('unrelated functional changes');
-    expect(prompt).toContain('exactly ONE commit');
-  });
-
-  it('claude route + disablePublish renders the atomic policy', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-538-claude-disable-publish.md');
-    await writeFile(specPath, '# Frozen spec 538\nDo the thing.\n');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'committed' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(538),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/538-atomic-claude-disable-publish',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      disablePublish: true,
-    });
-
-    expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('Commit atomically');
-    expect(prompt).toContain('independently testable functional change');
-  });
-
-  it('claude publish route renders the atomic policy', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-538-claude-publish.md');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'ready for review' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(538),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/538-atomic-claude-publish',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      publishFromBuild: true,
-    });
-
-    expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('Run fully autonomously in headless mode for issue #538, BUILD phase.');
-    expect(prompt).toContain('Commit atomically');
-    expect(prompt).not.toContain('/ship-it');
-  });
-
-  it('local-small prompt keeps single-slice one-commit behavior', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-538-local-small.md');
-    await writeFile(specPath, '# Frozen spec 538\nDo the small thing.\n');
-    const stub = new StubModelExecutor({ scripts: { build_codex: [{ output: 'codex output' }] } });
-    const router = new ModelRouter(models, routes, false, stub, false, false);
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(538),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/538-atomic-local-small',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      localOnly: true,
-    });
-
-    expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('Create exactly one git commit.');
-    expect(prompt).not.toContain('Commit atomically');
-  });
-});
-
-describe('buildPhase modelOverride', () => {
-  it('uses the default tier-order model when no modelOverride is given', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-80.md');
-    const { router, stub } = setup.router(models, routes, {
-      build_claude: [{ output: 'claude output' }],
-    });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(80),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/80-add-model-override',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-    });
-
-    expect(result.ok).toBe(true);
-    expect(stub.calls[0].model).toBe(router.resolveAll('build_claude')[0]);
-  });
-
-  it('pins the build model via modelOverride, bypassing default tier order', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-81.md');
-    const { router, stub } = setup.router(models, routes, {
-      build_claude: [{ output: 'claude output' }],
-    });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(81),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/81-add-model-override',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      modelOverride: 'pinned-model',
-    });
-
-    expect(result.ok).toBe(true);
-    expect(stub.calls[0].model).toBe('pinned-model');
+    expect(stub.calls[0].model).toBe(modelOverride ?? router.resolveAll('build_claude')[0]);
   });
 });
 
 describe('buildPhase sandbox', () => {
-  it('logs the sandbox start event and forwards the policy + onSandboxEvent to router.run', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-91.md');
-    const sandbox: SandboxPolicy = {
-      runtime: 'sandbox-exec',
-      worktree,
-      writablePaths: [worktree],
-      writableFilePrefixes: [],
-      allowHosts: [],
-      cpuMs: 300_000,
-      memMb: 4096,
-    };
-    const captured: { options?: any } = {};
-    const fakeRouter = {
-      run: async (_task: string, _prompt: string, options: any) => {
-        captured.options = options;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(91),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/91-sandbox',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: (type, msg) => {
-        logs.push({ type, msg });
-      },
-      sandbox,
+  it('logs the deny-all sandbox start event and forwards the policy + onSandboxEvent to router.run', async () => {
+    const { router, seen } = fakeRouter();
+    let sandbox: SandboxPolicy | undefined;
+    const { result, logs } = await build(91, (worktree) => {
+      sandbox = sandboxPolicy(worktree, []);
+      return { router, sandbox };
     });
 
     expect(result.ok).toBe(true);
     expect(logs).toContainEqual({ type: 'sandbox', msg: 'containment active (runtime sandbox-exec, net deny-all)' });
-    expect(captured.options.sandbox).toBe(sandbox);
-    expect(typeof captured.options.onSandboxEvent).toBe('function');
-
-    captured.options.onSandboxEvent('sandbox_violation', 'Operation not permitted');
+    expect(seen.options.sandbox).toBe(sandbox);
+    seen.options.onSandboxEvent('sandbox_violation', 'Operation not permitted');
     expect(logs).toContainEqual({ type: 'sandbox_violation', msg: 'Operation not permitted' });
   });
 
   it('logs a report-only open-network sandbox start event when the policy grants allowHosts', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-93.md');
-    const sandbox: SandboxPolicy = {
-      runtime: 'sandbox-exec',
-      worktree,
-      writablePaths: [worktree],
-      writableFilePrefixes: [],
-      allowHosts: ['example.com'],
-      cpuMs: 300_000,
-      memMb: 4096,
-    };
-    const { router } = setup.router(models, routes, { build_claude: [{ output: 'claude output' }] });
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(93),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/93-sandbox-allow-list',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: (type, msg) => {
-        logs.push({ type, msg });
-      },
-      sandbox,
-    });
+    const { result, logs } = await build(93, (worktree) => ({ sandbox: sandboxPolicy(worktree, ['example.com']) }));
 
     expect(result.ok).toBe(true);
     expect(logs).toContainEqual({
@@ -560,140 +361,27 @@ describe('buildPhase sandbox', () => {
     });
     expect(logs.some((l) => l.msg.includes('allow-list'))).toBe(false);
   });
-
-  it('does not log a sandbox start event when no sandbox policy is set', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-92.md');
-    const { router } = setup.router(models, routes, { build_claude: [{ output: 'claude output' }] });
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    await buildPhase({
-      issue: workKeyFromIssue(92),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/92-no-sandbox',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: (type, msg) => {
-        logs.push({ type, msg });
-      },
-    });
-
-    expect(logs.some((l) => l.type === 'sandbox')).toBe(false);
-  });
 });
-
-describe('buildPhase steering', () => {
-  it('appends the operator guidance block to the claude route prompt when steering is passed', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-93.md');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'claude output' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(93),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/93-steering',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      steering: {
-        messages: [{ id: '1', issue: 93, text: 'prefer the simpler fix', queuedAt: '2026-01-01T00:00:00.000Z' }],
-        attachments: [],
-      },
-    });
-
-    expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('## Operator guidance (steering)');
-    expect(prompt).toContain('prefer the simpler fix');
-  });
-
-  it('appends the operator guidance block to the codex route prompt when steering is passed', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-94.md');
-    const { router, stub } = setup.router(models, routes, { build_codex: [{ output: 'codex output' }] });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(94),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/94-steering',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      steering: {
-        messages: [{ id: '1', issue: 94, text: 'watch out for the flaky test', queuedAt: '2026-01-01T00:00:00.000Z' }],
-        attachments: [],
-      },
-    });
-
-    expect(result.ok).toBe(true);
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).toContain('## Operator guidance (steering)');
-    expect(prompt).toContain('watch out for the flaky test');
-  });
-
-  it('leaves the prompt unchanged (no steering block) when no steering is passed', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-95.md');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'claude output' }] });
-
-    await buildPhase({
-      issue: workKeyFromIssue(95),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/95-no-steering',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-    });
-
-    const prompt = stub.calls[stub.calls.length - 1].prompt;
-    expect(prompt).not.toContain('## Operator guidance (steering)');
-  });
-});
-
-const sameProviderModels: ModelsConfig = { ...models, tiers: { worker: ['stub-worker', 'pinned-model'] } };
 
 describe('buildPhase failover events', () => {
-  it('emits a structured failover event when the router fails over to a different model', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-90.md');
-    const { router } = setup.router(sameProviderModels, routes, {
-      build_claude: [{ fail: 'timeout' }, { output: 'claude output' }],
-    });
-    const logCalls: Array<[string, string, ({ failoverReason?: string } | undefined)?]> = [];
+  const sameProviderModels: ModelsConfig = { ...models, tiers: { worker: ['stub-worker', 'pinned-model'] } };
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(90),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/90-failover',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: (type, msg, extra) => {
-        logCalls.push([type, msg, extra]);
-      },
-    });
+  it('emits a structured failover event when the router fails over to a different model', async () => {
+    const { router } = stubbed(
+      { build_claude: [{ fail: 'timeout' }, { output: 'claude output' }] },
+      sameProviderModels,
+    );
+    const { result, logs } = await build(90, { router });
 
     expect(result.ok).toBe(true);
-    expect(logCalls).toContainEqual(['failover', expect.stringContaining('timeout'), { failoverReason: 'timeout' }]);
+    expect(logs).toContainEqual({
+      type: 'failover',
+      msg: expect.stringContaining('timeout'),
+      extra: { failoverReason: 'timeout' },
+    });
   });
 
   it('omits the detail suffix from the failover log when the failed attempt carries no descriptive detail', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-93.md');
     let calls = 0;
     const executor = {
       async runModel() {
@@ -703,848 +391,279 @@ describe('buildPhase failover events', () => {
       },
     };
     const router = new ModelRouter(sameProviderModels, routes, false, executor as any);
-    const logCalls: Array<[string, string, ({ failoverReason?: string } | undefined)?]> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(94),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/94-no-detail-failover',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: (type, msg, extra) => {
-        logCalls.push([type, msg, extra]);
-      },
-    });
+    const { result, logs } = await build(94, { router });
 
     expect(result.ok).toBe(true);
-    const failoverLog = logCalls.find(([type]) => type === 'failover');
-    expect(failoverLog?.[1]).toMatch(/failed \(unknown\) — failed over$/);
+    expect(logs.find((l) => l.type === 'failover')?.msg).toMatch(/failed \(unknown\) — failed over$/);
   });
 });
 
-describe('buildPhase timeoutSeconds', () => {
-  it('forwards a custom timeoutSeconds to router.run instead of the 7200s default', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-95.md');
-    const captured: { options?: any } = {};
-    const fakeRouter = {
-      run: async (_task: string, _prompt: string, options: any) => {
-        captured.options = options;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
+describe('buildPhase design artifact (#422, #480)', () => {
+  clearEnv('FACTORY_CODEX', 'FACTORY_LOCAL_ONLY');
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(95),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/95-timeout',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-      timeoutSeconds: 123,
-    });
-
-    expect(result.ok).toBe(true);
-    expect(captured.options.timeoutSeconds).toBe(123);
-  });
-});
-
-describe('buildPhase design artifact receipt (#422)', () => {
-  it('logs design_artifact_received with the open-question count when a valid .design.json sits beside the spec', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-422.md');
-    await writeFile(specPath, '---\nroute: claude\n---\n# Spec\n');
-    await writeFile(
-      join(worktree, 'issue-422.design.json'),
-      JSON.stringify({
-        restatedProblem: 'x',
-        approach: { chosen: 'y', rejected: [] },
-        interfacesTouched: ['a.ts'],
-        behaviorContract: ['z'],
-        verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
-        riskBlastRadius: 'none',
-        openQuestions: ['q1', 'q2'],
-      }),
+  it('logs design_artifact_received with the open-question count and adds no grounding for a shallow artifact', async () => {
+    const { router, seen } = fakeRouter();
+    const { result, logs } = await build(
+      422,
+      { router },
+      { spec: '---\nroute: claude\n---\n# Spec\n', design: { ...shallowDesign, openQuestions: ['q1', 'q2'] } },
     );
-    const fakeRouter = {
-      run: async () => ({ model: 'fake-model', output: 'done', exitCode: 0, attempts: [] }),
-    } as any;
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(422),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/422-design-artifact',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: (type, msg) => logs.push({ type, msg }),
-    });
 
     expect(result.ok).toBe(true);
-    const receipt = logs.find((l) => l.type === 'design_artifact_received');
-    expect(receipt?.msg).toContain('open questions: 2');
+    expect(logs.find((l) => l.type === 'design_artifact_received')?.msg).toContain('open questions: 2');
+    expect(seen.prompt).not.toContain('## Design grounding');
   });
 
-  it('injects the design grounding block into the claude worker prompt for a deepened .design.json', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-480.md');
-    await writeFile(specPath, '---\nroute: claude\n---\n# Spec\n');
-    await writeFile(
-      join(worktree, 'issue-480.design.json'),
-      JSON.stringify({
-        restatedProblem: 'x',
-        approach: { chosen: 'y', rejected: [] },
-        interfacesTouched: ['a.ts'],
-        targetTypes: [{ name: 'Foo', file: 'a.ts', kind: 'changed' }],
-        signatures: [{ symbol: 'doThing', file: 'a.ts', signature: '(x: string) => void' }],
-        callGraph: [{ from: 'buildPhase', to: 'doThing' }],
-        behaviorContract: ['z'],
-        verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
-        riskBlastRadius: 'none',
-        openQuestions: [],
-      }),
-    );
-    const captured: { prompt?: string } = {};
-    const fakeRouter = {
-      run: async (_task: string, prompt: string) => {
-        captured.prompt = prompt;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(480),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/480-design-grounding',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-    });
-
-    expect(result.ok).toBe(true);
-    expect(captured.prompt).toContain('## Design grounding (from the frozen PLAN artifact)');
-    expect(captured.prompt).toContain('(x: string) => void');
-  });
-
-  it('injects the design grounding block into the codex worker prompt for a deepened .design.json', async () => {
-    const prevFactoryCodex = process.env.FACTORY_CODEX;
-    const prevLocalOnly = process.env.FACTORY_LOCAL_ONLY;
-    delete process.env.FACTORY_CODEX;
-    delete process.env.FACTORY_LOCAL_ONLY;
-
-    try {
-      const worktree = await setup.worktree('build-phase-test-');
-      const specPath = join(worktree, 'issue-481.md');
-      await writeFile(specPath, '---\nroute: codex\n---\n# Spec\n');
-      await writeFile(
-        join(worktree, 'issue-481.design.json'),
-        JSON.stringify({
-          restatedProblem: 'x',
-          approach: { chosen: 'y', rejected: [] },
-          interfacesTouched: ['a.ts'],
-          targetTypes: [{ name: 'Foo', file: 'a.ts', kind: 'changed' }],
-          signatures: [{ symbol: 'doThing', file: 'a.ts', signature: '(x: string) => void' }],
-          callGraph: [{ from: 'buildPhase', to: 'doThing' }],
-          behaviorContract: ['z'],
-          verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
-          riskBlastRadius: 'none',
-          openQuestions: [],
-        }),
+  it.each(['claude', 'codex'] as const)(
+    'injects the design grounding block into the %s worker prompt',
+    async (route) => {
+      const { router, stub } = stubbed({ build_claude: [{ output: 'done' }], build_codex: [{ output: 'done' }] });
+      const { result } = await build(
+        480,
+        { route, router },
+        { spec: `---\nroute: ${route}\n---\n# Spec\n`, design: deepDesign },
       );
-      const { router, stub } = setup.router(models, routes, { build_codex: [{ output: 'codex output' }] });
-
-      const result = await buildPhase({
-        issue: workKeyFromIssue(481),
-        repo: 'on-par/software-factory',
-        worktree,
-        specPath,
-        branch: 'ship-it/481-design-grounding-codex',
-        route: 'codex',
-        router,
-        constitution: null,
-        log: () => {},
-      });
 
       expect(result.ok).toBe(true);
-      const prompt = stub.calls[stub.calls.length - 1].prompt;
-      expect(prompt).toContain('## Design grounding (from the frozen PLAN artifact)');
-      expect(prompt).toContain('(x: string) => void');
-    } finally {
-      if (prevFactoryCodex === undefined) delete process.env.FACTORY_CODEX;
-      else process.env.FACTORY_CODEX = prevFactoryCodex;
-      if (prevLocalOnly === undefined) delete process.env.FACTORY_LOCAL_ONLY;
-      else process.env.FACTORY_LOCAL_ONLY = prevLocalOnly;
-    }
-  });
-
-  it('does not include the design grounding heading for a pre-#480 (shallow) .design.json', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-482.md');
-    await writeFile(specPath, '---\nroute: claude\n---\n# Spec\n');
-    await writeFile(
-      join(worktree, 'issue-482.design.json'),
-      JSON.stringify({
-        restatedProblem: 'x',
-        approach: { chosen: 'y', rejected: [] },
-        interfacesTouched: ['a.ts'],
-        behaviorContract: ['z'],
-        verificationPlan: [{ command: 'npm test', passWhen: 'green' }],
-        riskBlastRadius: 'none',
-        openQuestions: [],
-      }),
-    );
-    const captured: { prompt?: string } = {};
-    const fakeRouter = {
-      run: async (_task: string, prompt: string) => {
-        captured.prompt = prompt;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(482),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/482-shallow-design',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-    });
-
-    expect(result.ok).toBe(true);
-    expect(captured.prompt).not.toContain('## Design grounding');
-  });
-
-  it('does not log design_artifact_received and still succeeds when no .design.json exists', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-426.md');
-    await writeFile(specPath, '---\nroute: claude\n---\n# Spec\n');
-    const fakeRouter = {
-      run: async () => ({ model: 'fake-model', output: 'done', exitCode: 0, attempts: [] }),
-    } as any;
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(426),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/426-no-design-artifact',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: (type, msg) => logs.push({ type, msg }),
-    });
-
-    expect(result.ok).toBe(true);
-    expect(logs.some((l) => l.type === 'design_artifact_received')).toBe(false);
-  });
+      expect(lastPrompt(stub)).toContain('## Design grounding (from the frozen PLAN artifact)');
+      expect(lastPrompt(stub)).toContain('(x: string) => void');
+    },
+  );
 });
 
-describe('buildPhase appPort', () => {
-  let prevFactoryHeadless: string | undefined;
+describe('buildPhase router options and appPort', () => {
+  clearEnv('FACTORY_HEADLESS');
 
-  beforeEach(() => {
-    prevFactoryHeadless = process.env.FACTORY_HEADLESS;
-    delete process.env.FACTORY_HEADLESS;
-  });
+  it.each(['codex', 'claude'] as const)(
+    'injects laneEnv and the port prompt block on the %s route when appPort is set',
+    async (route) => {
+      const { router, seen } = fakeRouter();
+      const { result } = await build(96, { route, router, appPort: 3142 });
 
-  afterEach(() => {
-    if (prevFactoryHeadless === undefined) delete process.env.FACTORY_HEADLESS;
-    else process.env.FACTORY_HEADLESS = prevFactoryHeadless;
-  });
+      expect(result.ok).toBe(true);
+      expect(seen.options.env).toEqual({
+        FACTORY_HEADLESS: '1',
+        PLAYWRIGHT_HEADLESS: '1',
+        PORT: '3142',
+        FACTORY_APP_PORT: '3142',
+        FACTORY_BASE_URL: 'http://127.0.0.1:3142',
+      });
+      for (const text of ['http://127.0.0.1:3142', '--strictPort', '## Headless e2e', '--headed']) {
+        expect(seen.prompt).toContain(text);
+      }
+    },
+  );
 
-  it('injects laneEnv and the port prompt block on the codex route when appPort is set', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-96.md');
-    const captured: { options?: any; prompt?: string } = {};
-    const fakeRouter = {
-      run: async (_task: string, prompt: string, options: any) => {
-        captured.options = options;
-        captured.prompt = prompt;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(96),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/96-appport',
-      route: 'codex',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-      appPort: 3142,
-    });
+  it('uses appBaseUrl as FACTORY_BASE_URL while FACTORY_APP_PORT stays the raw port', async () => {
+    const { router, seen } = fakeRouter();
+    const { result } = await build(99, { router, appPort: 3142, appBaseUrl: 'http://ship-it-99.factory.localhost' });
 
     expect(result.ok).toBe(true);
-    expect(captured.options.env).toEqual({
-      FACTORY_HEADLESS: '1',
-      PLAYWRIGHT_HEADLESS: '1',
-      PORT: '3142',
-      FACTORY_APP_PORT: '3142',
-      FACTORY_BASE_URL: 'http://127.0.0.1:3142',
-    });
-    expect(captured.prompt).toContain('3142');
-    expect(captured.prompt).toContain('http://127.0.0.1:3142');
-    expect(captured.prompt).toContain('--strictPort');
-    expect(captured.prompt).toContain('## Headless e2e');
-    expect(captured.prompt).toContain('--headed');
-  });
-
-  it('injects laneEnv and the port prompt block on the claude route when appPort is set', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-97.md');
-    const captured: { options?: any; prompt?: string } = {};
-    const fakeRouter = {
-      run: async (_task: string, prompt: string, options: any) => {
-        captured.options = options;
-        captured.prompt = prompt;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(97),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/97-appport',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-      appPort: 3142,
-    });
-
-    expect(result.ok).toBe(true);
-    expect(captured.options.env).toEqual({
-      FACTORY_HEADLESS: '1',
-      PLAYWRIGHT_HEADLESS: '1',
-      PORT: '3142',
-      FACTORY_APP_PORT: '3142',
-      FACTORY_BASE_URL: 'http://127.0.0.1:3142',
-    });
-    expect(captured.prompt).toContain('3142');
-    expect(captured.prompt).toContain('http://127.0.0.1:3142');
-    expect(captured.prompt).toContain('--strictPort');
-    expect(captured.prompt).toContain('## Headless e2e');
-    expect(captured.prompt).toContain('--headed');
-  });
-
-  it('reaches the executor env as FACTORY_BASE_URL while FACTORY_APP_PORT stays the raw port, and the prompt mentions the stable URL', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-99.md');
-    const captured: { options?: any; prompt?: string } = {};
-    const fakeRouter = {
-      run: async (_task: string, prompt: string, options: any) => {
-        captured.options = options;
-        captured.prompt = prompt;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(99),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/99-appbaseurl',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-      appPort: 3142,
-      appBaseUrl: 'http://ship-it-99.factory.localhost',
-    });
-
-    expect(result.ok).toBe(true);
-    expect(captured.options.env).toEqual({
+    expect(seen.options.env).toEqual({
       FACTORY_HEADLESS: '1',
       PLAYWRIGHT_HEADLESS: '1',
       PORT: '3142',
       FACTORY_APP_PORT: '3142',
       FACTORY_BASE_URL: 'http://ship-it-99.factory.localhost',
     });
-    expect(captured.prompt).toContain('http://ship-it-99.factory.localhost');
-    expect(captured.prompt).toContain('via the factory proxy');
+    expect(seen.prompt).toContain('http://ship-it-99.factory.localhost');
+    expect(seen.prompt).toContain('via the factory proxy');
   });
 
-  it('forwards onPgid to router.run options', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-96b.md');
-    const captured: { options?: any } = {};
-    const fakeRouter = {
-      run: async (_task: string, _prompt: string, options: any) => {
-        captured.options = options;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
+  it('forwards timeoutSeconds and onPgid, carries headless-only env, and logs no sandbox or design receipt by default', async () => {
+    const { router, seen } = fakeRouter();
     const onPgid = () => {};
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(96),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/96-onpgid',
-      route: 'codex',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-      onPgid,
-    });
+    const { result, logs } = await build(98, { router, timeoutSeconds: 123, onPgid }, { spec: '# Spec\n' });
 
     expect(result.ok).toBe(true);
-    expect(captured.options.onPgid).toBe(onPgid);
-  });
-
-  it('carries headless-only env and no port prompt block when appPort is unset', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-98.md');
-    const captured: { options?: any; prompt?: string } = {};
-    const fakeRouter = {
-      run: async (_task: string, prompt: string, options: any) => {
-        captured.options = options;
-        captured.prompt = prompt;
-        return { model: 'fake-model', output: 'done', exitCode: 0, attempts: [] };
-      },
-    } as any;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(98),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/98-no-appport',
-      route: 'claude',
-      router: fakeRouter,
-      constitution: null,
-      log: () => {},
-    });
-
-    expect(result.ok).toBe(true);
-    expect(captured.options.env).toEqual({ FACTORY_HEADLESS: '1', PLAYWRIGHT_HEADLESS: '1' });
-    expect(captured.prompt).not.toContain('Assigned app port');
-    expect(captured.prompt).toContain('## Headless e2e');
+    expect(seen.options.timeoutSeconds).toBe(123);
+    expect(seen.options.onPgid).toBe(onPgid);
+    expect(seen.options.env).toEqual({ FACTORY_HEADLESS: '1', PLAYWRIGHT_HEADLESS: '1' });
+    expect(seen.prompt).not.toContain('Assigned app port');
+    expect(seen.prompt).toContain('## Headless e2e');
+    expect(logs.some((l) => l.type === 'sandbox' || l.type === 'design_artifact_received')).toBe(false);
   });
 });
 
 describe('buildPhase cross-harness failover', () => {
-  const failoverModels = stubModelsConfig(
-    {
-      'codex-a': stubModel({
-        provider: 'openai',
-        tier: 'worker',
-        capabilities: ['codex'],
-        codex: true,
-        harness: 'codex-cli',
-      }),
-      'codex-b': stubModel({
-        provider: 'openai',
-        tier: 'worker',
-        capabilities: ['codex'],
-        codex: true,
-        harness: 'codex-cli',
-      }),
-      'claude-sonnet-5': stubModel({ provider: 'anthropic', tier: 'worker', harness: 'claude-cli' }),
-    },
-    { worker: ['codex-a', 'codex-b', 'claude-sonnet-5'] },
-  );
-  const failoverRoutes: RoutesConfig = {
-    version: 1,
-    routes: {
-      build_codex: { tier: 'worker', description: 'stub', requires: 'codex' },
-      build_claude: { tier: 'worker', description: 'stub', requires: 'claude' },
-    },
-  };
-
   async function runPinned(fail: 'local_auth' | 'usage_cap') {
-    const worktree = await setup.worktree('build-phase-test-');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail }, { fail }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const logCalls: string[] = [];
-    const run = buildPhase({
-      issue: workKeyFromIssue(2510),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath: join(worktree, 'issue-2510.md'),
-      branch: 'factory/2510-pinned',
-      route: 'codex',
-      router,
-      constitution: null,
-      modelOverride: 'codex-a',
-      pinnedModel: true,
-      log: (type) => {
-        logCalls.push(type);
-      },
-    });
-    return { run, stub, logCalls };
+    const { router, stub } = stubbed(
+      { build_codex: [{ fail }, { fail }], build_claude: [{ output: 'claude output' }] },
+      failoverModels,
+      failoverRoutes,
+    );
+    const { run, logs } = await start(2510, { route: 'codex', router, modelOverride: 'codex-a', pinnedModel: true });
+    return { run, stub, types: () => logs.map((l) => l.type) };
   }
 
+  const failover = (
+    scripts: StubModelExecutorOptions['scripts'] = QUOTA_THEN_CLAUDE,
+    m: ModelsConfig = failoverModels,
+  ) => stubbed(scripts, m, failoverRoutes);
+
   it('a pinned codex build that fails local_auth parks instead of crossing to claude (#2510)', async () => {
-    const { run, stub, logCalls } = await runPinned('local_auth');
+    const { run, stub, types } = await runPinned('local_auth');
     await expect(run).rejects.toMatchObject({ reason: 'local_auth' });
     expect(stub.calls.some((c) => c.task === 'build_claude')).toBe(false);
-    expect(logCalls).not.toContain('worker_failover');
+    expect(types()).not.toContain('worker_failover');
   });
 
   it('a pinned codex build still fails over to claude on usage_cap (#367, #2510)', async () => {
-    const { run, stub, logCalls } = await runPinned('usage_cap');
-    const result = await run;
-    expect(result.route).toBe('claude');
+    const { run, stub, types } = await runPinned('usage_cap');
+    expect((await run).route).toBe('claude');
     expect(stub.calls.some((c) => c.task === 'build_claude')).toBe(true);
-    expect(logCalls).toContain('worker_failover');
+    expect(types()).toContain('worker_failover');
   });
 
   it('continues a codex build on claude when every codex worker is quota-exhausted', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const logCalls: Array<[string, string, ({ failoverReason?: string } | undefined)?]> = [];
+    const { router, stub } = failover();
+    const { result, logs } = await build(367, { route: 'codex', router });
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: (type, msg, extra) => {
-        logCalls.push([type, msg, extra]);
-      },
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.model).toBe('claude-sonnet-5');
-    expect(result.route).toBe('claude');
-    expect(result.failoverReason).toBe('usage_cap');
+    expect(result).toMatchObject({ ok: true, model: 'claude-sonnet-5', route: 'claude', failoverReason: 'usage_cap' });
     expect(stub.calls.map((c) => ({ model: c.model, task: c.task }))).toEqual([
       { model: 'codex-a', task: 'build_codex' },
       { model: 'claude-sonnet-5', task: 'build_claude' },
     ]);
-    expect(logCalls).toContainEqual([
-      'worker_failover',
-      expect.stringMatching(
+    expect(logs).toContainEqual({
+      type: 'worker_failover',
+      msg: expect.stringMatching(
         /^Codex build workers exhausted \(usage_cap\) — continuing on claude: from_model=codex-a to_model=claude-sonnet-5 from_route=build_codex to_route=build_claude reason=usage_cap$/,
       ),
-      { failoverReason: 'usage_cap' },
-    ]);
+      extra: { failoverReason: 'usage_cap' },
+    });
   });
 
   it.each(['usage_cap', 'rate_limit', 'timeout', 'unavailable', 'local_auth'] as const)(
     'continues a Claude build on Codex when the Claude provider fails with %s',
     async (failure) => {
-      const worktree = await setup.worktree('build-phase-test-');
-      const specPath = join(worktree, 'issue-368.md');
-      await writeFile(specPath, '# Frozen spec\nImplement the bounded change.\n');
-      const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-        build_claude:
-          failure === 'rate_limit' ? [{ fail: failure }, { fail: failure }, { fail: failure }] : [{ fail: failure }],
+      const attempts = failure === 'rate_limit' ? 3 : 1;
+      const { router, stub } = failover({
+        build_claude: Array.from({ length: attempts }, () => ({ fail: failure })),
         build_codex: [{ output: 'codex output' }],
       });
-
-      const result = await buildPhase({
-        issue: workKeyFromIssue(368),
-        repo: 'on-par/software-factory',
-        worktree,
-        specPath,
-        branch: 'ship-it/368-cross-harness-build-failover',
-        route: 'claude',
-        router,
-        constitution: null,
-        log: () => {},
-        codexFallbackModel: 'codex-a',
-      });
+      const { result } = await build(
+        368,
+        { router, codexFallbackModel: 'codex-a' },
+        { spec: '# Frozen spec\nImplement the bounded change.\n' },
+      );
 
       expect(result).toMatchObject({ ok: true, model: 'codex-a' });
       expect(stub.calls.map((call) => ({ model: call.model, task: call.task }))).toEqual([
-        ...(failure === 'rate_limit'
-          ? [
-              { model: 'claude-sonnet-5', task: 'build_claude' },
-              { model: 'claude-sonnet-5', task: 'build_claude' },
-              { model: 'claude-sonnet-5', task: 'build_claude' },
-            ]
-          : [{ model: 'claude-sonnet-5', task: 'build_claude' }]),
+        ...Array.from({ length: attempts }, () => ({ model: 'claude-sonnet-5', task: 'build_claude' })),
         { model: 'codex-a', task: 'build_codex' },
       ]);
     },
   );
 
   it('rethrows rate_limit to the phase boundary when crossProviderLadder is false', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-3977.md');
-    await writeFile(specPath, '# Frozen spec 3977\nDo the bounded change.\n');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
+    const { router, stub } = failover({
       build_claude: [{ fail: 'rate_limit' }, { fail: 'rate_limit' }, { fail: 'rate_limit' }],
       build_codex: [{ output: 'codex output' }],
     });
-    const logCalls: string[] = [];
+    const { run, logs } = await start(3977, { router, crossProviderLadder: false }, { spec: '# Frozen spec 3977\n' });
 
-    await expect(
-      buildPhase({
-        issue: workKeyFromIssue(3977),
-        repo: 'on-par/software-factory',
-        worktree,
-        specPath,
-        branch: 'ship-it/3977-provider-ladder-rate-limit',
-        route: 'claude',
-        router,
-        constitution: null,
-        crossProviderLadder: false,
-        log: (type) => {
-          logCalls.push(type);
-        },
-      }),
-    ).rejects.toMatchObject({ reason: 'rate_limit' });
-
+    await expect(run).rejects.toMatchObject({ reason: 'rate_limit' });
     expect(stub.calls.some((c) => c.task === 'build_codex')).toBe(false);
-    expect(logCalls).not.toContain('worker_failover');
+    expect(logs.some((l) => l.type === 'worker_failover')).toBe(false);
   });
 
-  it('codex→claude quota failover with disablePublish: true sends the commit-only prompt, not /ship-it', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-508.md');
-    await writeFile(specPath, '# Frozen spec 508\nDo the thing.\n');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
+  it.each<[string, Partial<BuildOpts>, string, string]>([
+    ['is commit-only by default', {}, 'Do NOT push, do NOT open a pull request', 'open PR exists'],
+    [
+      'stays commit-only with disablePublish',
+      { disablePublish: true },
+      'Do NOT push, do NOT open a pull request',
+      '/ship-it',
+    ],
+    [
+      'sends the publish prompt when publishFromBuild is true',
+      { publishFromBuild: true },
+      'open PR exists',
+      '/ship-it',
+    ],
+  ])('codex→claude failover %s', async (_name, opts, present, absent) => {
+    const { router, stub } = failover();
+    const { result } = await build(
+      1867,
+      { route: 'codex', router, ...opts },
+      { spec: '# Frozen spec 1867\nDo the thing.\n' },
+    );
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(508),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/508-local-only-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      disablePublish: true,
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.model).toBe('claude-sonnet-5');
-    const claudeCall = stub.calls.find((c) => c.task === 'build_claude');
-    expect(claudeCall?.prompt).toContain('Do NOT push, do NOT open a pull request');
-    expect(claudeCall?.prompt).not.toContain('/ship-it');
+    expect(result).toMatchObject({ ok: true, model: 'claude-sonnet-5' });
+    const prompt = stub.calls.find((c) => c.task === 'build_claude')?.prompt;
+    expect(prompt).toContain(present);
+    expect(prompt).not.toContain(absent);
   });
 
-  it('tags the claude fallback run with retryCause: failover on the cost row', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
+  it.each([
+    ['tags the claude fallback run with retryCause: failover', QUOTA_THEN_CLAUDE, 'build_claude', 'failover'],
+    [
+      'passes no retryCause for a plain build run',
+      { build_codex: [{ output: 'codex output' }] },
+      'build_codex',
+      undefined,
+    ],
+  ])('%s on the cost row', async (_name, scripts, task, retryCause) => {
+    const { router } = failover(scripts);
     const costRows: Array<{ task: string; retryCause?: string }> = [];
     router.setCostSink((entry) => costRows.push(entry));
-
-    await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-    });
+    await build(367, { route: 'codex', router });
 
     expect(costRows).toHaveLength(1);
-    expect(costRows[0].task).toBe('build_claude');
-    expect(costRows[0].retryCause).toBe('failover');
-  });
-
-  it('passes no retryCause on the cost row for a plain, non-fallback build run', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ output: 'codex output' }],
-    });
-    const costRows: Array<{ task: string; retryCause?: string }> = [];
-    router.setCostSink((entry) => costRows.push(entry));
-
-    await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-    });
-
-    expect(costRows).toHaveLength(1);
-    expect(costRows[0].task).toBe('build_codex');
-    expect('retryCause' in costRows[0]).toBe(false);
+    expect(costRows[0].task).toBe(task);
+    expect(costRows[0].retryCause).toBe(retryCause);
+    expect('retryCause' in costRows[0]).toBe(retryCause !== undefined);
   });
 
   it('continues a codex build on claude when every codex worker is rate-limited', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const stub = new StubModelExecutor({
-      scripts: {
+    const { router } = failover(
+      {
         build_codex: [{ fail: 'rate_limit' }, { fail: 'rate_limit' }, { fail: 'rate_limit' }],
         build_claude: [{ output: 'claude output' }],
       },
-    });
-    const rateLimitModels: ModelsConfig = {
-      ...failoverModels,
-      failover: { ...failoverModels.failover, maxRetries: 0 },
-    };
-    const router = new ModelRouter(rateLimitModels, failoverRoutes, false, stub);
-    const logCalls: Array<[string, string, ({ failoverReason?: string } | undefined)?]> = [];
+      { ...failoverModels, failover: { ...failoverModels.failover, maxRetries: 0 } },
+    );
+    const { result, logs } = await build(367, { route: 'codex', router });
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: (type, msg, extra) => {
-        logCalls.push([type, msg, extra]);
-      },
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.model).toBe('claude-sonnet-5');
-    expect(logCalls.some(([type]) => type === 'worker_failover')).toBe(true);
+    expect(result).toMatchObject({ ok: true, model: 'claude-sonnet-5' });
+    expect(logs.some((l) => l.type === 'worker_failover')).toBe(true);
   });
 
   it('does not swap harnesses for a non-quota failure — the lane still parks', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
+    const { router, stub } = failover({
       build_codex: [{ fail: 'error' }, { fail: 'error' }],
       build_claude: [{ output: 'claude output' }],
     });
-    const logCalls: Array<[string, string, ({ failoverReason?: string } | undefined)?]> = [];
+    const { run, logs } = await start(367, { route: 'codex', router });
 
-    await expect(
-      buildPhase({
-        issue: workKeyFromIssue(367),
-        repo: 'on-par/software-factory',
-        worktree,
-        specPath,
-        branch: 'ship-it/367-cross-harness-build-failover',
-        route: 'codex',
-        router,
-        constitution: null,
-        log: (type, msg, extra) => {
-          logCalls.push([type, msg, extra]);
-        },
-      }),
-    ).rejects.toThrow(/All models failed for task 'build_codex'/);
-
+    await expect(run).rejects.toThrow(/All models failed for task 'build_codex'/);
     expect(stub.calls.some((c) => c.task === 'build_claude')).toBe(false);
-    expect(logCalls.some(([type]) => type === 'worker_failover')).toBe(false);
+    expect(logs.some((l) => l.type === 'worker_failover')).toBe(false);
   });
 
   it('re-throws when the claude fallback re-run itself fails', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ fail: 'error' }, { fail: 'error' }],
-    });
+    const { router } = failover({ ...QUOTA_THEN_CLAUDE, build_claude: [{ fail: 'error' }, { fail: 'error' }] });
+    const { run } = await start(367, { route: 'codex', router });
 
-    await expect(
-      buildPhase({
-        issue: workKeyFromIssue(367),
-        repo: 'on-par/software-factory',
-        worktree,
-        specPath,
-        branch: 'ship-it/367-cross-harness-build-failover',
-        route: 'codex',
-        router,
-        constitution: null,
-        log: () => {},
-      }),
-    ).rejects.toThrow(/All models failed for task 'build_claude'/);
+    await expect(run).rejects.toThrow(/All models failed for task 'build_claude'/);
   });
 
   it('autoFailover.enabled: false rethrows the quota error without touching claude', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const logCalls: Array<[string, string]> = [];
+    const { router, stub } = failover();
+    const { run, logs } = await start(367, { route: 'codex', router, autoFailover: { enabled: false } });
 
-    await expect(
-      buildPhase({
-        issue: workKeyFromIssue(367),
-        repo: 'on-par/software-factory',
-        worktree,
-        specPath,
-        branch: 'ship-it/367-cross-harness-build-failover',
-        route: 'codex',
-        router,
-        constitution: null,
-        log: (type, msg) => {
-          logCalls.push([type, msg]);
-        },
-        autoFailover: { enabled: false },
-      }),
-    ).rejects.toThrow(/Usage cap \(usage_cap\).* task 'build_codex'/);
-
+    await expect(run).rejects.toThrow(/Usage cap \(usage_cap\).* task 'build_codex'/);
     expect(stub.calls.every((c) => c.task === 'build_codex')).toBe(true);
-    expect(logCalls.some(([type]) => type === 'worker_failover')).toBe(false);
+    expect(logs.some((l) => l.type === 'worker_failover')).toBe(false);
   });
 
   it('autoFailover.enabled: true calls onQuotaExhausted exactly once with provider and reason', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
+    const { router } = failover();
     const quota: Array<{ provider: string; reason: string }> = [];
-    const onQuotaExhausted = async (info: { provider: string; reason: string }) => void quota.push(info);
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
+    const { result } = await build(367, {
       route: 'codex',
       router,
-      constitution: null,
-      log: () => {},
-      autoFailover: { enabled: true, onQuotaExhausted },
+      autoFailover: { enabled: true, onQuotaExhausted: async (info) => void quota.push(info) },
     });
 
     expect(result.ok).toBe(true);
@@ -1552,303 +671,109 @@ describe('buildPhase cross-harness failover', () => {
   });
 
   it('still completes the claude fallback when onQuotaExhausted itself throws', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const logCalls: Array<[string, string]> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: (type, msg) => {
-        logCalls.push([type, msg]);
-      },
-      autoFailover: {
-        enabled: true,
-        onQuotaExhausted: async () => {
-          throw new Error('breaker file write failed');
-        },
-      },
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.model).toBe('claude-sonnet-5');
-    expect(logCalls.some(([type, msg]) => type === 'warn' && msg.includes('breaker file write failed'))).toBe(true);
-  });
-
-  it('routes to a fallbackModel when it is an available build_claude worker', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const modelsWithSecondClaude: ModelsConfig = {
-      ...failoverModels,
-      models: {
-        ...failoverModels.models,
-        'claude-haiku': stubModel({ provider: 'anthropic', tier: 'worker', harness: 'claude-cli' }),
-      },
-      tiers: { worker: ['codex-a', 'codex-b', 'claude-haiku', 'claude-sonnet-5'] },
+    const { router } = failover();
+    const onQuotaExhausted = async () => {
+      throw new Error('breaker file write failed');
     };
-    const { router, stub } = setup.router(modelsWithSecondClaude, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
+    const { result, logs } = await build(367, {
       route: 'codex',
       router,
-      constitution: null,
-      log: () => {},
-      autoFailover: { enabled: true, fallbackModel: 'claude-haiku' },
+      autoFailover: { enabled: true, onQuotaExhausted },
     });
 
-    expect(result.ok).toBe(true);
-    expect(result.model).toBe('claude-haiku');
-    expect(stub.calls.at(-1)).toMatchObject({ model: 'claude-haiku', task: 'build_claude' });
+    expect(result).toMatchObject({ ok: true, model: 'claude-sonnet-5' });
+    expect(logs.some((l) => l.type === 'warn' && l.msg.includes('breaker file write failed'))).toBe(true);
   });
 
-  it('falls back to the default build_claude worker when fallbackModel is unknown', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-367.md');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
+  const withHaiku: ModelsConfig = {
+    ...failoverModels,
+    models: {
+      ...failoverModels.models,
+      'claude-haiku': stubModel({ provider: 'anthropic', tier: 'worker', harness: 'claude-cli' }),
+    },
+    tiers: { worker: ['codex-a', 'codex-b', 'claude-haiku', 'claude-sonnet-5'] },
+  };
 
-    const result = await buildPhase({
-      issue: workKeyFromIssue(367),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/367-cross-harness-build-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      autoFailover: { enabled: true, fallbackModel: 'nonexistent-model' },
-    });
+  it.each([
+    ['an available build_claude worker', 'claude-haiku', withHaiku, 'claude-haiku'],
+    ['unknown, falling back to the default worker', 'nonexistent-model', failoverModels, 'claude-sonnet-5'],
+  ])('routes the fallback when fallbackModel is %s', async (_name, fallbackModel, m, expected) => {
+    const { router, stub } = failover(QUOTA_THEN_CLAUDE, m);
+    const { result } = await build(367, { route: 'codex', router, autoFailover: { enabled: true, fallbackModel } });
 
-    expect(result.ok).toBe(true);
-    expect(result.model).toBe('claude-sonnet-5');
-    expect(stub.calls.at(-1)).toMatchObject({ model: 'claude-sonnet-5', task: 'build_claude' });
-  });
-
-  async function runFailover(extra: { publishFromBuild?: boolean }) {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-1867.md');
-    await writeFile(specPath, '# Frozen spec 1867\nDo the thing.\n');
-    const { router, stub } = setup.router(failoverModels, failoverRoutes, {
-      build_codex: [{ fail: 'usage_cap' }, { fail: 'usage_cap' }],
-      build_claude: [{ output: 'claude output' }],
-    });
-    const result = await buildPhase({
-      issue: workKeyFromIssue(1867),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/1867-failover',
-      route: 'codex',
-      router,
-      constitution: null,
-      log: () => {},
-      ...extra,
-    });
-    expect(result.ok).toBe(true);
-    return stub.calls.find((c) => c.task === 'build_claude')?.prompt;
-  }
-
-  it('codex→claude failover is commit-only by default', async () => {
-    const prompt = await runFailover({});
-    expect(prompt).toContain('Do NOT push, do NOT open a pull request');
-    expect(prompt).not.toContain('open PR exists');
-  });
-
-  it('codex→claude failover sends the publish prompt when publishFromBuild is true', async () => {
-    const prompt = await runFailover({ publishFromBuild: true });
-    expect(prompt).toContain('open PR exists');
+    expect(result).toMatchObject({ ok: true, model: expected });
+    expect(stub.calls.at(-1)).toMatchObject({ model: expected, task: 'build_claude' });
   });
 });
 
 describe('buildPhase lifecycle events', () => {
   it('emits started then done on the success path, validated against the shared schema', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-591.md');
-    const { router } = setup.router(models, routes, { build_claude: [{ output: 'build output' }] });
+    const { router } = stubbed({ build_claude: [{ output: 'build output' }] });
     const bus = createLifecycleBus();
     const received: any[] = [];
     bus.on((e) => received.push(e));
-
-    await buildPhase({
-      issue: workKeyFromIssue(591),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/591-lifecycle',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      bus,
-      laneId: 'lane-1',
-    });
+    const { worktree } = await build(591, { router, bus, laneId: 'lane-1' });
 
     expect(received.map((e) => ({ phase: e.phase, status: e.status }))).toEqual([
       { phase: 'build', status: 'started' },
       { phase: 'build', status: 'done' },
     ]);
-    expect(received.every((e) => e.laneId === 'lane-1')).toBe(true);
-    expect(received.every((e) => e.issueId === '591')).toBe(true);
-    expect(received.every((e) => e.worktreePath === worktree)).toBe(true);
     for (const event of received) {
+      expect(event).toMatchObject({ laneId: 'lane-1', issueId: '591', worktreePath: worktree });
       expect(() => LaneLifecycleEventSchema.parse(event)).not.toThrow();
     }
-  });
-
-  it('emits started then failed on the escalation path, with a non-empty detail', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-592.md');
-    const { router } = setup.router(models, routes, {
-      build_claude: [{ output: 'progress line\nESCALATE: the acceptance criteria are ambiguous\nmore text' }],
-    });
-    const bus = createLifecycleBus();
-    const received: any[] = [];
-    bus.on((e) => received.push(e));
-
-    await buildPhase({
-      issue: workKeyFromIssue(592),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/592-lifecycle',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      bus,
-      laneId: 'lane-1',
-    });
-
-    expect(received.map((e) => e.status)).toEqual(['started', 'failed']);
-    expect(received[1].detail.length).toBeGreaterThan(0);
   });
 });
 
 describe('buildPhase no-diff post-condition', () => {
-  const fakeRouter = (output = 'done') =>
-    ({
-      run: async () => ({ model: 'fake-model', output, exitCode: 0, attempts: [] }),
-    }) as any;
+  type DiffOpts = Parameters<typeof collectDesignDiff>[2];
+  const failMsg = (logs: LogEntry[]) => logs.find((l) => l.type === 'fail')?.msg;
 
   it('fails the build when the diff collector reports an empty diff', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-961-empty.md');
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(961),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/961-no-diff',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: (type, msg) => logs.push({ type, msg }),
+    const { result, logs } = await build(961, {
       collectDiff: async () => ({ text: '', baseRef: 'origin/main', truncated: false }),
     });
 
-    expect(result.ok).toBe(false);
-    expect(result.reason).toBe('no_diff');
-    expect(logs.find((l) => l.type === 'fail')?.msg).toMatch(/^worker produced no diff against origin\/main; no impl/);
+    expect(result).toMatchObject({ ok: false, reason: 'no_diff' });
+    expect(failMsg(logs)).toMatch(/^worker produced no diff against origin\/main; no impl/);
   });
 
   it('fails with no_diff when the slice has no changes beyond its parent base ref (#2717)', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-2717-empty.md');
-    const logs: Array<{ type: string; msg: string }> = [];
-    let receivedOpts: Parameters<typeof collectDesignDiff>[2];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(2717),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'factory/2717-slice-2',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: (type, msg) => logs.push({ type, msg }),
+    let receivedOpts: DiffOpts;
+    const { result, logs } = await build(2717, {
       parentBaseRef: 'factory/2717-slice-1',
       captureBase: async () => 'presha',
       collectDiff: async (_wt, _run, opts) => {
         receivedOpts = opts;
-        if (opts?.baseRefOverride === 'factory/2717-slice-1') {
+        if (opts?.baseRefOverride === 'factory/2717-slice-1')
           return { text: '', baseRef: opts.baseRefOverride, truncated: false };
-        }
         return { text: 'diff --git a/parent b/parent', baseRef: 'origin/main', truncated: false };
       },
     });
 
-    expect(result.ok).toBe(false);
-    expect(result.reason).toBe('no_diff');
+    expect(result).toMatchObject({ ok: false, reason: 'no_diff' });
     expect(receivedOpts).toEqual({ fallbackBaseRef: 'presha', baseRefOverride: 'factory/2717-slice-1' });
-    expect(logs.find((l) => l.type === 'fail')?.msg).toMatch(/^worker produced no diff against factory\/2717-slice-1;/);
+    expect(failMsg(logs)).toMatch(/^worker produced no diff against factory\/2717-slice-1;/);
   });
 
-  it('does not pass baseRefOverride when no parentBaseRef is given (#2717)', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-2717-default.md');
-    let receivedOpts: Parameters<typeof collectDesignDiff>[2];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(2717),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'factory/2717-default',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: () => {},
+  it('passes the captured pre-build base as fallbackBaseRef, no baseRefOverride, and succeeds on a real diff', async () => {
+    let receivedOpts: DiffOpts;
+    const { result } = await build(1162, {
       captureBase: async () => 'presha',
       collectDiff: async (_wt, _run, opts) => {
         receivedOpts = opts;
-        return { text: 'diff --git a/x b/x', baseRef: 'origin/main', truncated: false };
+        return { text: 'diff --git a/src/real.py b/src/real.py\n+implemented\n', baseRef: 'presha', truncated: false };
       },
     });
 
     expect(result.ok).toBe(true);
-    expect(receivedOpts).toBeDefined();
-    expect('baseRefOverride' in (receivedOpts ?? {})).toBe(false);
+    expect(result.reason).toBeUndefined();
+    expect(result.diffBase).toBe('presha');
+    expect(receivedOpts).toEqual({ fallbackBaseRef: 'presha' });
   });
 
   it('fails with junk_only_diff when the filtered diff is empty but excluded paths exist', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-1162-junk.md');
-    const logs: Array<{ type: string; msg: string }> = [];
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(1162),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/1162-junk-only',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: (type, msg) => logs.push({ type, msg }),
+    const { result, logs } = await build(1162, {
       collectDiff: async () => ({
         text: '',
         baseRef: 'abc123',
@@ -1857,134 +782,19 @@ describe('buildPhase no-diff post-condition', () => {
       }),
     });
 
-    expect(result.ok).toBe(false);
-    expect(result.reason).toBe('junk_only_diff');
-    const fail = logs.find((l) => l.type === 'fail');
-    expect(fail?.msg).toContain('only generated/cache files');
-    expect(fail?.msg).toContain('pkg/__pycache__/mod.cpython-311.pyc');
-  });
-
-  it('passes the captured pre-build base to the diff collector as fallbackBaseRef', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-1162-fallback.md');
-    let receivedOpts: { fallbackBaseRef?: string } | undefined;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(1162),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/1162-fallback-base',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: () => {},
-      captureBase: async () => 'presha',
-      collectDiff: async (_worktree, _run, opts) => {
-        receivedOpts = opts;
-        return { text: 'diff --git a/x b/x', baseRef: 'presha', truncated: false };
-      },
-    });
-
-    expect(result.ok).toBe(true);
-    expect(receivedOpts).toEqual({ fallbackBaseRef: 'presha' });
-    expect(result.diffBase).toBe('presha');
-  });
-
-  it('succeeds when the diff collector reports a real diff', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-961-real.md');
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(961),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/961-real-diff',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: () => {},
-      collectDiff: async () => ({ text: 'diff --git a/x b/x', baseRef: 'origin/main', truncated: false }),
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.reason).toBeUndefined();
-  });
-
-  it('passes when a real source change survives the junk filter (junk alongside real change)', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-1162-mixed.md');
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(1162),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/1162-mixed-diff',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: () => {},
-      collectDiff: async () => ({
-        text: 'diff --git a/src/real.py b/src/real.py\n+implemented\n',
-        baseRef: 'origin/main',
-        truncated: false,
-      }),
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.reason).toBeUndefined();
+    expect(result).toMatchObject({ ok: false, reason: 'junk_only_diff' });
+    expect(failMsg(logs)).toContain('only generated/cache files');
+    expect(failMsg(logs)).toContain('pkg/__pycache__/mod.cpython-311.pyc');
   });
 
   it('treats an uncollectable diff (skipReason) as a pass, not a worker failure', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-961-skip.md');
-    const logs: Array<{ type: string; msg: string }> = [];
     const skipReason = 'no base ref (tried origin/main, origin/master) — not a git checkout or no remote base';
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(961),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/961-skip-reason',
-      route: 'claude',
-      router: fakeRouter(),
-      constitution: null,
-      log: (type, msg) => logs.push({ type, msg }),
+    const { result, logs } = await build(961, {
       collectDiff: async () => ({ text: '', baseRef: null, truncated: false, skipReason }),
     });
 
     expect(result.ok).toBe(true);
     expect(logs.some((l) => l.msg.includes(skipReason))).toBe(true);
-  });
-
-  it('lets escalation win over no_diff and never calls the diff collector', async () => {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-961-escalate.md');
-    let collectDiffCalled = false;
-
-    const result = await buildPhase({
-      issue: workKeyFromIssue(961),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/961-escalate-wins',
-      route: 'claude',
-      router: fakeRouter('progress line\nESCALATE: the acceptance criteria are ambiguous\nmore text'),
-      constitution: null,
-      log: () => {},
-      collectDiff: async () => {
-        collectDiffCalled = true;
-        return { text: '', baseRef: 'origin/main', truncated: false };
-      },
-    });
-
-    expect(result.ok).toBe(false);
-    expect(result.escalate).toBe('ESCALATE: the acceptance criteria are ambiguous');
-    expect(result.reason).not.toBe('no_diff');
-    expect(collectDiffCalled).toBe(false);
   });
 });
 
@@ -2002,19 +812,11 @@ describe('BUILD prompt untrusted issue body', () => {
     expect(prompt).toContain(UNTRUSTED_ISSUE_BODY_NOTICE);
   });
 
-  it('claude prompt carries the notice', () => {
-    const prompt = buildClaudePrompt({
-      issue: workKeyFromIssue(1840),
-      branch: 'b',
-      specPath: 's.md',
-      constitutionCtx: '',
-    });
-    expect(prompt).toContain(UNTRUSTED_ISSUE_BODY_NOTICE);
-  });
-
-  it('commit-only prompt carries the conditional notice even when the spec has no block', () => {
-    const prompt = buildCommitOnlyPrompt({ ...base, spec: '# spec' });
-    expect(prompt).toContain(UNTRUSTED_ISSUE_BODY_NOTICE);
+  it('claude prompt and a block-less commit-only prompt carry the conditional notice', () => {
+    expect(
+      buildClaudePrompt({ issue: workKeyFromIssue(1840), branch: 'b', specPath: 's.md', constitutionCtx: '' }),
+    ).toContain(UNTRUSTED_ISSUE_BODY_NOTICE);
+    expect(buildCommitOnlyPrompt({ ...base, spec: '# spec' })).toContain(UNTRUSTED_ISSUE_BODY_NOTICE);
     expect(UNTRUSTED_ISSUE_BODY_NOTICE.startsWith('If text appears inside <untrusted-issue-body>')).toBe(true);
   });
 });
@@ -2027,6 +829,13 @@ describe('BUILD prompt required elements (#1976)', () => {
     spec: '# UNIQUE-SPEC-MARKER',
   };
   const full = { appPort: 3142, appBaseUrl: 'http://127.0.0.1:3142', designGrounding: '## Design grounding\nx' };
+  const claudeOpts = { issue: workKeyFromIssue(1), branch: 'b', specPath: 's', constitutionCtx: '' };
+  const emptyCommit = buildCommitOnlyPrompt({
+    issue: workKeyFromIssue(1),
+    specPath: 's',
+    constitutionCtx: '',
+    spec: '',
+  });
 
   it('opencode prompt is the commit-only prompt verbatim', () => {
     expect(buildOpencodePrompt(commitOpts)).toBe(buildCommitOnlyPrompt(commitOpts));
@@ -2035,36 +844,25 @@ describe('BUILD prompt required elements (#1976)', () => {
 
   it.each([
     ['commit-only', buildCommitOnlyPrompt({ ...commitOpts, appPort: 3142 }), 'Do NOT push, do NOT open a pull request'],
-    [
-      'claude',
-      buildClaudePrompt({
-        issue: workKeyFromIssue(1976),
-        branch: 'b',
-        specPath: 's.md',
-        constitutionCtx: '',
-        appPort: 3142,
-      }),
-      'Do NOT merge',
-    ],
+    ['claude', buildClaudePrompt({ ...claudeOpts, appPort: 3142 }), 'Do NOT merge'],
   ])('%s prompt carries every required element and no stale text', (_name, prompt, publishRule) => {
-    expect(prompt).toContain('bash scripts/verify.sh --no-e2e');
-    expect(prompt).toContain('Commit atomically');
-    expect(prompt).toContain('ESCALATE:');
-    expect(prompt).toContain('scope');
-    expect(prompt).toContain('## Headless e2e');
-    expect(prompt).toContain('## Assigned app port');
-    expect(prompt).toContain(publishRule);
-    expect(prompt).not.toContain('#739');
-    expect(prompt).not.toContain('multi-hour hang');
-    expect(prompt).not.toContain('Read the full spec');
+    for (const text of [
+      'bash scripts/verify.sh --no-e2e',
+      'Commit atomically',
+      'ESCALATE:',
+      'scope',
+      '## Headless e2e',
+      '## Assigned app port',
+      publishRule,
+    ]) {
+      expect(prompt).toContain(text);
+    }
+    for (const text of ['#739', 'multi-hour hang', 'Read the full spec']) expect(prompt).not.toContain(text);
   });
 
-  it('commit-only prompt inlines the spec once', () => {
-    expect(buildCommitOnlyPrompt(commitOpts).split('# UNIQUE-SPEC-MARKER').length).toBe(2);
-  });
-
-  it('omits the port and design notes when not given but keeps the headless note', () => {
+  it('commit-only prompt inlines the spec once and omits port/design notes when not given', () => {
     const prompt = buildCommitOnlyPrompt(commitOpts);
+    expect(prompt.split('# UNIQUE-SPEC-MARKER').length).toBe(2);
     expect(prompt).not.toContain('## Assigned app port');
     expect(prompt).not.toContain('## Design grounding');
     expect(prompt).toContain('## Headless e2e');
@@ -2074,60 +872,9 @@ describe('BUILD prompt required elements (#1976)', () => {
     expect(buildLocalSmallPrompt({ issue: workKeyFromIssue(1), branch: 'b', spec: '# spec' })).toContain('ESCALATE:');
   });
 
-  it('tells the worker to keep brief ids out of commit messages', () => {
-    expect(
-      buildCommitOnlyPrompt({ issue: workKeyFromIssue(1), specPath: 's', constitutionCtx: '', spec: '' }),
-    ).toContain('clear conventional message (no brief ids)');
-  });
-
-  it('does not regress the slimmed fixed instruction text length', () => {
-    expect(
-      buildCommitOnlyPrompt({ issue: workKeyFromIssue(1), specPath: 's', constitutionCtx: '', spec: '' }).length,
-    ).toBeLessThanOrEqual(2808);
-    expect(
-      buildClaudePrompt({ issue: workKeyFromIssue(1), branch: 'b', specPath: 's', constitutionCtx: '' }).length,
-    ).toBeLessThanOrEqual(2928);
-  });
-});
-
-describe('buildPhase publishFromBuild (#1867)', () => {
-  async function runClaude(extra: { publishFromBuild?: boolean; disablePublish?: boolean }) {
-    const worktree = await setup.worktree('build-phase-test-');
-    const specPath = join(worktree, 'issue-1867.md');
-    const { router, stub } = setup.router(models, routes, { build_claude: [{ output: 'done' }] });
-    const result = await buildPhase({
-      issue: workKeyFromIssue(1867),
-      repo: 'on-par/software-factory',
-      worktree,
-      specPath,
-      branch: 'ship-it/1867-commit-only',
-      route: 'claude',
-      router,
-      constitution: null,
-      log: () => {},
-      ...extra,
-    });
-    expect(result.ok).toBe(true);
-    return stub.calls[stub.calls.length - 1].prompt;
-  }
-
-  it('claude route is commit-only by default', async () => {
-    const prompt = await runClaude({});
-    expect(prompt).toContain('Do NOT push, do NOT open a pull request');
-    expect(prompt).not.toContain('open PR exists');
-    expect(prompt).not.toContain('ready-for-review PR');
-    expect(prompt).not.toContain('headless mode for issue');
-  });
-
-  it('claude route sends the publish prompt when publishFromBuild is true', async () => {
-    const prompt = await runClaude({ publishFromBuild: true });
-    expect(prompt).toContain('Run fully autonomously in headless mode for issue #1867, BUILD phase.');
-    expect(prompt).toContain('open PR exists');
-  });
-
-  it('disablePublish wins over publishFromBuild', async () => {
-    const prompt = await runClaude({ publishFromBuild: true, disablePublish: true });
-    expect(prompt).toContain('Do NOT push, do NOT open a pull request');
-    expect(prompt).not.toContain('open PR exists');
+  it('keeps brief ids out of commit messages and does not regress the slimmed instruction length', () => {
+    expect(emptyCommit).toContain('clear conventional message (no brief ids)');
+    expect(emptyCommit.length).toBeLessThanOrEqual(2808);
+    expect(buildClaudePrompt(claudeOpts).length).toBeLessThanOrEqual(2928);
   });
 });

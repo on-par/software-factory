@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Octokit } from '@octokit/rest';
-import { loadFactoryConfig, loadModelsConfig, loadRepoConfig, resolveEffectiveModelPins } from '@on-par/factory-core';
+import { loadFactoryConfig, loadRepoConfig } from '@on-par/factory-core';
 import type { FactoryConfig } from '@on-par/factory-core';
 import type { QueueBackend } from '@on-par/factory-core/internal';
 import { createTempDirs } from '@on-par/factory-core/testing';
@@ -36,9 +36,7 @@ describe('factory run lane queue (#3239, #3890)', () => {
     let built: QueueBackend | undefined;
     const partial: Partial<RunRuntime> = {
       configLoaders: {
-        loadModelsConfig,
         loadRepoConfig,
-        resolveEffectiveModelPins,
         loadFactoryConfigForRepo: () => factoryConfig,
       },
       getRepoRoot: async () => root,

@@ -1,5 +1,3 @@
-// packages/core/src/queue/github-queue.test.ts — Claim/release/list over the factory:* label taxonomy (#824).
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -26,84 +24,76 @@ import {
 } from './github-queue.js';
 import { createFakeStore } from '../test-support/fake-queue-store.js';
 
+type QueueOptions = Parameters<typeof createGithubQueue>[0];
+const queueFor = (client: QueueGitHubClient, extra: Partial<QueueOptions> = {}) =>
+  createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1', ...extra });
+const queued = (lane: string, order: number) => [QUEUED_LABEL, laneLabel(lane), queueOrderLabel(order)];
+const labelsOf = (state: Map<number, Set<string>>, issue: number) => [...(state.get(issue) ?? [])];
+const frozen = (state: Map<number, Set<string>>) => JSON.stringify([...state].map(([n, l]) => [n, [...l]]));
+const hasPrefix = (labels: string[], prefix: string) => labels.some((l) => l.startsWith(prefix));
+const titled = (client: QueueGitHubClient): QueueGitHubClient => ({
+  ...client,
+  listOpenIssuesWithLabels: async () => [{ number: 7, labels: [QUEUED_LABEL], title: 'Hello' }],
+});
+const opts = { owner: 'o', repo: 'r' };
+
 describe('label taxonomy', () => {
   it('exposes the taxonomy constants', () => {
-    expect(QUEUED_LABEL).toBe('factory:queued');
-    expect(IN_PROGRESS_LABEL).toBe('factory:in-progress');
-    expect(PARKED_LABEL).toBe('factory:parked');
-    expect(LANE_LABEL_PREFIX).toBe('factory:lane:');
-    expect(QUEUE_ORDER_LABEL_PREFIX).toBe('factory:order:');
-    expect(CLAIMED_BY_LABEL_PREFIX).toBe('factory:claimed-by:');
+    expect([
+      QUEUED_LABEL,
+      IN_PROGRESS_LABEL,
+      PARKED_LABEL,
+      LANE_LABEL_PREFIX,
+      QUEUE_ORDER_LABEL_PREFIX,
+      CLAIMED_BY_LABEL_PREFIX,
+      CLAIM_EXPIRES_LABEL_PREFIX,
+    ]).toEqual([
+      'factory:queued',
+      'factory:in-progress',
+      'factory:parked',
+      'factory:lane:',
+      'factory:order:',
+      'factory:claimed-by:',
+      'factory:claim-expires:',
+    ]);
+    expect(DEFAULT_CLAIM_LEASE_MS).toBe(15 * 60 * 1000);
   });
 
-  it('laneLabel builds the parameterised lane label', () => {
+  it('builds, slugifies, and truncates lane, order, and claimant labels', () => {
     expect(laneLabel('build')).toBe('factory:lane:build');
-  });
-
-  it('laneLabel slugifies an arbitrary lane name', () => {
     expect(laneLabel('Feature/Big Lane')).toBe('factory:lane:feature-big-lane');
-  });
-
-  it('laneLabel truncates a very long lane name to fit the label limit', () => {
     expect(laneLabel('x'.repeat(200)).length).toBeLessThanOrEqual(MAX_LABEL_NAME_LENGTH);
-  });
-
-  it('queueOrderLabel renders a positive one-based position', () => {
+    expect(claimedByLabel('y'.repeat(200)).length).toBeLessThanOrEqual(MAX_LABEL_NAME_LENGTH);
     expect(queueOrderLabel(42)).toBe('factory:order:42');
+    expect(laneLabel('!!!')).toBe('factory:lane:unknown');
+    expect(claimedByLabel('!!!')).toBe('factory:claimed-by:unknown');
   });
 
   it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('queueOrderLabel rejects an invalid position: %s', (position) => {
     expect(() => queueOrderLabel(position)).toThrow(RangeError);
   });
 
-  it('claimedByLabel truncates a very long claimant id to fit the label limit', () => {
-    expect(claimedByLabel('y'.repeat(200)).length).toBeLessThanOrEqual(MAX_LABEL_NAME_LENGTH);
-  });
-
-  it('falls back to "unknown" when nothing survives slugification', () => {
-    expect(laneLabel('!!!')).toBe('factory:lane:unknown');
-    expect(claimedByLabel('!!!')).toBe('factory:claimed-by:unknown');
-  });
-});
-
-describe('claimExpiresLabel / parseClaimExpiresLabel', () => {
-  it('exposes the prefix and default lease constants', () => {
-    expect(CLAIM_EXPIRES_LABEL_PREFIX).toBe('factory:claim-expires:');
-    expect(DEFAULT_CLAIM_LEASE_MS).toBe(15 * 60 * 1000);
-  });
-
-  it('round-trips an epoch-second expiry through the label and back', () => {
+  it('round-trips an epoch-second expiry and rejects malformed expiry labels', () => {
     expect(claimExpiresLabel(1_700_000_000)).toBe('factory:claim-expires:1700000000');
     expect(parseClaimExpiresLabel('factory:claim-expires:1700000000')).toBe(1_700_000_000);
-  });
-
-  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])('rejects an invalid expiry: %s', (value) => {
-    expect(() => claimExpiresLabel(value)).toThrow(RangeError);
-  });
-
-  it('parseClaimExpiresLabel returns null for a non-matching or malformed label', () => {
     expect(parseClaimExpiresLabel(QUEUED_LABEL)).toBeNull();
     expect(parseClaimExpiresLabel('factory:claim-expires:not-a-number')).toBeNull();
     expect(parseClaimExpiresLabel('factory:claim-expires:')).toBeNull();
   });
-});
 
-describe('defaultClaimantId', () => {
-  it('combines a slugified host with the pid', () => {
-    expect(defaultClaimantId('My Host.local', 4242)).toBe('my-host-local-4242');
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])('claimExpiresLabel rejects an invalid expiry: %s', (value) => {
+    expect(() => claimExpiresLabel(value)).toThrow(RangeError);
   });
 
-  it('defaults to the real hostname/pid and stays within the label limit', () => {
+  it('defaultClaimantId combines a slugified host with the pid and defaults within the label limit', () => {
+    expect(defaultClaimantId('My Host.local', 4242)).toBe('my-host-local-4242');
     const id = defaultClaimantId();
     expect(id.length).toBeGreaterThan(0);
     expect(claimedByLabel(id).length).toBeLessThanOrEqual(MAX_LABEL_NAME_LENGTH);
   });
-});
 
-describe('queueLabelSpecs', () => {
-  it('returns the five taxonomy specs for a lane/claimant, in order', () => {
-    const specs = queueLabelSpecs('build', 'aaa-1');
-    expect(specs.map((s) => s.name)).toEqual([
+  it('queueLabelSpecs returns the five taxonomy specs for a lane/claimant, in order', () => {
+    expect(queueLabelSpecs('build', 'aaa-1').map((s) => s.name)).toEqual([
       QUEUED_LABEL,
       'factory:lane:build',
       IN_PROGRESS_LABEL,
@@ -116,54 +106,41 @@ describe('queueLabelSpecs', () => {
 describe('list', () => {
   it('returns matching queued issue numbers in explicit lane order, without mutating state', async () => {
     const { client, calls } = createFakeStore([
-      { number: 1055, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-      { number: 993, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
-      { number: 3, labels: [QUEUED_LABEL, laneLabel('other'), queueOrderLabel(1)] },
+      { number: 1055, labels: queued('build', 1) },
+      { number: 993, labels: queued('build', 2) },
+      { number: 3, labels: queued('other', 1) },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const result = await queue.list('build');
-
-    expect(result).toEqual([1055, 993]);
+    expect(await queueFor(client).list('build')).toEqual([1055, 993]);
     expect(calls).toEqual(['listOpenIssuesWithLabels']);
-  });
-
-  it('returns an empty array when nothing matches', async () => {
-    const { client } = createFakeStore([]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    expect(await queue.list('build')).toEqual([]);
+    expect(await queueFor(createFakeStore([]).client).list('build')).toEqual([]);
   });
 
   it('still rejects a bad order label when no onOrderConflict is given', async () => {
     const { client } = createFakeStore([
       { number: 1, labels: [QUEUED_LABEL, laneLabel('build')] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
+      { number: 2, labels: queued('build', 1) },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    await expect(queue.list('build')).rejects.toThrow('invalid GitHub queue state');
+    await expect(queueFor(client).list('build')).rejects.toThrow('invalid GitHub queue state');
   });
 });
 
 describe('previewClear', () => {
-  const opts = { owner: 'o', repo: 'r' };
-
   it('marks unclaimed queued issues would-clear with their lanes', async () => {
     const { client, calls } = createFakeStore([
       { number: 12, labels: [QUEUED_LABEL, laneLabel('docs')] },
       { number: 10, labels: [QUEUED_LABEL, laneLabel('daw')] },
       { number: 11, labels: [QUEUED_LABEL, laneLabel('daw'), laneLabel('docs')] },
       { number: 13, labels: [laneLabel('daw')] },
+      { number: 5, labels: [QUEUED_LABEL, LANE_LABEL_PREFIX] },
     ]);
-    const preview = await createGithubQueue({ client, ...opts }).previewClear();
-    expect(preview).toEqual({
+    expect(await createGithubQueue({ client, ...opts }).previewClear()).toEqual({
       entries: [
+        { issue: 5, lanes: [], action: 'would-clear' },
         { issue: 10, lanes: ['daw'], action: 'would-clear' },
         { issue: 11, lanes: ['daw', 'docs'], action: 'would-clear' },
         { issue: 12, lanes: ['docs'], action: 'would-clear' },
       ],
-      wouldClear: 3,
+      wouldClear: 4,
       wouldSkip: 0,
     });
     expect(calls).toEqual(['listOpenIssuesWithLabels']);
@@ -175,10 +152,9 @@ describe('previewClear', () => {
       { number: 2, labels: [QUEUED_LABEL, laneLabel('daw'), claimedByLabel('other')] },
       { number: 3, labels: [QUEUED_LABEL, laneLabel('daw')] },
     ]);
-    const before = JSON.stringify([...state].map(([n, l]) => [n, [...l]]));
+    const before = frozen(state);
     const preview = await createGithubQueue({ client, ...opts }).previewClear();
-    expect(preview.wouldClear).toBe(1);
-    expect(preview.wouldSkip).toBe(2);
+    expect(preview).toMatchObject({ wouldClear: 1, wouldSkip: 2 });
     expect(preview.entries[0]).toMatchObject({
       issue: 1,
       action: 'would-skip',
@@ -191,43 +167,23 @@ describe('previewClear', () => {
     });
     expect(preview.entries[2]).toEqual({ issue: 3, lanes: ['daw'], action: 'would-clear' });
     expect(calls).toEqual(['listOpenIssuesWithLabels']);
-    expect(JSON.stringify([...state].map(([n, l]) => [n, [...l]]))).toBe(before);
-  });
-
-  it('reports an empty lane list when no lane label is present', async () => {
-    const { client } = createFakeStore([{ number: 5, labels: [QUEUED_LABEL, LANE_LABEL_PREFIX] }]);
-    const preview = await createGithubQueue({ client, ...opts }).previewClear();
-    expect(preview.entries).toEqual([{ issue: 5, lanes: [], action: 'would-clear' }]);
+    expect(frozen(state)).toBe(before);
   });
 
   it('copies the issue title when the client provides one', async () => {
-    const { client } = createFakeStore([]);
-    const titled: QueueGitHubClient = {
-      ...client,
-      listOpenIssuesWithLabels: async () => [{ number: 7, labels: [QUEUED_LABEL], title: 'Hello' }],
-    };
-    const preview = await createGithubQueue({ client: titled, ...opts }).previewClear();
+    const preview = await createGithubQueue({ client: titled(createFakeStore([]).client), ...opts }).previewClear();
     expect(preview.entries).toEqual([{ issue: 7, lanes: [], title: 'Hello', action: 'would-clear' }]);
   });
 
-  it('returns an empty preview for an empty queue', async () => {
-    const { client, calls } = createFakeStore([]);
-    expect(await createGithubQueue({ client, ...opts }).previewClear()).toEqual({
-      entries: [],
-      wouldClear: 0,
-      wouldSkip: 0,
-    });
-    expect(calls).toEqual(['listOpenIssuesWithLabels']);
-  });
   it('limits the preview to one lane when given', async () => {
-    const { client, calls, state } = createFakeStore([
+    const { client, state } = createFakeStore([
       { number: 1, labels: [QUEUED_LABEL, laneLabel('ops')] },
       { number: 2, labels: [QUEUED_LABEL, laneLabel('review')] },
       { number: 3, labels: [QUEUED_LABEL, laneLabel('ops'), IN_PROGRESS_LABEL, claimedByLabel('host-1')] },
     ]);
-    const before = JSON.stringify([...state].map(([n, l]) => [n, [...l]]));
-    const preview = await createGithubQueue({ client, ...opts }).previewClear('ops');
-    expect(preview).toEqual({
+    const before = frozen(state);
+    const queue = createGithubQueue({ client, ...opts });
+    expect(await queue.previewClear('ops')).toEqual({
       entries: [
         { issue: 1, lanes: ['ops'], action: 'would-clear' },
         {
@@ -240,33 +196,30 @@ describe('previewClear', () => {
       wouldClear: 1,
       wouldSkip: 1,
     });
-    expect(calls).toEqual(['listOpenIssuesWithLabels']);
-    expect(JSON.stringify([...state].map(([n, l]) => [n, [...l]]))).toBe(before);
+    expect(frozen(state)).toBe(before);
+    expect(await queue.previewClear('docs')).toEqual({ entries: [], wouldClear: 0, wouldSkip: 0 });
   });
 
-  it('returns an empty preview for a lane with no queued issues', async () => {
-    const { client } = createFakeStore([{ number: 1, labels: [QUEUED_LABEL, laneLabel('ops')] }]);
-    expect(await createGithubQueue({ client, ...opts }).previewClear('docs')).toEqual({
+  it('returns an empty preview for an empty queue', async () => {
+    const { client, calls } = createFakeStore([]);
+    expect(await createGithubQueue({ client, ...opts }).previewClear()).toEqual({
       entries: [],
       wouldClear: 0,
       wouldSkip: 0,
     });
+    expect(calls).toEqual(['listOpenIssuesWithLabels']);
   });
 });
 
 describe('clear', () => {
-  const opts = { owner: 'o', repo: 'r' };
-  const snapshot = (state: Map<number, Set<string>>) => JSON.stringify([...state].map(([n, l]) => [n, [...l].sort()]));
-
   it('removes queued and order labels but keeps lane labels', async () => {
     const { client, state, calls } = createFakeStore([
-      { number: 10, labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)] },
-      { number: 11, labels: [QUEUED_LABEL, laneLabel('docs'), queueOrderLabel(2), queueOrderLabel(5)] },
+      { number: 10, labels: queued('daw', 1) },
+      { number: 11, labels: [...queued('docs', 2), queueOrderLabel(5)] },
       { number: 12, labels: [QUEUED_LABEL] },
       { number: 13, labels: [laneLabel('daw')] },
     ]);
-    const result = await createGithubQueue({ client, ...opts }).clear();
-    expect(result).toEqual({
+    expect(await createGithubQueue({ client, ...opts }).clear()).toEqual({
       entries: [
         { issue: 10, lanes: ['daw'], outcome: 'cleared' },
         { issue: 11, lanes: ['docs'], outcome: 'cleared' },
@@ -276,25 +229,24 @@ describe('clear', () => {
       skipped: 0,
       failed: 0,
     });
-    expect([...(state.get(10) ?? [])]).toEqual([laneLabel('daw')]);
-    expect([...(state.get(11) ?? [])]).toEqual([laneLabel('docs')]);
-    expect([...(state.get(12) ?? [])]).toEqual([]);
-    expect([...(state.get(13) ?? [])]).toEqual([laneLabel('daw')]);
+    expect([10, 11, 12, 13].map((n) => labelsOf(state, n))).toEqual([
+      [laneLabel('daw')],
+      [laneLabel('docs')],
+      [],
+      [laneLabel('daw')],
+    ]);
     expect(calls).not.toContain('addLabels');
     expect(calls).not.toContain('ensureLabel');
   });
 
   it('skips claimed issues without changing any label', async () => {
     const { client, state } = createFakeStore([
-      {
-        number: 1,
-        labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1), IN_PROGRESS_LABEL, claimedByLabel('host-1')],
-      },
+      { number: 1, labels: [...queued('daw', 1), IN_PROGRESS_LABEL, claimedByLabel('host-1')] },
       { number: 2, labels: [QUEUED_LABEL, claimedByLabel('other')] },
-      { number: 3, labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(2)] },
+      { number: 3, labels: queued('daw', 2) },
     ]);
-    const before1 = [...(state.get(1) ?? [])];
-    const before2 = [...(state.get(2) ?? [])];
+    const before1 = labelsOf(state, 1);
+    const before2 = labelsOf(state, 2);
     const result = await createGithubQueue({ client, ...opts }).clear();
     expect(result.entries[0]).toMatchObject({
       issue: 1,
@@ -308,9 +260,9 @@ describe('clear', () => {
     });
     expect(result.entries[2]).toEqual({ issue: 3, lanes: ['daw'], outcome: 'cleared' });
     expect(result).toMatchObject({ cleared: 1, skipped: 2, failed: 0 });
-    expect([...(state.get(1) ?? [])]).toEqual(before1);
-    expect([...(state.get(2) ?? [])]).toEqual(before2);
-    expect(snapshot(state)).toContain(`[3,["${laneLabel('daw')}"]]`);
+    expect(labelsOf(state, 1)).toEqual(before1);
+    expect(labelsOf(state, 2)).toEqual(before2);
+    expect(labelsOf(state, 3)).toEqual([laneLabel('daw')]);
   });
 
   it('re-reads labels per issue and skips an issue claimed since the list call', async () => {
@@ -320,8 +272,7 @@ describe('clear', () => {
       listOpenIssuesWithLabels: async () => [{ number: 4, labels: [QUEUED_LABEL] }],
       getIssueLabels: async () => [QUEUED_LABEL, IN_PROGRESS_LABEL],
     };
-    const result = await createGithubQueue({ client: racing, ...opts }).clear();
-    expect(result.entries).toEqual([
+    expect((await createGithubQueue({ client: racing, ...opts }).clear()).entries).toEqual([
       { issue: 4, lanes: [], outcome: 'skipped', reason: `claimed (${IN_PROGRESS_LABEL})` },
     ]);
     expect(calls).not.toContain('removeLabel');
@@ -345,7 +296,7 @@ describe('clear', () => {
       { issue: 2, lanes: [], outcome: 'cleared' },
     ]);
     expect(result).toMatchObject({ cleared: 1, skipped: 0, failed: 1 });
-    expect([...(state.get(2) ?? [])]).toEqual([]);
+    expect(labelsOf(state, 2)).toEqual([]);
   });
 
   it('stringifies non-Error failures', async () => {
@@ -356,18 +307,16 @@ describe('clear', () => {
         throw 'nope';
       },
     };
-    const result = await createGithubQueue({ client: flaky, ...opts }).clear();
-    expect(result.entries).toEqual([{ issue: 1, lanes: [], outcome: 'failed', reason: 'nope' }]);
+    expect((await createGithubQueue({ client: flaky, ...opts }).clear()).entries).toEqual([
+      { issue: 1, lanes: [], outcome: 'failed', reason: 'nope' },
+    ]);
   });
 
   it('passes the issue title through', async () => {
     const { client } = createFakeStore([{ number: 7, labels: [QUEUED_LABEL] }]);
-    const titled: QueueGitHubClient = {
-      ...client,
-      listOpenIssuesWithLabels: async () => [{ number: 7, labels: [QUEUED_LABEL], title: 'Hello' }],
-    };
-    const result = await createGithubQueue({ client: titled, ...opts }).clear();
-    expect(result.entries).toEqual([{ issue: 7, lanes: [], title: 'Hello', outcome: 'cleared' }]);
+    expect((await createGithubQueue({ client: titled(client), ...opts }).clear()).entries).toEqual([
+      { issue: 7, lanes: [], title: 'Hello', outcome: 'cleared' },
+    ]);
   });
 
   it('returns an empty result without writes for an empty queue', async () => {
@@ -384,25 +333,20 @@ describe('clear', () => {
 
 describe('migrateLocalQueue', () => {
   it('applies queued, lane, and independent per-lane order labels in local-file order', async () => {
-    const { client, createdLabels, state } = createFakeStore([
-      { number: 1055, labels: [] },
-      { number: 993, labels: [] },
-      { number: 200, labels: [] },
-      { number: 1056, labels: [] },
-    ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
+    const { client, createdLabels, state } = createFakeStore(
+      [1055, 993, 200, 1056].map((number) => ({ number, labels: [] })),
+    );
+    const queue = queueFor(client);
     await queue.migrateLocalQueue([
       { lane: 'daw', issue: 1055, lineNo: 1 },
       { lane: 'daw', issue: 993, lineNo: 2 },
       { lane: 'docs', issue: 200, lineNo: 3 },
       { lane: 'daw', issue: 1056, lineNo: 4 },
     ]);
-
-    expect(state.get(1055)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)]));
-    expect(state.get(993)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(2)]));
-    expect(state.get(200)).toEqual(new Set([QUEUED_LABEL, laneLabel('docs'), queueOrderLabel(1)]));
-    expect(state.get(1056)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(3)]));
+    expect(state.get(1055)).toEqual(new Set(queued('daw', 1)));
+    expect(state.get(993)).toEqual(new Set(queued('daw', 2)));
+    expect(state.get(200)).toEqual(new Set(queued('docs', 1)));
+    expect(state.get(1056)).toEqual(new Set(queued('daw', 3)));
     expect(createdLabels).toEqual(
       new Set([
         QUEUED_LABEL,
@@ -421,15 +365,12 @@ describe('migrateLocalQueue', () => {
       { number: 1055, labels: [] },
       { number: 993, labels: [] },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    await queue.migrateLocalQueue([
+    await queueFor(client).migrateLocalQueue([
       { lane: 'DAW', issue: 1055, lineNo: 1 },
       { lane: 'daw', issue: 993, lineNo: 2 },
     ]);
-
-    expect(state.get(1055)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)]));
-    expect(state.get(993)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(2)]));
+    expect(state.get(1055)).toEqual(new Set(queued('daw', 1)));
+    expect(state.get(993)).toEqual(new Set(queued('daw', 2)));
   });
 });
 
@@ -440,36 +381,12 @@ describe('planQueueMigration', () => {
       { lane: 'docs', issue: 200, lineNo: 2 },
       { lane: 'daw', issue: 993, lineNo: 3 },
     ]);
-
-    expect(steps).toEqual([
-      {
-        issue: 1055,
-        lane: 'daw',
-        position: 1,
-        labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)],
-        specs: steps[0]?.specs,
-      },
-      {
-        issue: 200,
-        lane: 'docs',
-        position: 1,
-        labels: [QUEUED_LABEL, laneLabel('docs'), queueOrderLabel(1)],
-        specs: steps[1]?.specs,
-      },
-      {
-        issue: 993,
-        lane: 'daw',
-        position: 2,
-        labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(2)],
-        specs: steps[2]?.specs,
-      },
+    expect(steps.map(({ issue, lane, position, labels }) => ({ issue, lane, position, labels }))).toEqual([
+      { issue: 1055, lane: 'daw', position: 1, labels: queued('daw', 1) },
+      { issue: 200, lane: 'docs', position: 1, labels: queued('docs', 1) },
+      { issue: 993, lane: 'daw', position: 2, labels: queued('daw', 2) },
     ]);
-    for (const step of steps) {
-      expect(step.specs.map((s) => s.name)).toEqual(step.labels);
-    }
-  });
-
-  it('returns an empty plan for an empty input', () => {
+    for (const step of steps) expect(step.specs.map((s) => s.name)).toEqual(step.labels);
     expect(planQueueMigration([])).toEqual([]);
   });
 });
@@ -477,14 +394,10 @@ describe('planQueueMigration', () => {
 describe('claimNext', () => {
   it('claims the explicitly first candidate even when its issue number is higher', async () => {
     const { client, state } = createFakeStore([
-      { number: 1055, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-      { number: 993, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
+      { number: 1055, labels: queued('build', 1) },
+      { number: 993, labels: queued('build', 2) },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const claimed = await queue.claimNext('build');
-
-    expect(claimed).toEqual({ issue: 1055, decision: { kind: 'build' } });
+    expect(await queueFor(client).claimNext('build')).toEqual({ issue: 1055, decision: { kind: 'build' } });
     const labels = state.get(1055);
     expect(labels?.has(IN_PROGRESS_LABEL)).toBe(true);
     expect(labels?.has(claimedByLabel('aaa-1'))).toBe(true);
@@ -492,15 +405,10 @@ describe('claimNext', () => {
   });
 
   it('mints a claim-expires label leaseMs in the future, ensured before it is applied', async () => {
-    const { client, state, createdLabels } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
+    const { client, state, createdLabels } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
     const nowMs = 1_700_000_000_000;
     const leaseMs = 10 * 60 * 1000;
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1', now: () => nowMs, leaseMs });
-
-    await queue.claimNext('build');
-
+    await queueFor(client, { now: () => nowMs, leaseMs }).claimNext('build');
     const expiresLabel = claimExpiresLabel(Math.floor((nowMs + leaseMs) / 1000));
     expect(state.get(1)?.has(expiresLabel)).toBe(true);
     expect(createdLabels.has(expiresLabel)).toBe(true);
@@ -508,193 +416,122 @@ describe('claimNext', () => {
 
   it('creates every taxonomy label on first claim and memoises on the next claim for the same lane', async () => {
     const { client, createdLabels, calls } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
+      { number: 1, labels: queued('build', 1) },
+      { number: 2, labels: queued('build', 2) },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
+    const queue = queueFor(client);
     await queue.claimNext('build');
     const specs = queueLabelSpecs('build', 'aaa-1');
-    for (const spec of specs) {
-      expect(createdLabels.has(spec.name)).toBe(true);
-    }
-    // +1: the per-claim claim-expires label, ensured fresh on every claim since its value
-    // (the lease expiry) differs each time — unlike the five memoised lane/claimant labels.
+    for (const spec of specs) expect(createdLabels.has(spec.name)).toBe(true);
     const ensureCallsAfterFirst = calls.filter((c) => c === 'ensureLabel').length;
     expect(ensureCallsAfterFirst).toBe(specs.length + 1);
-
     await queue.claimNext('build');
     expect(calls.filter((c) => c === 'ensureLabel').length).toBe(ensureCallsAfterFirst + 1);
   });
 
-  it('skips a candidate already in progress and claims the next one', async () => {
+  it('skips a candidate already in progress, and returns null for an empty lane', async () => {
     const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1), IN_PROGRESS_LABEL] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
+      { number: 1, labels: [...queued('build', 1), IN_PROGRESS_LABEL] },
+      { number: 2, labels: queued('build', 2) },
+      { number: 3, labels: [QUEUED_LABEL, laneLabel('other')] },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const claimed = await queue.claimNext('build');
-
-    expect(claimed).toEqual({ issue: 2, decision: { kind: 'build' } });
+    const queue = queueFor(client);
+    expect(await queue.claimNext('build')).toEqual({ issue: 2, decision: { kind: 'build' } });
     expect(state.get(1)?.has(claimedByLabel('aaa-1'))).toBe(false);
-  });
-
-  it('returns null when there are no queued issues for the lane', async () => {
-    const { client } = createFakeStore([{ number: 1, labels: [QUEUED_LABEL, laneLabel('other')] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    expect(await queue.claimNext('build')).toBeNull();
+    expect(await queue.claimNext('empty')).toBeNull();
   });
 
   it('returns null when the only candidate is lost to another claimant', async () => {
-    const { client } = createFakeStore([{ number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] }]);
+    const { client } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
     const wrapped: QueueGitHubClient = {
       ...client,
-      async getIssueLabels(input) {
-        const labels = await client.getIssueLabels(input);
-        // Simulate a smaller-sorting claimant having also landed its label.
-        return [...labels, 'factory:claimed-by:aaa-0'];
-      },
+      getIssueLabels: async (input) => [...(await client.getIssueLabels(input)), 'factory:claimed-by:aaa-0'],
     };
-    const queue = createGithubQueue({ client: wrapped, owner: 'o', repo: 'r', claimantId: 'zzz-1' });
-
-    expect(await queue.claimNext('build')).toBeNull();
+    expect(await queueFor(wrapped, { claimantId: 'zzz-1' }).claimNext('build')).toBeNull();
   });
 
   it('advances to the next candidate without removing when its own claim label is absent from the read-back', async () => {
     const { client } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
+      { number: 1, labels: queued('build', 1) },
+      { number: 2, labels: queued('build', 2) },
     ]);
-    let getIssueLabelsCalls = 0;
+    let reads = 0;
     const removedNames: string[] = [];
     const wrapped: QueueGitHubClient = {
       ...client,
-      async getIssueLabels(input) {
-        getIssueLabelsCalls += 1;
-        // A concurrent release stripped our own claim label before we could read it back.
-        if (getIssueLabelsCalls === 1) return [];
-        return client.getIssueLabels(input);
-      },
+      getIssueLabels: async (input) => (++reads === 1 ? [] : client.getIssueLabels(input)),
       async removeLabel(input) {
         removedNames.push(input.name);
         return client.removeLabel(input);
       },
     };
-    const queue = createGithubQueue({ client: wrapped, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const claimed = await queue.claimNext('build');
-
-    expect(claimed).toEqual({ issue: 2, decision: { kind: 'build' } });
+    expect(await queueFor(wrapped).claimNext('build')).toEqual({ issue: 2, decision: { kind: 'build' } });
     expect(removedNames).not.toContain(claimedByLabel('aaa-1'));
   });
 
   it('runs preflight before mutating candidate claim labels', async () => {
-    const { client, calls } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
-    const queue = createGithubQueue({
-      client,
-      owner: 'o',
-      repo: 'r',
-      claimantId: 'aaa-1',
-      preflight: async () => {
-        expect(calls).not.toContain('addLabels');
-        return { kind: 'build' };
-      },
-    });
-
-    await queue.claimNext('build');
-
+    const { client, calls } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
+    const preflight = async () => {
+      expect(calls).not.toContain('addLabels');
+      return { kind: 'build' as const };
+    };
+    await queueFor(client, { preflight }).claimNext('build');
     expect(calls.indexOf('addLabels')).toBeGreaterThan(calls.indexOf('listOpenIssuesWithLabels'));
   });
 
   it('holds deferred work out for this queue instance without retrying or claiming it', async () => {
     const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
+      { number: 1, labels: queued('build', 1) },
+      { number: 2, labels: queued('build', 2) },
     ]);
     const preflightCalls: number[] = [];
-    const queue = createGithubQueue({
-      client,
-      owner: 'o',
-      repo: 'r',
-      claimantId: 'aaa-1',
+    const queue = queueFor(client, {
       preflight: async (candidate) => {
         preflightCalls.push(candidate.number);
         return candidate.number === 1 ? { kind: 'defer' } : { kind: 'build' };
       },
     });
-
     expect(await queue.claimNext('build')).toEqual({ issue: 2, decision: { kind: 'build' } });
     expect(await queue.claimNext('build')).toBeNull();
     expect(preflightCalls).toEqual([1, 2]);
-    expect(state.get(1)).toEqual(new Set([QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)]));
+    expect(state.get(1)).toEqual(new Set(queued('build', 1)));
   });
 
   it('keeps an adopt decision in the CAS-verified claim record', async () => {
-    const { client } = createFakeStore([{ number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] }]);
-    const queue = createGithubQueue({
-      client,
-      owner: 'o',
-      repo: 'r',
-      claimantId: 'aaa-1',
-      preflight: async () => ({ kind: 'adopt', branch: 'contributor/finished-work' }),
-    });
-
-    expect(await queue.claimNext('build')).toEqual({
+    const { client } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
+    const decision = { kind: 'adopt' as const, branch: 'contributor/finished-work' };
+    expect(await queueFor(client, { preflight: async () => decision }).claimNext('build')).toEqual({
       issue: 1,
-      decision: { kind: 'adopt', branch: 'contributor/finished-work' },
+      decision,
     });
   });
 
   it('does not remove another claimant when a parked decision loses the CAS', async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
-    let readCount = 0;
+    const { client, state } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
+    let reads = 0;
     const wrapped: QueueGitHubClient = {
       ...client,
       async getIssueLabels(input) {
-        readCount += 1;
-        const labels = state.get(input.issue_number)!;
-        if (readCount === 2) {
-          labels.add(claimedByLabel('aaa-0'));
-          labels.add(claimExpiresLabel(1_700_000_000));
+        if (++reads === 2) {
+          state.get(1)!.add(claimedByLabel('aaa-0'));
+          state.get(1)!.add(claimExpiresLabel(1_700_000_000));
         }
         return client.getIssueLabels(input);
       },
     };
-    const queue = createGithubQueue({
-      client: wrapped,
-      owner: 'o',
-      repo: 'r',
+    const queue = queueFor(wrapped, {
       claimantId: 'zzz-1',
       preflight: async () => ({ kind: 'park', reason: 'CI verdict unavailable' }),
     });
-
     expect(await queue.claimNext('build')).toBeNull();
     expect(state.get(1)).toEqual(
-      new Set([
-        QUEUED_LABEL,
-        laneLabel('build'),
-        queueOrderLabel(1),
-        IN_PROGRESS_LABEL,
-        claimedByLabel('aaa-0'),
-        claimExpiresLabel(1_700_000_000),
-      ]),
+      new Set([...queued('build', 1), IN_PROGRESS_LABEL, claimedByLabel('aaa-0'), claimExpiresLabel(1_700_000_000)]),
     );
   });
 
   it('rechecks eligibility after preflight before claiming', async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
-    const queue = createGithubQueue({
-      client,
-      owner: 'o',
-      repo: 'r',
+    const { client, state } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
+    const queue = queueFor(client, {
       claimantId: 'zzz-1',
       preflight: async () => {
         state.get(1)?.add(IN_PROGRESS_LABEL);
@@ -702,139 +539,93 @@ describe('claimNext', () => {
         return { kind: 'build' };
       },
     });
-
     expect(await queue.claimNext('build')).toBeNull();
-    expect(state.get(1)).toEqual(
-      new Set([QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1), IN_PROGRESS_LABEL, claimedByLabel('aaa-0')]),
-    );
+    expect(state.get(1)).toEqual(new Set([...queued('build', 1), IN_PROGRESS_LABEL, claimedByLabel('aaa-0')]));
   });
 });
 
 describe('simulated concurrent claimNext (race)', () => {
-  it('never lets two concurrent claimants win the same issue — the lexicographically smallest claim wins', async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(2)] },
+  it.each([
+    ['two issues', [1, 2]],
+    ['a single contended issue', [1]],
+  ])('the lexicographically smallest claim wins with %s', async (_name, issues) => {
+    const { client, state } = createFakeStore(issues.map((n) => ({ number: n, labels: queued('build', n) })));
+    const [resultA, resultB] = await Promise.all([
+      queueFor(client).claimNext('build'),
+      queueFor(client, { claimantId: 'zzz-2' }).claimNext('build'),
     ]);
-    const queueA = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-    const queueB = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'zzz-2' });
-
-    const [resultA, resultB] = await Promise.all([queueA.claimNext('build'), queueB.claimNext('build')]);
-
-    expect(resultA).not.toBe(resultB);
     expect(resultA).toEqual({ issue: 1, decision: { kind: 'build' } });
-    expect([2, null]).toContain(resultB?.issue ?? null);
-    const claimsOnOne = [...(state.get(1) ?? [])].filter((l) => l.startsWith(CLAIMED_BY_LABEL_PREFIX));
-    expect(claimsOnOne).toEqual([claimedByLabel('aaa-1')]);
-  });
-
-  it('exactly one caller wins when a single issue is contended by two claimants', async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
-    const queueA = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-    const queueB = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'zzz-2' });
-
-    const [resultA, resultB] = await Promise.all([queueA.claimNext('build'), queueB.claimNext('build')]);
-
-    expect(resultA).toEqual({ issue: 1, decision: { kind: 'build' } });
-    expect(resultB).toBeNull();
-    const claimsOnOne = [...(state.get(1) ?? [])].filter((l) => l.startsWith(CLAIMED_BY_LABEL_PREFIX));
-    expect(claimsOnOne).toEqual([claimedByLabel('aaa-1')]);
+    if (issues.length === 1) expect(resultB).toBeNull();
+    else expect([2, null]).toContain(resultB?.issue ?? null);
+    expect(labelsOf(state, 1).filter((l) => l.startsWith(CLAIMED_BY_LABEL_PREFIX))).toEqual([claimedByLabel('aaa-1')]);
   });
 });
 
 describe('heartbeat', () => {
   it("refreshes this claimant's lease, replacing the old expiry label with a later one", async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
+    const { client, state } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
     let nowMs = 1_700_000_000_000;
     const leaseMs = 10 * 60 * 1000;
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1', now: () => nowMs, leaseMs });
+    const queue = queueFor(client, { now: () => nowMs, leaseMs });
     await queue.claimNext('build');
-    const firstExpiry = claimExpiresLabel(Math.floor((nowMs + leaseMs) / 1000));
-    expect(state.get(1)?.has(firstExpiry)).toBe(true);
-
+    expect(state.get(1)?.has(claimExpiresLabel(Math.floor((nowMs + leaseMs) / 1000)))).toBe(true);
     nowMs += 5 * 60 * 1000;
-    const refreshed = await queue.heartbeat(1);
-
-    expect(refreshed).toBe(true);
-    const labels = state.get(1) ?? new Set<string>();
-    const expiryLabels = [...labels].filter((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX));
-    expect(expiryLabels).toEqual([claimExpiresLabel(Math.floor((nowMs + leaseMs) / 1000))]);
+    expect(await queue.heartbeat(1)).toBe(true);
+    expect(labelsOf(state, 1).filter((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX))).toEqual([
+      claimExpiresLabel(Math.floor((nowMs + leaseMs) / 1000)),
+    ]);
   });
 
   it('is a no-op and returns false when this claimant no longer holds the issue', async () => {
     const { client, state } = createFakeStore([{ number: 1, labels: [QUEUED_LABEL] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const refreshed = await queue.heartbeat(1);
-
-    expect(refreshed).toBe(false);
-    expect([...(state.get(1) ?? [])].some((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX))).toBe(false);
+    expect(await queueFor(client).heartbeat(1)).toBe(false);
+    expect(hasPrefix(labelsOf(state, 1), CLAIM_EXPIRES_LABEL_PREFIX)).toBe(false);
   });
 
   it('does not refresh a lease minted by a different claimant', async () => {
     const { client, state } = createFakeStore([
       { number: 1, labels: [IN_PROGRESS_LABEL, claimedByLabel('other-1'), claimExpiresLabel(1_700_000_000)] },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const refreshed = await queue.heartbeat(1);
-
-    expect(refreshed).toBe(false);
+    expect(await queueFor(client).heartbeat(1)).toBe(false);
     expect(state.get(1)?.has(claimExpiresLabel(1_700_000_000))).toBe(true);
   });
 });
 
 describe('release', () => {
   it('restores factory:queued after a claim, and the issue becomes claimable again', async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
+    const { client, state } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
+    const queue = queueFor(client);
     await queue.claimNext('build');
-
     await queue.release(1);
-
-    const labels = state.get(1) ?? new Set<string>();
-    expect(labels.has(QUEUED_LABEL)).toBe(true);
-    expect(labels.has(queueOrderLabel(1))).toBe(true);
-    expect(labels.has(IN_PROGRESS_LABEL)).toBe(false);
-    expect([...labels].some((l) => l.startsWith(CLAIMED_BY_LABEL_PREFIX))).toBe(false);
-    expect([...labels].some((l) => l.startsWith(CLAIM_EXPIRES_LABEL_PREFIX))).toBe(false);
-
+    const labels = labelsOf(state, 1);
+    expect(labels).toContain(QUEUED_LABEL);
+    expect(labels).toContain(queueOrderLabel(1));
+    expect(labels).not.toContain(IN_PROGRESS_LABEL);
+    expect(hasPrefix(labels, CLAIMED_BY_LABEL_PREFIX)).toBe(false);
+    expect(hasPrefix(labels, CLAIM_EXPIRES_LABEL_PREFIX)).toBe(false);
     expect(await queue.claimNext('build')).toEqual({ issue: 1, decision: { kind: 'build' } });
   });
 
   it("release(issue, 'parked') leaves factory:parked and removes queued/in-progress/claim labels", async () => {
-    const { client, state } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL, laneLabel('build'), queueOrderLabel(1)] },
-    ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
+    const { client, state } = createFakeStore([{ number: 1, labels: queued('build', 1) }]);
+    const queue = queueFor(client);
     await queue.claimNext('build');
-
     await queue.release(1, 'parked');
-
-    const labels = state.get(1) ?? new Set<string>();
-    expect(labels.has(PARKED_LABEL)).toBe(true);
-    expect(labels.has(QUEUED_LABEL)).toBe(false);
-    expect(labels.has(queueOrderLabel(1))).toBe(false);
-    expect(labels.has(IN_PROGRESS_LABEL)).toBe(false);
-    expect([...labels].some((l) => l.startsWith(CLAIMED_BY_LABEL_PREFIX))).toBe(false);
-
+    const labels = labelsOf(state, 1);
+    expect(labels).toContain(PARKED_LABEL);
+    for (const gone of [QUEUED_LABEL, queueOrderLabel(1), IN_PROGRESS_LABEL]) expect(labels).not.toContain(gone);
+    expect(hasPrefix(labels, CLAIMED_BY_LABEL_PREFIX)).toBe(false);
     expect(await queue.claimNext('build')).toBeNull();
   });
 
-  it('never removes a label that is not present, and issues no redundant add', async () => {
-    const { client, calls } = createFakeStore([{ number: 1, labels: [QUEUED_LABEL] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    await queue.release(1);
-
-    expect(calls.filter((c) => c === 'removeLabel')).toEqual([]);
-    expect(calls.filter((c) => c === 'addLabels')).toEqual([]);
+  it.each([
+    ['queued issue', [QUEUED_LABEL], undefined],
+    ['label-free issue', [], 'done' as const],
+  ])('never removes an absent label or adds a redundant one (%s)', async (_name, labels, outcome) => {
+    const { client, state, calls } = createFakeStore([{ number: 1, labels }]);
+    await queueFor(client).release(1, outcome);
+    expect(state.get(1)).toEqual(new Set(labels));
+    expect(calls.filter((c) => c === 'removeLabel' || c === 'addLabels')).toEqual([]);
   });
 
   it("release(issue, 'done') strips queue-state labels, keeps the lane label, and adds nothing", async () => {
@@ -844,97 +635,48 @@ describe('release', () => {
         labels: [QUEUED_LABEL, IN_PROGRESS_LABEL, claimedByLabel('aaa-1'), laneLabel('app'), queueOrderLabel(1)],
       },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    await queue.release(1, 'done');
-
-    const labels = state.get(1) ?? new Set<string>();
-    expect(labels.has(QUEUED_LABEL)).toBe(false);
-    expect(labels.has(queueOrderLabel(1))).toBe(false);
-    expect(labels.has(IN_PROGRESS_LABEL)).toBe(false);
-    expect([...labels].some((l) => l.startsWith(CLAIMED_BY_LABEL_PREFIX))).toBe(false);
-    expect(labels.has(laneLabel('app'))).toBe(true);
-    expect(calls.filter((c) => c === 'addLabels')).toEqual([]);
-  });
-
-  it("release(issue, 'done') on an issue with no factory labels is a total no-op", async () => {
-    const { client, state, calls } = createFakeStore([{ number: 1, labels: [] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    await queue.release(1, 'done');
-
-    expect(state.get(1)).toEqual(new Set());
-    expect(calls.filter((c) => c === 'removeLabel')).toEqual([]);
+    await queueFor(client).release(1, 'done');
+    expect(labelsOf(state, 1)).toEqual([laneLabel('app')]);
     expect(calls.filter((c) => c === 'addLabels')).toEqual([]);
   });
 });
 
 describe('enqueue', () => {
+  const queuedResult = (issue: number, lane: string, position: number) => ({
+    issue,
+    outcome: 'queued',
+    position,
+    labelsAdded: queued(lane, position),
+    labelsCreated: [],
+  });
+
   it("appends after the lane's current max order position", async () => {
-    const { client, state, createdLabels } = createFakeStore([
-      { number: 5, labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(2)] },
+    const { client, state, createdLabels } = createFakeStore([{ number: 5, labels: queued('daw', 2) }]);
+    expect(await queueFor(client).enqueue('daw', [10, 11])).toEqual([
+      queuedResult(10, 'daw', 3),
+      queuedResult(11, 'daw', 4),
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const results = await queue.enqueue('daw', [10, 11]);
-
-    expect(results).toEqual([
-      {
-        issue: 10,
-        outcome: 'queued',
-        position: 3,
-        labelsAdded: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(3)],
-        labelsCreated: [],
-      },
-      {
-        issue: 11,
-        outcome: 'queued',
-        position: 4,
-        labelsAdded: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(4)],
-        labelsCreated: [],
-      },
-    ]);
-    expect(state.get(10)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(3)]));
-    expect(state.get(11)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(4)]));
+    expect(state.get(10)).toEqual(new Set(queued('daw', 3)));
+    expect(state.get(11)).toEqual(new Set(queued('daw', 4)));
     expect(createdLabels).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(3), queueOrderLabel(4)]));
   });
 
-  it('starts at position 1 for an empty lane', async () => {
-    const { client } = createFakeStore([{ number: 5, labels: [] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const results = await queue.enqueue('docs', [5]);
-
-    expect(results).toEqual([
-      {
-        issue: 5,
-        outcome: 'queued',
-        position: 1,
-        labelsAdded: [QUEUED_LABEL, laneLabel('docs'), queueOrderLabel(1)],
-        labelsCreated: [],
-      },
-    ]);
+  it('starts at position 1 for an empty lane, ensuring each label before applying it', async () => {
+    const { client, calls } = createFakeStore([{ number: 5, labels: [] }]);
+    expect(await queueFor(client).enqueue('docs', [5])).toEqual([queuedResult(5, 'docs', 1)]);
+    expect(calls.indexOf('ensureLabel')).toBeLessThan(calls.indexOf('addLabels'));
   });
 
-  it('skips an already-ordered issue and leaves its labels unchanged', async () => {
+  it('skips an already-ordered issue, omitting position for a malformed order label', async () => {
     const { client, state } = createFakeStore([
-      { number: 7, labels: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)] },
+      { number: 7, labels: queued('daw', 1) },
+      { number: 8, labels: ['factory:order:abc'] },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const results = await queue.enqueue('daw', [7]);
-
-    expect(results).toEqual([{ issue: 7, outcome: 'already-queued', position: 1, labelsAdded: [], labelsCreated: [] }]);
-    expect(state.get(7)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)]));
-  });
-
-  it('omits position for a malformed existing order label', async () => {
-    const { client } = createFakeStore([{ number: 7, labels: ['factory:order:abc'] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    expect(await queue.enqueue('daw', [7])).toEqual([
-      { issue: 7, outcome: 'already-queued', labelsAdded: [], labelsCreated: [] },
+    expect(await queueFor(client).enqueue('daw', [7, 8])).toEqual([
+      { issue: 7, outcome: 'already-queued', position: 1, labelsAdded: [], labelsCreated: [] },
+      { issue: 8, outcome: 'already-queued', labelsAdded: [], labelsCreated: [] },
     ]);
+    expect(state.get(7)).toEqual(new Set(queued('daw', 1)));
   });
 
   it('reports labelsCreated only for labels ensureLabel created, and labelsAdded excluding present labels', async () => {
@@ -946,21 +688,9 @@ describe('enqueue', () => {
         return input.name !== QUEUED_LABEL;
       },
     };
-    const queue = createGithubQueue({ client: wrapped, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const [result] = await queue.enqueue('daw', [1]);
-
+    const [result] = await queueFor(wrapped).enqueue('daw', [1]);
     expect(result?.labelsCreated).toEqual([laneLabel('daw'), queueOrderLabel(1)]);
     expect(result?.labelsAdded).toEqual([laneLabel('daw'), queueOrderLabel(1)]);
-  });
-
-  it('creates every label via ensureLabel before applying it with addLabels', async () => {
-    const { client, calls } = createFakeStore([{ number: 1, labels: [] }]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    await queue.enqueue('daw', [1]);
-
-    expect(calls.indexOf('ensureLabel')).toBeLessThan(calls.indexOf('addLabels'));
   });
 
   it('isolates a per-issue failure without aborting the rest of the batch', async () => {
@@ -975,56 +705,30 @@ describe('enqueue', () => {
         return client.addLabels(input);
       },
     };
-    const queue = createGithubQueue({ client: wrapped, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    const results = await queue.enqueue('daw', [99, 100]);
-
-    expect(results).toEqual([
+    expect(await queueFor(wrapped).enqueue('daw', [99, 100])).toEqual([
       { issue: 99, outcome: 'failed', detail: 'boom' },
-      {
-        issue: 100,
-        outcome: 'queued',
-        position: 1,
-        labelsAdded: [QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)],
-        labelsCreated: [],
-      },
+      queuedResult(100, 'daw', 1),
     ]);
-    expect(state.get(100)).toEqual(new Set([QUEUED_LABEL, laneLabel('daw'), queueOrderLabel(1)]));
+    expect(state.get(100)).toEqual(new Set(queued('daw', 1)));
   });
 });
 
 describe('lanes', () => {
-  it('returns sorted distinct lane slugs from queued issues', async () => {
+  it('returns sorted distinct lane slugs from queued issues, omitting lane-less issues', async () => {
     const { client } = createFakeStore([
       { number: 1, labels: [QUEUED_LABEL, laneLabel('infra')] },
       { number: 2, labels: [QUEUED_LABEL, laneLabel('app')] },
       { number: 3, labels: [QUEUED_LABEL, laneLabel('app')] },
+      { number: 4, labels: [QUEUED_LABEL] },
     ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    expect(await queue.lanes()).toEqual(['app', 'infra']);
-  });
-
-  it('omits a queued issue that carries no lane label', async () => {
-    const { client } = createFakeStore([
-      { number: 1, labels: [QUEUED_LABEL] },
-      { number: 2, labels: [QUEUED_LABEL, laneLabel('app')] },
-    ]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    expect(await queue.lanes()).toEqual(['app']);
-  });
-
-  it('returns an empty array when nothing is queued', async () => {
-    const { client } = createFakeStore([]);
-    const queue = createGithubQueue({ client, owner: 'o', repo: 'r', claimantId: 'aaa-1' });
-
-    expect(await queue.lanes()).toEqual([]);
+    expect(await queueFor(client).lanes()).toEqual(['app', 'infra']);
+    expect(await queueFor(createFakeStore([]).client).lanes()).toEqual([]);
   });
 });
 
 describe('createOctokitQueueClient', () => {
   it('lists open issues with the given labels, dropping pull requests and normalising label shapes', async () => {
+    const captured: Record<string, unknown> = {};
     const octokit: any = {
       paginate: async (fn: (input: unknown) => Promise<{ data: unknown[] }>, input: unknown) => (await fn(input)).data,
       rest: {
@@ -1042,10 +746,11 @@ describe('createOctokitQueueClient', () => {
         },
       },
     };
-    const captured: Record<string, unknown> = {};
-    const client = createOctokitQueueClient(octokit);
-    const result = await client.listOpenIssuesWithLabels({ owner: 'o', repo: 'r', labels: ['factory:queued'] });
-
+    const result = await createOctokitQueueClient(octokit).listOpenIssuesWithLabels({
+      owner: 'o',
+      repo: 'r',
+      labels: ['factory:queued'],
+    });
     expect(captured.listForRepo).toEqual({
       owner: 'o',
       repo: 'r',
@@ -1059,120 +764,63 @@ describe('createOctokitQueueClient', () => {
     ]);
   });
 
-  it("reads back an issue's current label names", async () => {
+  it('passes label reads and writes straight through to octokit.rest.issues', async () => {
+    const captured: Record<string, unknown> = {};
+    const capture = (name: string, data?: unknown) => async (input: unknown) => {
+      captured[name] = input;
+      return { data };
+    };
     const octokit: any = {
       rest: {
         issues: {
-          listLabelsOnIssue: async (input: { issue_number: number }) => {
-            expect(input.issue_number).toBe(9);
-            return { data: [{ name: 'factory:queued' }, { name: 'factory:in-progress' }] };
-          },
+          listLabelsOnIssue: capture('listLabelsOnIssue', [
+            { name: 'factory:queued' },
+            { name: 'factory:in-progress' },
+          ]),
+          addLabels: capture('addLabels'),
+          removeLabel: capture('removeLabel'),
+          createLabel: capture('createLabel'),
         },
       },
     };
-
     const client = createOctokitQueueClient(octokit);
-    const labels = await client.getIssueLabels({ owner: 'o', repo: 'r', issue_number: 9 });
-
-    expect(labels).toEqual(['factory:queued', 'factory:in-progress']);
-  });
-
-  it('adds labels through octokit.rest.issues.addLabels', async () => {
-    let captured: unknown;
-    const octokit: any = {
-      rest: {
-        issues: {
-          addLabels: async (input: unknown) => {
-            captured = input;
-          },
-        },
-      },
-    };
-
-    const client = createOctokitQueueClient(octokit);
+    const label = { owner: 'o', repo: 'r', name: 'factory:queued', color: '0e8a16', description: 'desc' };
+    expect(await client.getIssueLabels({ owner: 'o', repo: 'r', issue_number: 9 })).toEqual([
+      'factory:queued',
+      'factory:in-progress',
+    ]);
     await client.addLabels({ owner: 'o', repo: 'r', issue_number: 3, labels: ['factory:in-progress'] });
-
-    expect(captured).toEqual({ owner: 'o', repo: 'r', issue_number: 3, labels: ['factory:in-progress'] });
-  });
-
-  it('removes a label through octokit.rest.issues.removeLabel', async () => {
-    let captured: unknown;
-    const octokit: any = {
-      rest: {
-        issues: {
-          removeLabel: async (input: unknown) => {
-            captured = input;
-          },
-        },
-      },
-    };
-
-    const client = createOctokitQueueClient(octokit);
     await client.removeLabel({ owner: 'o', repo: 'r', issue_number: 3, name: 'factory:queued' });
-
-    expect(captured).toEqual({ owner: 'o', repo: 'r', issue_number: 3, name: 'factory:queued' });
+    await expect(client.ensureLabel(label)).resolves.toBe(true);
+    expect(captured).toEqual({
+      listLabelsOnIssue: { owner: 'o', repo: 'r', issue_number: 9, per_page: 100 },
+      addLabels: { owner: 'o', repo: 'r', issue_number: 3, labels: ['factory:in-progress'] },
+      removeLabel: { owner: 'o', repo: 'r', issue_number: 3, name: 'factory:queued' },
+      createLabel: label,
+    });
   });
 
-  it('ensureLabel creates the label when missing', async () => {
-    let captured: unknown;
-    const octokit: any = {
-      rest: {
-        issues: {
-          createLabel: async (input: unknown) => {
-            captured = input;
-          },
-        },
-      },
-    };
-
-    const client = createOctokitQueueClient(octokit);
-    await client.ensureLabel({ owner: 'o', repo: 'r', name: 'factory:queued', color: '0e8a16', description: 'desc' });
-
-    expect(captured).toEqual({ owner: 'o', repo: 'r', name: 'factory:queued', color: '0e8a16', description: 'desc' });
-  });
-
-  it('ensureLabel resolves true on create', async () => {
-    const octokit: any = { rest: { issues: { createLabel: async () => ({}) } } };
-    const client = createOctokitQueueClient(octokit);
-
-    await expect(
-      client.ensureLabel({ owner: 'o', repo: 'r', name: 'factory:queued', color: '0e8a16', description: 'desc' }),
-    ).resolves.toBe(true);
-  });
-
-  it('ensureLabel swallows an already-exists (422) error', async () => {
+  it.each([
+    [422, 'resolves', false],
+    [500, 'rejects', { status: 500 }],
+  ] as const)('ensureLabel on a %s error %s', async (status, mode, expected) => {
     const octokit: any = {
       rest: {
         issues: {
           createLabel: async () => {
-            throw { status: 422 };
+            throw { status };
           },
         },
       },
     };
-
-    const client = createOctokitQueueClient(octokit);
-
-    await expect(
-      client.ensureLabel({ owner: 'o', repo: 'r', name: 'factory:queued', color: '0e8a16', description: 'desc' }),
-    ).resolves.toBe(false);
-  });
-
-  it('ensureLabel rethrows a non-422 error', async () => {
-    const octokit: any = {
-      rest: {
-        issues: {
-          createLabel: async () => {
-            throw { status: 500 };
-          },
-        },
-      },
-    };
-
-    const client = createOctokitQueueClient(octokit);
-
-    await expect(
-      client.ensureLabel({ owner: 'o', repo: 'r', name: 'factory:queued', color: '0e8a16', description: 'desc' }),
-    ).rejects.toEqual({ status: 500 });
+    const pending = createOctokitQueueClient(octokit).ensureLabel({
+      owner: 'o',
+      repo: 'r',
+      name: 'x',
+      color: '0e8a16',
+      description: 'd',
+    });
+    if (mode === 'resolves') await expect(pending).resolves.toBe(expected);
+    else await expect(pending).rejects.toEqual(expected);
   });
 });

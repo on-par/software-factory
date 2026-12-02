@@ -117,8 +117,6 @@ export type EventKind =
   | QueueEventKind
   | 'iterate_queued'
   | 'iterate_rejected'
-  | 'kpi-snapshot'
-  | 'kpi-sweep-skipped'
   | 'land'
   | 'land-deferred'
   | 'lane_file_claim_reaped'
@@ -143,10 +141,6 @@ export type EventKind =
   | 'model-override'
   | 'model_override_ignored'
   | 'no-pr-complete'
-  | 'overnight-fail'
-  | 'overnight-park'
-  | 'overnight-preflight'
-  | 'overnight-ready'
   | 'parked'
   | 'phase_completed'
   | 'phase_snapshot_failed'
@@ -220,6 +214,8 @@ export type EventKind =
   | 'timeout'
   | 'triage'
   | 'triage_accepted'
+  | 'trust-sweep'
+  | 'trust-sweep-skipped'
   | 'usage-stop'
   | 'usage-unavailable'
   | 'usage_coordinator_poll_empty'
@@ -355,9 +351,6 @@ export const EVENT_TRAITS: Record<EventKind, EventTraits> = {
   ingested: { severity: 'info', isPark: false, isTerminal: false },
   'issue-title': { severity: 'info', isPark: false, isTerminal: false },
   ...QUEUE_EVENT_TRAITS,
-  'kpi-snapshot': { severity: 'info', isPark: false, isTerminal: false },
-  // End-of-run KPI sweep not run: the run opened no PR and merged nothing.
-  'kpi-sweep-skipped': { severity: 'info', isPark: false, isTerminal: false },
   land: { severity: 'info', isPark: false, isTerminal: false },
   lane_file_claim_reaped: { severity: 'info', isPark: false, isTerminal: false },
   lane_file_release_failed: { severity: 'warn', isPark: false, isTerminal: false },
@@ -369,7 +362,7 @@ export const EVENT_TRAITS: Record<EventKind, EventTraits> = {
   'lane-done': { severity: 'info', isPark: false, isTerminal: false },
   // The lane circuit breaker stopped claiming issues (#1906). Not a park: both
   // issues already logged their own park, so counting this too would double
-  // human-intervention KPIs. No laneStatus: LaneStatus has no paused state yet.
+  // human-intervention metrics. No laneStatus: LaneStatus has no paused state yet.
   'lane-paused': { severity: 'warn', isPark: false, isTerminal: false },
   'lane-start': { severity: 'info', isPark: false, isTerminal: false },
   'local-only': { severity: 'info', isPark: false, isTerminal: false },
@@ -388,10 +381,6 @@ export const EVENT_TRAITS: Record<EventKind, EventTraits> = {
   'model-override': { severity: 'info', isPark: false, isTerminal: false },
   model_override_ignored: { severity: 'warn', isPark: false, isTerminal: false },
   'no-pr-complete': { severity: 'info', isPark: false, isTerminal: true },
-  'overnight-fail': { severity: 'info', isPark: false, isTerminal: false },
-  'overnight-park': { severity: 'info', isPark: false, isTerminal: false },
-  'overnight-preflight': { severity: 'info', isPark: false, isTerminal: false },
-  'overnight-ready': { severity: 'info', isPark: false, isTerminal: false },
   parked: { severity: 'error', isPark: true, isTerminal: true, laneStatus: 'parked' },
   phase_completed: { severity: 'info', isPark: false, isTerminal: false },
   phase_snapshot_failed: { severity: 'info', isPark: false, isTerminal: false },
@@ -476,6 +465,8 @@ export const EVENT_TRAITS: Record<EventKind, EventTraits> = {
   timeout: { severity: 'error', isPark: true, isTerminal: true, laneStatus: 'failed' },
   triage: { severity: 'info', isPark: false, isTerminal: false, laneStatus: 'running' },
   triage_accepted: { severity: 'info', isPark: false, isTerminal: false },
+  'trust-sweep': { severity: 'info', isPark: false, isTerminal: false },
+  'trust-sweep-skipped': { severity: 'info', isPark: false, isTerminal: false },
   'usage-stop': { severity: 'info', isPark: false, isTerminal: false },
   'usage-unavailable': { severity: 'info', isPark: false, isTerminal: false },
   usage_coordinator_poll_empty: { severity: 'warn', isPark: false, isTerminal: false },

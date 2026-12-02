@@ -1,5 +1,3 @@
-// packages/core/src/queue/github-queue-order.test.ts — Duplicate factory:order positions are claimed by issue number, not skipped (#2977, #3101).
-
 import { describe, expect, it } from 'vitest';
 
 import {

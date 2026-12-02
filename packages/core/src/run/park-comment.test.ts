@@ -321,11 +321,7 @@ describe('park comment counter and status', () => {
     expect(ok.status).toBe('resumed');
     const bad = renderParkComment(input({ autoUnparks: 2 })).replace('auto-unparks: 2', 'auto-unparks: two');
     expect(read(bad).autoUnparks).toBe(0);
-    const huge = renderParkComment(input({ autoUnparks: 2 })).replace(
-      'auto-unparks: 2',
-      'auto-unparks: 99999999999999999999',
-    );
-    expect(read(huge).autoUnparks).toBe(0);
+    expect(read(bad.replace('two', '99999999999999999999')).autoUnparks).toBe(0);
   });
 });
 
@@ -353,15 +349,11 @@ describe('findOwnParkComment', () => {
 });
 
 describe('upsertParkComment auto-unparks counter', () => {
-  it('carries the counter from the existing comment on a re-park', async () => {
+  it('carries the counter from the existing comment on a re-park unless an explicit autoUnparks wins', async () => {
     const f = commentStoreOctokit([{ id: 1, body: renderParkComment(input({ autoUnparks: 2 })), user: { id: ME } }]);
     await upsertParkComment({ octokit: f.octokit, repo: 'o/r', input: input({ reason: 'config' }) });
     expect(f.store[0].body).toContain('auto-unparks: 2');
     expect(f.store[0].body).toContain('reason: config');
-  });
-
-  it('lets an explicit autoUnparks win', async () => {
-    const f = commentStoreOctokit([{ id: 1, body: renderParkComment(input({ autoUnparks: 2 })), user: { id: ME } }]);
     await upsertParkComment({ octokit: f.octokit, repo: 'o/r', input: input({ autoUnparks: 1 }) });
     expect(f.store[0].body).toContain('auto-unparks: 1');
   });
@@ -383,13 +375,7 @@ describe('upsertMarkerComment', () => {
 
   it('creates when no own marker comment exists, appending a missing marker', async () => {
     const f = commentStoreOctokit([{ id: 1, body: `foreign ${marker}`, user: { id: 5 } }]);
-    const result = await upsertMarkerComment({
-      octokit: f.octokit,
-      repo: 'o/r',
-      issue: K7,
-      marker,
-      body: 'hello',
-    });
+    const result = await upsertMarkerComment({ octokit: f.octokit, repo: 'o/r', issue: K7, marker, body: 'hello' });
     expect(result).toEqual({ commentId: 1000, created: true });
     expect(f.store[1].body).toBe(`hello\n${marker}`);
   });
@@ -400,13 +386,7 @@ describe('upsertMarkerComment', () => {
       { id: 500, body: marker, user: { id: ME } },
     ]);
     const body = `new\n${marker}`;
-    const result = await upsertMarkerComment({
-      octokit: f.octokit,
-      repo: 'o/r',
-      issue: K7,
-      marker,
-      body,
-    });
+    const result = await upsertMarkerComment({ octokit: f.octokit, repo: 'o/r', issue: K7, marker, body });
     expect(result).toEqual({ commentId: 500, created: false });
     expect(f.store).toHaveLength(2);
     expect(f.store.find((c) => c.id === 500)?.body).toBe(body);
@@ -414,14 +394,9 @@ describe('upsertMarkerComment', () => {
 
   it('does not touch a park-state comment', async () => {
     const f = commentStoreOctokit([{ id: 1, body: issueStateMarker(K7), user: { id: ME } }]);
-    const result = await upsertMarkerComment({
-      octokit: f.octokit,
-      repo: 'o/r',
-      issue: K7,
-      marker,
-      body: 'x',
-    });
-    expect(result.created).toBe(true);
+    expect((await upsertMarkerComment({ octokit: f.octokit, repo: 'o/r', issue: K7, marker, body: 'x' })).created).toBe(
+      true,
+    );
   });
 });
 
@@ -442,11 +417,7 @@ describe('park-time order (#3554)', () => {
     expect(readParkState([{ id: 1, body }])?.order).toBe(5);
     expect(renderParkComment(input())).not.toContain('order:');
     expect(readParkState([{ id: 1, body: renderParkComment(input()) }])?.order).toBeUndefined();
-  });
-
-  it('parses a malformed order as undefined', () => {
-    const body = renderParkComment(input({ order: 5 })).replace('order: 5', 'order: x');
-    expect(readParkState([{ id: 1, body }])?.order).toBeUndefined();
+    expect(readParkState([{ id: 1, body: body.replace('order: 5', 'order: x') }])?.order).toBeUndefined();
   });
 
   it('upsert keeps the previously recorded order when the input has none', async () => {

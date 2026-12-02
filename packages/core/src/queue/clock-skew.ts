@@ -73,18 +73,6 @@ export async function githubServerDate(octokit: RateLimitOctokit): Promise<strin
   return typeof date === 'string' ? date : undefined;
 }
 
-/** Measures skew from GitHub's `Date` header. */
-export async function measureGithubClockSkew(
-  octokit: RateLimitOctokit,
-  opts: { now?: () => number; cache?: ClockSkewCache } = {},
-): Promise<number | null> {
-  return measureClockSkew({
-    serverDate: () => githubServerDate(octokit),
-    now: opts.now,
-    cache: opts.cache,
-  });
-}
-
 export function isClockSkewExcessive(skewMs: number | null, maxClockSkewMs: number): boolean {
   return skewMs !== null && Math.abs(skewMs) > maxClockSkewMs;
 }

@@ -1,8 +1,10 @@
 import { join } from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { afterEach, expect, it } from 'vitest';
+
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { createTempDirs } from '../harness/temp-dir.js';
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import type { RoutesConfig } from '../config/index.js';
 import { parseDecompositionOutput } from '../readiness/decompose.js';
 import { slicePlanFromDecomposition } from '../readiness/slice-plan.js';
 import type { SlicePlanStore } from '../readiness/slice-plan-store.js';
@@ -11,23 +13,7 @@ import { workKeyFromIssue } from '../work/work-key.js';
 import { planPhase } from './plan.js';
 import { StubModelExecutor } from './plan-test-helpers.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    stub: {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub'] },
-  failover: { triggers: ['rate_limit', 'unavailable', 'auth'], maxRetries: 2, cooldownMs: 0 },
-  routingRules: {},
-};
+const models = stubModelsConfig({ stub: stubModel() }, { boss: ['stub'] });
 const routes: RoutesConfig = {
   version: 1,
   routes: {

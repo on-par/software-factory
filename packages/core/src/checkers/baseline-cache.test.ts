@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import { createTempDirs } from '../harness/temp-dir.js';
 import type { ModelRouter } from '../router/index.js';
 import type { CommandResult } from '../utils/command-runner.js';
 
@@ -13,17 +13,26 @@ import { BaselineCache, hashBaselineCheckerConfig, hashBaselineEnv } from './bas
 import { runBaselineCheckers } from './baseline.js';
 import { schemaErrorCheckerOutput, unfilledPlaceholderCheckerOutput, unknownCheckerOutput } from './index.js';
 
-const tempDirs = new Set<string>();
+const temp = createTempDirs();
 
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+afterEach(() => temp.cleanup());
 
 async function cacheFile(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'baseline-cache-'));
-  tempDirs.add(dir);
-  return join(dir, 'state', 'baseline-cache.json');
+  return join(await temp.make('baseline-cache-'), 'state', 'baseline-cache.json');
+}
+
+const NOW = Date.parse('2026-01-01T00:00:00.000Z');
+
+async function cacheWith(
+  output: unknown,
+  key = 'sha:env:tests',
+  configHash = 'cfg',
+  recordedAt = new Date(NOW).toISOString(),
+) {
+  const file = await cacheFile();
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ version: 1, entries: { [key]: { output, configHash, recordedAt } } }));
+  return new BaselineCache(file, () => NOW);
 }
 
 const out = (checker: string, result: CheckerOutput['result'], details = ''): CheckerOutput => ({
@@ -218,22 +227,7 @@ describe('BaselineCache timeouts (#3186)', () => {
     ['compile', 'retry timed out after 1.25s while running'],
     ['tests', 'test command: timed out after 3s (limit)'],
   ])('ignores legacy timeout entries without a timedOut flag (%s: %s)', async (checker, details) => {
-    const file = await cacheFile();
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(
-      file,
-      JSON.stringify({
-        version: 1,
-        entries: {
-          [`sha:env:${checker}`]: {
-            output: { checker, result: 'FAIL', details },
-            configHash: 'cfg',
-            recordedAt: '2026-01-01T00:00:00.000Z',
-          },
-        },
-      }),
-    );
-    const cache = new BaselineCache(file, () => Date.parse('2026-01-01T00:00:00.000Z'));
+    const cache = await cacheWith({ checker, result: 'FAIL', details }, `sha:env:${checker}`);
     expect(await cache.get('sha', 'env', 'cfg', checker)).toBeUndefined();
   });
 
@@ -243,40 +237,13 @@ describe('BaselineCache timeouts (#3186)', () => {
     ['near-match timeout wording', { checker: 'tests', result: 'FAIL', details: 'test named timeout failed' }],
     ['explicit false', { checker: 'tests', result: 'FAIL', details: 'timed out after 3s', timedOut: false }],
   ])('preserves ordinary failure entries (%s)', async (_label, output) => {
-    const file = await cacheFile();
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(
-      file,
-      JSON.stringify({
-        version: 1,
-        entries: {
-          'sha:env:tests': { output, configHash: 'cfg', recordedAt: '2026-01-01T00:00:00.000Z' },
-        },
-      }),
-    );
-    const cache = new BaselineCache(file, () => Date.parse('2026-01-01T00:00:00.000Z'));
-    expect(await cache.get('sha', 'env', 'cfg', 'tests')).toEqual(output);
+    expect(await (await cacheWith(output)).get('sha', 'env', 'cfg', 'tests')).toEqual(output);
   });
 
   it.each([undefined, null, 42, {}])(
     'safely reads legacy timeout entries with malformed details (%s)',
     async (details) => {
-      const file = await cacheFile();
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(
-        file,
-        JSON.stringify({
-          version: 1,
-          entries: {
-            'sha:env:tests': {
-              output: { checker: 'tests', result: 'PASS', details },
-              configHash: 'cfg',
-              recordedAt: '2026-01-01T00:00:00.000Z',
-            },
-          },
-        }),
-      );
-      const cache = new BaselineCache(file, () => Date.parse('2026-01-01T00:00:00.000Z'));
+      const cache = await cacheWith({ checker: 'tests', result: 'PASS', details });
       await expect(cache.get('sha', 'env', 'cfg', 'tests')).resolves.toMatchObject({ result: 'PASS' });
     },
   );
@@ -299,17 +266,10 @@ describe('BaselineCache TTL (#3540)', () => {
   const env = hashBaselineEnv({ A: '1' });
   const cfg = hashBaselineCheckerConfig(null);
 
-  it('ignores an entry older than the default 24h TTL and runBaselineCheckers re-runs the checker', async () => {
-    const file = await cacheFile();
-    await new BaselineCache(file, () => T0).set(SHA, env, cfg, [out('tests', 'FAIL')]);
-    const cache = new BaselineCache(file, () => T0 + 24 * HOUR + 1);
-    expect(await cache.get(SHA, env, cfg, 'tests')).toBeUndefined();
+  async function runWithCache(cache: BaselineCache, file: string) {
     const dir = dirname(file);
-    const ran: string[][] = [];
-    const runCheckers = async (...args: unknown[]) => {
-      ran.push(args[4] as string[]);
-      return { failures: 0, passes: 1, skips: 0, total: 1, results: [out('tests', 'PASS')] };
-    };
+    const ranCheckers: unknown[] = [];
+    const ranCommands: unknown[] = [];
     const report = await runBaselineCheckers({
       baseSha: SHA,
       laneWorktree: dir,
@@ -319,12 +279,27 @@ describe('BaselineCache TTL (#3540)', () => {
       constitution: null,
       cache,
       deps: {
-        runCommand: vi.fn(async () => cmdOk()),
-        runCheckers: runCheckers as never,
+        runCommand: async (argv) => {
+          ranCommands.push(argv);
+          return cmdOk();
+        },
+        runCheckers: (async (...args: unknown[]) => {
+          ranCheckers.push(args[4]);
+          return { failures: 0, passes: 1, skips: 0, total: 1, results: [out('tests', 'PASS')] };
+        }) as never,
         makeTempDir: () => mkdtemp(join(dir, 'p-')),
       },
     });
-    expect(ran).toEqual([['tests']]);
+    return { report, ranCheckers, ranCommands };
+  }
+
+  it('ignores an entry older than the default 24h TTL and runBaselineCheckers re-runs the checker', async () => {
+    const file = await cacheFile();
+    await new BaselineCache(file, () => T0).set(SHA, env, cfg, [out('tests', 'FAIL')]);
+    const cache = new BaselineCache(file, () => T0 + 24 * HOUR + 1);
+    expect(await cache.get(SHA, env, cfg, 'tests')).toBeUndefined();
+    const { report, ranCheckers } = await runWithCache(cache, file);
+    expect(ranCheckers).toEqual([['tests']]);
     expect(report.checkers[0]).toMatchObject({ verdict: 'clean-on-base' });
   });
 
@@ -332,27 +307,7 @@ describe('BaselineCache TTL (#3540)', () => {
     const file = await cacheFile();
     await new BaselineCache(file, () => T0).set(SHA, env, cfg, [out('tests', 'PASS')]);
     const cache = new BaselineCache(file, () => T0 + 23 * HOUR);
-    expect((await cache.get(SHA, env, cfg, 'tests'))?.result).toBe('PASS');
-    const dir = dirname(file);
-    const ranCheckers: unknown[][] = [];
-    const runCheckers = async (...args: unknown[]) => {
-      ranCheckers.push(args);
-    };
-    const ranCommands: unknown[][] = [];
-    const runCommand = async (...args: unknown[]) => {
-      ranCommands.push(args);
-      return cmdOk();
-    };
-    const report = await runBaselineCheckers({
-      baseSha: SHA,
-      laneWorktree: dir,
-      failing: [out('tests', 'FAIL')],
-      ctx: { worktree: dir, specPath: '', env: { A: '1' } },
-      router: {} as ModelRouter,
-      constitution: null,
-      cache,
-      deps: { runCommand, runCheckers: runCheckers as never, makeTempDir: () => mkdtemp(join(dir, 'p-')) },
-    });
+    const { report, ranCheckers, ranCommands } = await runWithCache(cache, file);
     expect(ranCheckers).toEqual([]);
     expect(ranCommands).toEqual([]);
     expect(report.checkers[0]).toMatchObject({ cached: true, verdict: 'clean-on-base' });
@@ -366,11 +321,8 @@ describe('BaselineCache TTL (#3540)', () => {
   });
 
   it('treats an unparseable recordedAt as expired', async () => {
-    const file = await cacheFile();
-    await mkdir(dirname(file), { recursive: true });
-    const entry = { output: out('tests', 'PASS'), configHash: cfg, recordedAt: 'not-a-date' };
-    await writeFile(file, JSON.stringify({ version: 1, entries: { [`${SHA}:${env}:tests`]: entry } }));
-    expect(await new BaselineCache(file, () => T0).get(SHA, env, cfg, 'tests')).toBeUndefined();
+    const cache = await cacheWith(out('tests', 'PASS'), `${SHA}:${env}:tests`, cfg, 'not-a-date');
+    expect(await cache.get(SHA, env, cfg, 'tests')).toBeUndefined();
   });
 
   it('delete removes only that key, and returns false without creating the file when absent', async () => {
@@ -406,19 +358,7 @@ describe('BaselineCache TTL (#3540)', () => {
 });
 
 describe('BaselineCache inconclusive FAILs (a base check that could not run)', () => {
-  const NOW = Date.parse('2026-01-01T00:00:00.000Z');
-  async function stored(output: CheckerOutput): Promise<BaselineCache> {
-    const file = await cacheFile();
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(
-      file,
-      JSON.stringify({
-        version: 1,
-        entries: { 'sha:env:tests': { output, configHash: 'cfg', recordedAt: new Date(NOW).toISOString() } },
-      }),
-    );
-    return new BaselineCache(file, () => NOW);
-  }
+  const stored = (output: CheckerOutput) => cacheWith(output);
   const cmd = (exitCode: number) => ({ command: 'bash scripts/verify.sh --no-e2e', exitCode, timeoutSeconds: 300 });
 
   it.each([

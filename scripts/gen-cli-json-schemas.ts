@@ -9,7 +9,6 @@ import {
   draftJsonSchema,
   costJsonSchema,
   daemonStatusJsonSchema,
-  kpisJsonSchema,
   logsLineJsonSchema,
   queueListJsonSchema,
   queueAddJsonSchema,
@@ -18,7 +17,6 @@ import {
   runResultJsonSchema,
   runsJsonSchema,
   statusJsonSchema,
-  usageJsonSchema,
   stopJsonSchema,
   unparkJsonSchema,
 } from '../packages/cli/src/cli/json-contract.js';
@@ -27,11 +25,9 @@ import { landJsonSchema } from '../packages/cli/src/cli/land-contract.js';
 
 const schemas = [
   ['status.schema.json', statusJsonSchema],
-  ['kpis.schema.json', kpisJsonSchema],
   ['logs-line.schema.json', logsLineJsonSchema],
   ['daemon-status.schema.json', daemonStatusJsonSchema],
   ['queue-list.schema.json', queueListJsonSchema],
-  ['usage.schema.json', usageJsonSchema],
   ['cost.schema.json', costJsonSchema],
   ['runs.schema.json', runsJsonSchema],
   ['runs-diffstat.schema.json', runDiffstatJsonSchema],

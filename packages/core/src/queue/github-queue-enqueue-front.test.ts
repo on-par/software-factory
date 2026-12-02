@@ -1,41 +1,7 @@
-// packages/core/src/queue/github-queue-enqueue-front.test.ts — enqueueFront places issues at the front of a lane (#3552).
-
 import { describe, expect, it } from 'vitest';
 
 import { createGithubQueue, laneLabel, QUEUED_LABEL, queueOrderLabel, type QueueGitHubClient } from './github-queue.js';
-import { fakeIssueComments } from './fake-issue-comments.js';
-
-function createStore(
-  issues: Array<{ number: number; labels: string[] }>,
-  fail: { add?: (issue: number, labels: string[]) => boolean; remove?: boolean } = {},
-) {
-  const state = new Map<number, Set<string>>(issues.map((i) => [i.number, new Set(i.labels)]));
-  const client: QueueGitHubClient = {
-    async listOpenIssuesWithLabels({ labels }) {
-      return [...state]
-        .filter(([, set]) => labels.every((l) => set.has(l)))
-        .map(([number, set]) => ({ number, labels: [...set] }));
-    },
-    async getIssueLabels({ issue_number }) {
-      return [...(state.get(issue_number) ?? new Set<string>())];
-    },
-    async addLabels({ issue_number, labels }) {
-      if (fail.add?.(issue_number, labels)) throw new Error(`boom on #${issue_number}`);
-      const set = state.get(issue_number) ?? new Set<string>();
-      for (const label of labels) set.add(label);
-      state.set(issue_number, set);
-    },
-    async removeLabel({ issue_number, name }) {
-      if (fail.remove) throw new Error('remove boom');
-      state.get(issue_number)?.delete(name);
-    },
-    ...fakeIssueComments(),
-    async ensureLabel() {
-      return false;
-    },
-  };
-  return { client, state };
-}
+import { createFakeStore as createStore } from '../test-support/fake-queue-store.js';
 
 const L = laneLabel('bugfix');
 const queued = (n: number, pos: number) => ({ number: n, labels: [QUEUED_LABEL, L, queueOrderLabel(pos)] });
@@ -72,9 +38,14 @@ describe('enqueueFront', () => {
   });
 
   it('falls back to the tail with a detail when a shift fails', async () => {
-    const { client } = createStore([queued(1, 1), { number: 60, labels: [] }], {
-      add: (issue) => issue === 1,
-    });
+    const { client: inner } = createStore([queued(1, 1), { number: 60, labels: [] }]);
+    const client: QueueGitHubClient = {
+      ...inner,
+      addLabels: async (input) => {
+        if (input.issue_number === 1) throw new Error('boom on #1');
+        await inner.addLabels(input);
+      },
+    };
     const res = await queueFor(client).enqueueFront('bugfix', [60]);
     expect(res.placement).toBe('tail');
     expect(res.detail).toContain('boom on #1');

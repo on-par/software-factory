@@ -1,5 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,6 +37,29 @@ import {
   resolveTimeouts,
   factoryRuntimeConfigIssues,
 } from './index.js';
+
+const tmp = createTempDirs();
+let dir: string;
+beforeEach(async () => {
+  dir = await tmp.make('factory-config-');
+});
+afterEach(() => tmp.cleanup());
+
+async function writeJson(value: unknown, name = 'config.json'): Promise<string> {
+  const path = join(dir, name);
+  await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value));
+  return path;
+}
+
+const shipped = loadFactoryConfig();
+type Config = typeof shipped;
+
+function captureWarnings() {
+  const lines: string[] = [];
+  const warn = vi.spyOn(console, 'warn').mockImplementation((...args) => void lines.push(args.join(' ')));
+  return { lines, warn };
+}
+
 function baseModelDef(overrides: Record<string, unknown> = {}) {
   return {
     provider: 'anthropic',
@@ -50,167 +72,102 @@ function baseModelDef(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
 function validDecl(overrides: Record<string, unknown> = {}) {
   return { command: 'my-agent', prompt: 'stdin', output: 'stdout', agentic: true, usage: 'none', ...overrides };
 }
-function writeModelsConfig(dir: string, harness?: string, harnesses?: Record<string, unknown>) {
-  const config = {
-    version: 1,
-    models: {
-      'some-model': baseModelDef(harness !== undefined ? { harness } : {}),
+
+function writeModelsConfig(harness?: string, harnesses?: Record<string, unknown>, failover?: Record<string, unknown>) {
+  return writeJson(
+    {
+      version: 1,
+      models: { 'some-model': baseModelDef(harness !== undefined ? { harness } : {}) },
+      tiers: { boss: ['some-model'] },
+      failover: { triggers: ['rate_limit', 'unavailable', 'auth'], maxRetries: 2, cooldownMs: 0, ...failover },
+      routingRules: {},
+      ...(harnesses !== undefined ? { harnesses } : {}),
     },
-    tiers: { boss: ['some-model'] },
-    failover: {
-      triggers: ['rate_limit', 'unavailable', 'auth'],
-      maxRetries: 2,
-      cooldownMs: 0,
-    },
-    routingRules: {},
-    ...(harnesses !== undefined ? { harnesses } : {}),
-  };
-  const path = join(dir, 'models.json');
-  return writeFile(path, JSON.stringify(config)).then(() => path);
+    'models.json',
+  );
 }
 
 describe('loadModelsConfig', () => {
-  let tmpDir: string | undefined;
-
-  afterEach(async () => {
-    if (tmpDir) {
-      await rm(tmpDir, { recursive: true, force: true });
-      tmpDir = undefined;
-    }
-  });
-
-  it('parses the shipped model defaults without throwing', () => {
+  it.each<[string, string | undefined, Record<string, unknown> | undefined]>([
+    ['a known harness id', 'claude-cli', undefined],
+    ['harness opencode', 'opencode', undefined],
+    ['no harness', undefined, undefined],
+    [
+      'a full harness declaration',
+      'my-agent',
+      {
+        'my-agent': validDecl({
+          output: 'file:{outFile}',
+          usage: 'jsonl',
+          errorPatterns: ['rate limit'],
+          probe: 'my-agent --version',
+        }),
+      },
+    ],
+    [
+      'the record form of errorPatterns',
+      undefined,
+      { 'my-agent': validDecl({ errorPatterns: { rate_limit: '429|rate limit' } }) },
+    ],
+  ])('parses a model declaring %s', async (_name, harness, harnesses) => {
     expect(() => loadModelsConfig()).not.toThrow();
-  });
-
-  it('throws naming the model and the unknown harness id', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, 'not-a-harness');
-
-    expect(() => loadModelsConfig(path)).toThrow(/some-model.*not-a-harness/s);
-  });
-
-  it('parses a model declaring a known harness id', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, 'claude-cli');
-
-    expect(() => loadModelsConfig(path)).not.toThrow();
-  });
-
-  it('parses a model declaring harness opencode', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, 'opencode');
-
-    expect(() => loadModelsConfig(path)).not.toThrow();
-  });
-
-  it('parses a model with no harness declared', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir);
-
+    const path = await writeModelsConfig(harness, harnesses);
     expect(() => loadModelsConfig(path)).not.toThrow();
   });
 
   it('accepts a model whose harness is declared under harnesses', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, 'my-agent', { 'my-agent': validDecl() });
+    const path = await writeModelsConfig('my-agent', { 'my-agent': validDecl() });
     expect(loadModelsConfig(path).harnesses?.['my-agent']?.command).toBe('my-agent');
-
-    const full = await writeModelsConfig(tmpDir, 'my-agent', {
-      'my-agent': validDecl({
-        output: 'file:{outFile}',
-        usage: 'jsonl',
-        errorPatterns: ['rate limit'],
-        probe: 'my-agent --version',
-      }),
-    });
-    expect(() => loadModelsConfig(full)).not.toThrow();
   });
 
-  it('rejects an undeclared harness id, naming it and listing built-in and declared ids', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, 'other-agent', { 'my-agent': validDecl() });
-    expect(() => loadModelsConfig(path)).toThrow(/other-agent/);
-    expect(() => loadModelsConfig(path)).toThrow(/claude-cli/);
-    expect(() => loadModelsConfig(path)).toThrow(/my-agent/);
+  it.each<[string, string | undefined, Record<string, unknown> | undefined, RegExp[]]>([
+    ['an unknown harness id', 'not-a-harness', undefined, [/some-model.*not-a-harness/s]],
+    [
+      'an undeclared harness id, listing built-in and declared ids',
+      'other-agent',
+      { 'my-agent': validDecl() },
+      [/other-agent/, /claude-cli/, /my-agent/],
+    ],
+    ['a bad command', undefined, { 'my-agent': validDecl({ command: undefined }) }, [/command/, /my-agent/]],
+    ['a bad prompt', undefined, { 'my-agent': validDecl({ prompt: 'pipe' }) }, [/prompt/, /my-agent/]],
+    ['a bad output', undefined, { 'my-agent': validDecl({ output: 'xml' }) }, [/output/, /my-agent/]],
+    ['a redeclared built-in harness id', undefined, { 'claude-cli': validDecl() }, [/claude-cli.*built in/s]],
+    ['an unknown declaration key', undefined, { 'my-agent': validDecl({ foo: 1 }) }, [/./]],
+    [
+      'an invalid errorPatterns regex',
+      undefined,
+      { 'my-agent': validDecl({ errorPatterns: ['('] }) },
+      [/errorPatterns/],
+    ],
+    [
+      'an errorPatterns record with an unknown reason',
+      undefined,
+      { 'my-agent': validDecl({ errorPatterns: { banana: 'x' } }) },
+      [/errorPatterns/],
+    ],
+    [
+      'an errorPatterns record with an invalid regex',
+      undefined,
+      { 'my-agent': validDecl({ errorPatterns: { rate_limit: '(' } }) },
+      [/errorPatterns/],
+    ],
+  ])('rejects %s', async (_name, harness, harnesses, patterns) => {
+    const path = await writeModelsConfig(harness, harnesses);
+    for (const re of patterns) expect(() => loadModelsConfig(path)).toThrow(re);
   });
 
-  it.each([
-    ['command', { command: undefined }],
-    ['prompt', { prompt: 'pipe' }],
-    ['output', { output: 'xml' }],
-  ])('rejects a harness declaration with a bad %s, naming the field', async (field, override) => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, {
-      'my-agent': validDecl(override),
-    });
-    expect(() => loadModelsConfig(path)).toThrow(new RegExp(field));
-    expect(() => loadModelsConfig(path)).toThrow(/my-agent/);
-  });
-
-  it('rejects a declaration that redeclares a built-in harness id', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, { 'claude-cli': validDecl() });
-    expect(() => loadModelsConfig(path)).toThrow(/claude-cli.*built in/s);
-  });
-
-  it('rejects an unknown key in a harness declaration', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, { 'my-agent': validDecl({ foo: 1 }) });
-    expect(() => loadModelsConfig(path)).toThrow();
-  });
-
-  it('rejects an invalid errorPatterns regex', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, {
-      'my-agent': validDecl({ errorPatterns: ['('] }),
-    });
-    expect(() => loadModelsConfig(path)).toThrow(/errorPatterns/);
-  });
-
-  it('accepts the record form of errorPatterns', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, {
-      'my-agent': validDecl({ errorPatterns: { rate_limit: '429|rate limit' } }),
-    });
-    expect(() => loadModelsConfig(path)).not.toThrow();
-  });
-
-  it('rejects an errorPatterns record with an unknown reason key', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, {
-      'my-agent': validDecl({ errorPatterns: { banana: 'x' } }),
-    });
-    expect(() => loadModelsConfig(path)).toThrow(/errorPatterns/);
-  });
-
-  it('rejects an errorPatterns record with an invalid regex', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-models-config-'));
-    const path = await writeModelsConfig(tmpDir, undefined, {
-      'my-agent': validDecl({ errorPatterns: { rate_limit: '(' } }),
-    });
-    expect(() => loadModelsConfig(path)).toThrow(/errorPatterns/);
-  });
-
-  it('defaults harnesses to {} when absent', () => {
-    expect(loadModelsConfig().harnesses).toEqual({});
-  });
-
-  it('lists every model referenced by a tier in the models map', () => {
+  it('ships harnesses {} and a tier map that references only real models', () => {
     const config = loadModelsConfig();
-    for (const models of Object.values(config.tiers)) {
-      for (const modelId of models) {
-        expect(config.models[modelId]).toBeDefined();
-      }
-    }
+    expect(config.harnesses).toEqual({});
+    for (const modelId of Object.values(config.tiers).flat()) expect(config.models[modelId]).toBeDefined();
   });
 
   it('routes to only real, non-experimental models by default', () => {
-    const config = loadModelsConfig();
-    const nonExperimental = Object.entries(config.models)
+    const nonExperimental = Object.entries(loadModelsConfig().models)
       .filter(([, def]) => !def.experimental)
       .map(([id]) => id)
       .sort();
@@ -238,15 +195,15 @@ describe('loadModelsConfig', () => {
   });
 
   it('quarantines the codex-ollama command-agent spike as an experiment (#172)', () => {
-    const config = loadModelsConfig();
-    const spike = config.models['codex-ollama-qwen3.5:9b'];
-    expect(spike?.experimental).toBe(true);
-    expect(spike?.codexFlag).toBeUndefined();
-    expect(spike?.harness).toBe('ollama-agentic');
-    expect(spike?.codex).toBe(true);
+    expect(loadModelsConfig().models['codex-ollama-qwen3.5:9b']).toMatchObject({
+      experimental: true,
+      harness: 'ollama-agentic',
+      codex: true,
+    });
+    expect(loadModelsConfig().models['codex-ollama-qwen3.5:9b']?.codexFlag).toBeUndefined();
   });
 
-  it('pins -m explicitly on every non-experimental codex-cli model so failover always changes the effective provider config (#415)', () => {
+  it('pins -m explicitly and uniquely on every non-experimental codex-cli model (#415, #529)', () => {
     const config = loadModelsConfig();
     const codexCliModels = Object.entries(config.models).filter(
       ([, def]) => def.harness === 'codex-cli' && !def.experimental,
@@ -255,25 +212,11 @@ describe('loadModelsConfig', () => {
     for (const [id, def] of codexCliModels) {
       const flagModel = def.codexFlag?.match(/(?:^|\s)-m (\S+)/)?.[1];
       expect(flagModel, `${id}: codexFlag must pin -m`).toBeDefined();
-      // The -m value must be the model's own registry id, or a shared family
-      // base that the id extends (e.g. gpt-5.6-terra-high/-medium both pin
-      // -m gpt-5.6-terra) — never an unrelated/mistyped model id.
-      expect(
-        id === flagModel || id.startsWith(`${flagModel}-`),
-        `${id}: -m ${flagModel} does not match or extend its own registry id`,
-      ).toBe(true);
+      expect(id === flagModel || id.startsWith(`${flagModel}-`), `${id}: -m ${flagModel} mismatch`).toBe(true);
     }
     const flags = codexCliModels.map(([, def]) => def.codexFlag);
     expect(new Set(flags).size).toBe(flags.length);
-  });
-
-  it('pins gpt-5.1-codex explicitly via -m (#415)', () => {
-    const config = loadModelsConfig();
     expect(config.models['gpt-5.1-codex']?.codexFlag).toBe('-m gpt-5.1-codex -c model_reasoning_effort=high');
-  });
-
-  it('registers default Codex GPT phase profiles: Terra high for plan, Terra medium for build (#529)', () => {
-    const config = loadModelsConfig();
     expect(config.models['gpt-5.6-terra-high']?.codexFlag).toBe('-m gpt-5.6-terra -c model_reasoning_effort=high');
     expect(config.models['gpt-5.6-terra-medium']?.codexFlag).toBe('-m gpt-5.6-terra -c model_reasoning_effort=medium');
   });
@@ -282,7 +225,6 @@ describe('loadModelsConfig', () => {
     const config = loadModelsConfig();
     expect(config.tiers.boss[0]).toBe('claude-opus-5');
     expect(config.tiers.boss).toContain('gpt-5.6-terra-high');
-
     const workerIdx = (id: string) => config.tiers.worker.indexOf(id);
     expect(workerIdx('gpt-5.6-terra-medium')).toBeGreaterThanOrEqual(0);
     expect(workerIdx('gpt-5.6-terra-medium')).toBeLessThan(workerIdx('gpt-5.6-sol'));
@@ -290,752 +232,371 @@ describe('loadModelsConfig', () => {
   });
 });
 
-describe('loadFactoryConfig', () => {
-  it('parses the shipped factory defaults without throwing', () => {
-    expect(() => loadFactoryConfig()).not.toThrow();
+describe('failover config (#3228)', () => {
+  let capture: ReturnType<typeof captureWarnings>;
+  beforeEach(() => {
+    capture = captureWarnings();
+  });
+  afterEach(() => capture.warn.mockRestore());
+
+  const loadWithFailover = async (failover: Record<string, unknown>) =>
+    loadModelsConfig(await writeModelsConfig(undefined, undefined, failover));
+
+  it.each(['bogus', 'other'])('rejects the %s trigger naming the entry', async (entry) => {
+    await expect(loadWithFailover({ triggers: [entry] })).rejects.toThrow(
+      new RegExp(`'${entry}'.*triggers|triggers.*'${entry}'`, 's'),
+    );
   });
 
-  it('shipped config has worktree gc defaults', () => {
-    const config = loadFactoryConfig();
-    expect(config.worktree.parent).toBe('~/.factory/worktrees');
-    expect(config.worktree.gcTtlDays).toBe(7);
-    expect(config.worktree.autoGcOnRun).toBe(true);
+  it('rejects a legacy reason name with the kind it maps to', async () => {
+    await expect(loadWithFailover({ triggers: ['timeout'] })).rejects.toThrow(/use 'unavailable'/);
   });
 
-  it('shipped config sets a 1800s approval timeout', () => {
-    const config = loadFactoryConfig();
-    expect(config.timeouts.approval_seconds).toBe(1800);
+  it('loads a usage_cap trigger with exactly one warning', async () => {
+    const config = await loadWithFailover({ triggers: ['usage_cap', 'rate_limit'] });
+    expect(config.failover.triggers).toEqual(['usage_cap', 'rate_limit']);
+    expect(capture.lines).toHaveLength(1);
+    expect(capture.lines[0]).toContain('usage_cap');
   });
 
-  it('shipped config has a 14-day post-merge defect window', () => {
-    const config = loadFactoryConfig();
-    expect(config.kpis.defectWindowDays).toBe(14);
+  it('strips escalateAfterTierExhausted and warns once', async () => {
+    const config = await loadWithFailover({ triggers: ['rate_limit'], escalateAfterTierExhausted: true });
+    expect(config.failover).not.toHaveProperty('escalateAfterTierExhausted');
+    expect(capture.lines).toHaveLength(1);
+    expect(capture.lines[0]).toContain('escalateAfterTierExhausted');
   });
 
-  it('shipped config defaults paths.constitution to .factory/constitution.md', () => {
-    const config = loadFactoryConfig();
-    expect(config.paths.constitution).toBe('.factory/constitution.md');
+  it('packaged defaults load without warnings and use kind triggers', () => {
+    expect(loadModelsConfig().failover.triggers).toEqual(['rate_limit', 'unavailable', 'auth']);
+    expect(capture.lines).toEqual([]);
   });
+});
 
-  it('applies the paths.constitution default when a minimal config omits it', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.paths.constitution).toBe('.factory/constitution.md');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
+const MINIMAL = {
+  version: 1,
+  paths: {
+    constitutions: 'constitutions/',
+    checkers: 'lib/checkers/',
+    plans: '.factory/plans/',
+    logs: '.factory/logs/',
+    events: '.factory/events.ndjson',
+  },
+  timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
+  merge: { auto: false, comment: '' },
+  worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
+  byok: { enabled: false, comment: '' },
+  notifications: {},
+  cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
+};
+const loadMinimal = async (extra: Record<string, unknown> = {}) =>
+  loadFactoryConfig(await writeJson({ ...MINIMAL, ...extra }, 'factory.json'));
 
-  it('applies worktree gc defaults when the config omits them', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.worktree.gcTtlDays).toBe(7);
-      expect(config.worktree.autoGcOnRun).toBe(true);
-      expect(config.timeouts.approval_seconds).toBe(1800);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('shipped config has a default-enabled sandbox block', () => {
-    const config = loadFactoryConfig();
-    expect(config.sandbox.enabled).toBe(true);
-    expect(config.sandbox.runtime).toBe('auto');
-    expect(config.sandbox.network.allow).toEqual(['api.anthropic.com', 'github.com']);
-    expect(config.sandbox.resources).toEqual({ cpuMs: 300_000, memMb: 4096 });
-  });
-
-  it('defaults sandbox.network.blockTelemetry to false (#2667)', () => {
-    expect(loadFactoryConfig().sandbox.network.blockTelemetry).toBe(false);
-    expect(loadFactoryConfig().sandbox.codexFullAccessTasks).toEqual([]);
-  });
-
-  it('loads sandbox.network.blockTelemetry true from a repo config (#2667)', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-        sandbox: { network: { blockTelemetry: true }, codexFullAccessTasks: ['build_codex'] },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      expect(loadFactoryConfig(path).sandbox.network.blockTelemetry).toBe(true);
-      expect(loadFactoryConfig(path).sandbox.codexFullAccessTasks).toEqual(['build_codex']);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('shipped config has an enabled auto_failover block with a 30 minute cooldown', () => {
-    const config = loadFactoryConfig();
-    expect(config.auto_failover.enabled).toBe(true);
-    expect(config.auto_failover.cooldown_minutes).toBe(30);
-    expect(config.auto_failover.fallback_model).toBe('claude-sonnet-5');
-  });
-
-  it('applies sandbox defaults when the config omits the sandbox key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.sandbox.enabled).toBe(true);
-      expect(config.sandbox.network.allow).toEqual(['api.anthropic.com', 'github.com']);
-      expect(config.sandbox.resources).toEqual({ cpuMs: 300_000, memMb: 4096 });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('resolves discovery defaults', () => {
-    const config = loadFactoryConfig();
-    expect(config.discovery.enabled).toBe(true);
-    expect(config.discovery.schedule).toBe('weekly');
-    expect(config.discovery.maxCandidates).toBe(5);
-  });
-
-  it('applies discovery defaults when the config omits the discovery key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.discovery).toEqual({ enabled: true, schedule: 'weekly', maxCandidates: 5 });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('parses a discovery override', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-        discovery: { enabled: false, schedule: 'daily', maxCandidates: 3 },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.discovery).toEqual({ enabled: false, schedule: 'daily', maxCandidates: 3 });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  const defaultFilingPolicy = {
+const defaultFilingPolicy = {
+  enabled: true,
+  excludeReasons: ['rate_limit', 'usage_cap', 'timeout', 'verify_failed'],
+  repeatThreshold: 3,
+  maxPerRun: 5,
+  maxPerDay: 20,
+  selfFixLabel: 'no-auto-merge',
+  bugLabels: ['bug'],
+  sensitivePaths: ['packages/core/', 'packages/config/', 'packages/cli/', 'scripts/', '.github/'],
+};
+const DEFAULTS = {
+  worktree: { gcTtlDays: 7, autoGcOnRun: true },
+  timeouts: { approval_seconds: 1800 },
+  paths: { constitution: '.factory/constitution.md' },
+  sandbox: {
     enabled: true,
-    excludeReasons: ['rate_limit', 'usage_cap', 'timeout', 'verify_failed'],
-    repeatThreshold: 3,
-    maxPerRun: 5,
-    maxPerDay: 20,
-    selfFixLabel: 'no-auto-merge',
-    bugLabels: ['bug'],
-    sensitivePaths: ['packages/core/', 'packages/config/', 'packages/cli/', 'scripts/', '.github/'],
-  };
+    network: { allow: ['api.anthropic.com', 'github.com'], blockTelemetry: false },
+    resources: { cpuMs: 300_000, memMb: 4096 },
+    codexFullAccessTasks: [],
+  },
+  discovery: { enabled: true, schedule: 'weekly', maxCandidates: 5 },
+  filing: defaultFilingPolicy,
+  ingest: { enabled: false, label: 'ready', lane: 'auto', maxPerCycle: 20 },
+  environment: {
+    ports: { enabled: true, range: [3100, 3999] },
+    proxy: { enabled: false, port: 80, domain: 'factory.localhost' },
+    processGroups: { graceMs: 5000 },
+  },
+};
 
-  it('exposes filing defaults from the default config file', () => {
-    const config = loadFactoryConfig();
-    expect(config.filing.enabled).toBe(true);
-    expect(config.filing.excludeReasons).toEqual(['rate_limit', 'usage_cap', 'timeout', 'verify_failed']);
-    expect(config.filing.repeatThreshold).toBe(3);
-    expect(config.filing.maxPerRun).toBe(5);
-    expect(config.filing.maxPerDay).toBe(20);
-    expect(config.filing.selfFixLabel).toBe('no-auto-merge');
+describe('loadFactoryConfig', () => {
+  it('ships the documented defaults', () => {
+    expect(shipped).toMatchObject({
+      ...DEFAULTS,
+      worktree: { ...DEFAULTS.worktree, parent: '~/.factory/worktrees' },
+      kpis: { defectWindowDays: 14 },
+      sandbox: { ...DEFAULTS.sandbox, runtime: 'auto' },
+      auto_failover: { enabled: true, cooldown_minutes: 30, fallback_model: 'claude-sonnet-5' },
+      environment: {
+        ports: { ...DEFAULTS.environment.ports, comment: expect.any(String) },
+        proxy: { ...DEFAULTS.environment.proxy, comment: expect.any(String) },
+      },
+    });
+    expect(Object.keys(shipped.environment.ports).sort()).toEqual(['comment', 'enabled', 'range']);
+    expect(Object.keys(shipped.environment.proxy).sort()).toEqual(['comment', 'domain', 'enabled', 'port']);
+    expect(resolveFilingPolicy(shipped)).toEqual(defaultFilingPolicy);
   });
 
-  it('resolveFilingPolicy returns a FilingPolicy matching the config block', () => {
-    const config = loadFactoryConfig();
+  it('applies every default when a minimal config omits the optional blocks', async () => {
+    const config = await loadMinimal();
+    expect(config).toMatchObject(DEFAULTS);
+    expect(config.discovery).toEqual(DEFAULTS.discovery);
+    expect(config.filing).toEqual(defaultFilingPolicy);
+    expect(config.ingest).toEqual(DEFAULTS.ingest);
     expect(resolveFilingPolicy(config)).toEqual(defaultFilingPolicy);
   });
 
-  it('applies filing defaults when the config omits the filing key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
+  it.each<[string, Record<string, unknown>, (c: Config) => unknown, unknown]>([
+    [
+      'sandbox telemetry and full-access tasks (#2667)',
+      { sandbox: { network: { blockTelemetry: true }, codexFullAccessTasks: ['build_codex'] } },
+      (c) => [c.sandbox.network.blockTelemetry, c.sandbox.codexFullAccessTasks],
+      [true, ['build_codex']],
+    ],
+    [
+      'discovery',
+      { discovery: { enabled: false, schedule: 'daily', maxCandidates: 3 } },
+      (c) => c.discovery,
+      { enabled: false, schedule: 'daily', maxCandidates: 3 },
+    ],
+    [
+      'ingest',
+      { ingest: { enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 } },
+      (c) => c.ingest,
+      { enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 },
+    ],
+    [
+      'processGroups.graceMs',
+      { environment: { processGroups: { graceMs: 9000 } } },
+      (c) => c.environment.processGroups.graceMs,
+      9000,
+    ],
+    ['sizeGate.mode stack', { sizeGate: { mode: 'stack' } }, (c) => resolveSizeGateMode(c), 'stack'],
+  ])('parses a %s override', async (_name, extra, pick, expected) => {
+    expect(pick(await loadMinimal(extra))).toEqual(expected);
+  });
+
+  it('resolves an unknown sizeGate.mode in a config file to stack', async () => {
+    const { warn } = captureWarnings();
     try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.filing).toEqual(defaultFilingPolicy);
-      expect(resolveFilingPolicy(config)).toEqual(defaultFilingPolicy);
+      expect(resolveSizeGateMode(await loadMinimal({ sizeGate: { mode: 'bogus' } }))).toBe('stack');
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      warn.mockRestore();
     }
   });
 
-  it('resolves ingest defaults from the default config file', () => {
-    const config = loadFactoryConfig();
-    expect(config.ingest.enabled).toBe(false);
-    expect(config.ingest.label).toBe('ready');
-    expect(config.ingest.lane).toBe('auto');
-    expect(config.ingest.maxPerCycle).toBe(20);
-  });
-
-  it('applies ingest defaults when the config omits the ingest key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.ingest).toEqual({ enabled: false, label: 'ready', lane: 'auto', maxPerCycle: 20 });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('parses an ingest override', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-        ingest: { enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.ingest).toEqual({ enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 });
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+  it.each([
+    ['an inverted port range', { ports: { enabled: true, range: [3999, 3100] } }],
+    ['an out-of-range proxy port', { proxy: { enabled: true, port: 70000, domain: 'factory.localhost' } }],
+  ])('rejects %s', async (_name, environment) => {
+    await expect(loadMinimal({ environment })).rejects.toThrow();
   });
 });
 
 describe('loadFactoryConfigForRepo', () => {
-  let dir: string;
+  const load = async (value: unknown) => loadFactoryConfigForRepo(await writeJson(value));
 
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'factory-config-repo-'));
-  });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  it('returns the shipped defaults, deep-equal to loadFactoryConfig(), when the path does not exist', () => {
-    const path = join(dir, 'does-not-exist.json');
-    expect(loadFactoryConfigForRepo(path)).toEqual(loadFactoryConfig());
-  });
-
-  it('applies a partial merge.auto override while preserving merge.comment from the defaults', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ merge: { auto: true } }));
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.merge.auto).toBe(true);
-    expect(config.merge.comment).toBe(loadFactoryConfig().merge.comment);
-  });
-
-  it('deep-equals the shipped defaults for a repo-namespace-only file', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(
-      path,
-      JSON.stringify({ version: 1, models: { plan: 'claude-opus-5' }, providers: { openai: false } }),
+  it('returns the shipped defaults when the path does not exist or only holds repo-namespace keys', async () => {
+    expect(loadFactoryConfigForRepo(join(dir, 'does-not-exist.json'))).toEqual(shipped);
+    expect(await load({ version: 1, models: { plan: 'claude-opus-5' }, providers: { openai: false } })).toEqual(
+      shipped,
     );
-    expect(loadFactoryConfigForRepo(path)).toEqual(loadFactoryConfig());
   });
 
-  it('has no default filing.repo and accepts an owner/name override', async () => {
-    expect(loadFactoryConfig().filing.repo).toBeUndefined();
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ filing: { repo: 'acme/tools' } }));
-    expect(loadFactoryConfigForRepo(path).filing.repo).toBe('acme/tools');
-  });
-
-  it('rejects a filing.repo that is not owner/name', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ filing: { repo: 'nope' } }));
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/owner\/name/);
+  it.each<[string, unknown, (c: Config) => unknown, unknown]>([
+    [
+      'a partial merge.auto keeps merge.comment',
+      { merge: { auto: true } },
+      (c) => [c.merge.auto, c.merge.comment],
+      [true, shipped.merge.comment],
+    ],
+    ['filing.repo owner/name', { filing: { repo: 'acme/tools' } }, (c) => c.filing.repo, 'acme/tools'],
+    [
+      'arrays replaced wholesale',
+      { environment: { ports: { range: [4000, 4100] } } },
+      (c) => c.environment.ports.range,
+      [4000, 4100],
+    ],
+    [
+      'an intake overlay keeping enforce at warn',
+      { version: 2, intake: { trustedApprovers: ['patrob'] } },
+      (c) => [c.intake.trustedApprovers, c.intake.enforce],
+      [['patrob'], 'warn'],
+    ],
+    [
+      'sandbox.runtime keeping other sandbox defaults',
+      { sandbox: { runtime: 'docker-sandbox' } },
+      (c) => [c.sandbox.runtime, c.sandbox.enabled, c.sandbox.network.allow],
+      ['docker-sandbox', shipped.sandbox.enabled, shipped.sandbox.network.allow],
+    ],
+    ['merge.admin', { merge: { admin: true } }, (c) => c.merge.admin, true],
+    [
+      'run.merge.auto/admin',
+      { run: { merge: { auto: false, admin: true } } },
+      (c) => c.run,
+      { merge: { auto: false, admin: true } },
+    ],
+    [
+      'run.merge.classifier (#1724)',
+      { run: { merge: { classifier: true } } },
+      (c) => c.run,
+      { merge: { classifier: true } },
+    ],
+    ['adr.mandate', { adr: { mandate: true } }, (c) => c.adr.mandate, true],
+    ['no workspace key', { merge: { auto: true } }, (c) => c.workspace.backend, 'host'],
+    [
+      'workspace.backend',
+      { workspace: { backend: 'disposable-docker' } },
+      (c) => c.workspace.backend,
+      'disposable-docker',
+    ],
+    [
+      'no sweep key',
+      { merge: { auto: true } },
+      (c) => c.sweep,
+      { loopIntervalSeconds: 300, staleThresholdMultiplier: 2 },
+    ],
+    [
+      'sweep overrides',
+      { sweep: { heartbeatFile: '/tmp/hb', loopIntervalSeconds: 60, staleThresholdMultiplier: 3 } },
+      (c) => c.sweep,
+      { heartbeatFile: '/tmp/hb', loopIntervalSeconds: 60, staleThresholdMultiplier: 3 },
+    ],
+    ['no sizeGate.mode', {}, (c) => resolveSizeGateMode(c), 'stack'],
+    ['run.branchPrefix', { run: { branchPrefix: 'Acme' } }, (c) => resolveBranchPrefix(c), 'acme'],
+    ['no run.branchPrefix', { run: { merge: { auto: true } } }, (c) => resolveBranchPrefix(c), 'factory'],
+  ])('merges %s', async (_name, value, pick, expected) => {
+    expect(pick(await load(value))).toEqual(expected);
   });
 
   it('merges a mixed file: worktree.gcTtlDays overrides while worktree.parent stays default', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(
-      path,
-      JSON.stringify({
-        version: 1,
-        models: { plan: 'claude-opus-5' },
-        worktree: { gcTtlDays: 30 },
-      }),
-    );
-    const config = loadFactoryConfigForRepo(path);
+    const config = await load({ version: 1, models: { plan: 'claude-opus-5' }, worktree: { gcTtlDays: 30 } });
     expect(config.worktree.gcTtlDays).toBe(30);
-    expect(config.worktree.parent).toBe(loadFactoryConfig().worktree.parent);
+    expect(config.worktree.parent).toBe(shipped.worktree.parent);
     expect(config.worktree).not.toHaveProperty('prefix');
   });
 
-  it('replaces array/tuple fields wholesale rather than merging element-wise', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ environment: { ports: { range: [4000, 4100] } } }));
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.environment.ports.range).toEqual([4000, 4100]);
+  it('has shipped defaults for the optional overlays', () => {
+    expect(shipped.filing.repo).toBeUndefined();
+    expect(shipped.merge.admin).toBe(false);
+    expect(shipped.run).toBeUndefined();
+    expect(shipped.workspace.backend).toBe('host');
   });
 
-  it('throws an error naming the file path on malformed JSON', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, '{ not valid json');
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/Failed to parse/);
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(path);
-  });
-
-  it('throws an error naming the file path and the offending field on a runtime-namespace type violation', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ merge: { auto: 'yes' } }));
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(path);
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/merge\.auto/);
-  });
-
-  it('merges a repo intake overlay and keeps enforce at warn', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ version: 2, intake: { trustedApprovers: ['patrob'] } }));
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.intake.trustedApprovers).toEqual(['patrob']);
-    expect(config.intake.enforce).toBe('warn');
-  });
-
-  it('rejects an invalid intake.enforce value', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ intake: { enforce: 'block' } }));
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/intake\.enforce/);
-  });
-
-  it('throws "expected a JSON object" when the top level is an array', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify([1, 2, 3]));
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/expected a JSON object/);
-  });
-
-  it('throws "expected a JSON object" when the top level is a string', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify('nope'));
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/expected a JSON object/);
-  });
-
-  it('parses a sandbox.runtime override and keeps the other sandbox defaults', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ sandbox: { runtime: 'docker-sandbox' } }));
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.sandbox.runtime).toBe('docker-sandbox');
-    expect(config.sandbox.enabled).toBe(loadFactoryConfig().sandbox.enabled);
-    expect(config.sandbox.network.allow).toEqual(loadFactoryConfig().sandbox.network.allow);
-  });
-
-  it('throws on an invalid sandbox.runtime value', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ sandbox: { runtime: 'podman' } }));
-    expect(() => loadFactoryConfigForRepo(path)).toThrow(/sandbox\.runtime/);
-  });
-
-  it('parses merge.admin and defaults it to false when absent', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ merge: { admin: true } }));
-    expect(loadFactoryConfigForRepo(path).merge.admin).toBe(true);
-    expect(loadFactoryConfig().merge.admin).toBe(false);
-  });
-
-  it('parses an explicit run.merge.auto/admin overlay, leaving it undefined when the file omits it', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ run: { merge: { auto: false, admin: true } } }));
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.run).toEqual({ merge: { auto: false, admin: true } });
-    expect(loadFactoryConfig().run).toBeUndefined();
-  });
-
-  it('parses run.merge.classifier from a repository config file (#1724)', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ run: { merge: { classifier: true } } }));
-    expect(loadFactoryConfigForRepo(path).run).toEqual({ merge: { classifier: true } });
-  });
-
-  it('overlays adr.mandate from a repository config file', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ adr: { mandate: true } }));
-
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.adr.mandate).toBe(true);
-  });
-
-  it('defaults workspace.backend to host when the repo config omits it', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ merge: { auto: true } }));
-
-    expect(loadFactoryConfigForRepo(path).workspace.backend).toBe('host');
-    expect(loadFactoryConfig().workspace.backend).toBe('host');
-  });
-
-  it('overlays workspace.backend from a repository config file', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ workspace: { backend: 'disposable-docker' } }));
-
-    expect(loadFactoryConfigForRepo(path).workspace.backend).toBe('disposable-docker');
-  });
-
-  it('parses a config file with no sweep key using the documented defaults', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(path, JSON.stringify({ merge: { auto: true } }));
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.sweep.loopIntervalSeconds).toBe(300);
-    expect(config.sweep.staleThresholdMultiplier).toBe(2);
-    expect(config.sweep.heartbeatFile).toBeUndefined();
-  });
-
-  it('round-trips an explicit sweep.heartbeatFile override', async () => {
-    const path = join(dir, 'config.json');
-    await writeFile(
-      path,
-      JSON.stringify({ sweep: { heartbeatFile: '/tmp/hb', loopIntervalSeconds: 60, staleThresholdMultiplier: 3 } }),
-    );
-    const config = loadFactoryConfigForRepo(path);
-    expect(config.sweep.heartbeatFile).toBe('/tmp/hb');
-    expect(config.sweep.loopIntervalSeconds).toBe(60);
-    expect(config.sweep.staleThresholdMultiplier).toBe(3);
+  it.each<[string, unknown, RegExp[]]>([
+    ['a filing.repo that is not owner/name', { filing: { repo: 'nope' } }, [/owner\/name/]],
+    ['a runtime-namespace type violation', { merge: { auto: 'yes' } }, [/merge\.auto/]],
+    ['an invalid intake.enforce', { intake: { enforce: 'block' } }, [/intake\.enforce/]],
+    ['a top-level array', [1, 2, 3], [/expected a JSON object/]],
+    ['a top-level string', JSON.stringify('nope'), [/expected a JSON object/]],
+    ['an invalid sandbox.runtime', { sandbox: { runtime: 'podman' } }, [/sandbox\.runtime/]],
+    ['malformed JSON', '{ not valid json', [/Failed to parse/]],
+    ...[0, 21, 2.5, '10'].map((v): [string, unknown, RegExp[]] => [
+      `maxSlices ${JSON.stringify(v)}`,
+      { sizeGate: { mode: 'slice', maxSlices: v } },
+      [/sizeGate\.maxSlices/],
+    ]),
+    ...['', '!!!'].map((v): [string, unknown, RegExp[]] => [
+      `run.branchPrefix ${JSON.stringify(v)}`,
+      { run: { branchPrefix: v } },
+      [/run\.branchPrefix: must contain at least one letter or digit/],
+    ]),
+  ])('rejects %s, naming the file', async (_name, value, patterns) => {
+    const path = await writeJson(value);
+    for (const re of patterns) expect(() => loadFactoryConfigForRepo(path)).toThrow(re);
+    if (_name === 'malformed JSON' || _name === 'a runtime-namespace type violation') {
+      expect(() => loadFactoryConfigForRepo(path)).toThrow(path);
+    }
   });
 });
 
 describe('loadRoutesConfig', () => {
-  let tmpDir: string | undefined;
-
-  afterEach(async () => {
-    if (tmpDir) {
-      await rm(tmpDir, { recursive: true, force: true });
-      tmpDir = undefined;
-    }
-  });
-
-  it('parses the shipped route defaults without throwing', () => {
-    expect(() => loadRoutesConfig()).not.toThrow();
-  });
-
-  it('keeps the steward route allowedTools and output with no model pin', () => {
+  it('ships a steward route with allowedTools and output and no model pin', () => {
     const route = loadRoutesConfig().routes.steward;
     expect(route).toEqual(expect.objectContaining({ tier: 'boss', allowedTools: [], output: 'json' }));
     expect(route.model).toBeUndefined();
   });
 
-  it('throws when a route declares an unsupported output', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-routes-config-'));
-    const path = join(tmpDir, 'routes.json');
-    await writeFile(
-      path,
-      JSON.stringify({ version: 1, routes: { plan: { tier: 'boss', description: 'stub', output: 'xml' } } }),
-    );
-
-    expect(() => loadRoutesConfig(path)).toThrow();
-  });
-
   it('parses a route declaring the optional requires field', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-routes-config-'));
-    const path = join(tmpDir, 'routes.json');
-    await writeFile(
-      path,
-      JSON.stringify({
-        version: 1,
-        routes: { build_codex: { tier: 'worker', description: 'stub', requires: 'codex' } },
-      }),
-    );
-
-    const config = loadRoutesConfig(path);
-    expect(config.routes.build_codex.requires).toBe('codex');
+    const path = await writeJson({
+      version: 1,
+      routes: { build_codex: { tier: 'worker', description: 'stub', requires: 'codex' } },
+    });
+    expect(loadRoutesConfig(path).routes.build_codex.requires).toBe('codex');
   });
 
-  it('throws on an invalid routes schema', async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), 'factory-routes-config-'));
-    const path = join(tmpDir, 'routes.json');
-    await writeFile(path, JSON.stringify({ version: 1, routes: { plan: { tier: 'boss' } } }));
-
+  it.each([
+    ['an unsupported output', { plan: { tier: 'boss', description: 'stub', output: 'xml' } }],
+    ['a route missing its description', { plan: { tier: 'boss' } }],
+  ])('throws on %s', async (_name, routes) => {
+    const path = await writeJson({ version: 1, routes });
     expect(() => loadRoutesConfig(path)).toThrow();
   });
 });
 
-function captureWarnings() {
-  const lines: string[] = [];
-  const warn = vi.spyOn(console, 'warn').mockImplementation((...args) => void lines.push(args.join(' ')));
-  return { lines, warn };
-}
-
 describe('resolveSizeGateMode (#2048)', () => {
-  const withMode = (mode?: string) => ({ ...loadFactoryConfig(), sizeGate: mode === undefined ? {} : { mode } });
-
-  it('resolves an unset sizeGate.mode to stack', () => {
-    expect(resolveSizeGateMode(loadFactoryConfig())).toBe('stack');
+  const withMode = (mode?: string) => ({ ...shipped, sizeGate: mode === undefined ? {} : { mode } });
+  let capture: ReturnType<typeof captureWarnings>;
+  beforeEach(() => {
+    capture = captureWarnings();
   });
+  afterEach(() => capture.warn.mockRestore());
 
-  it('loads a repo config with no sizeGate.mode and resolves it to stack', async () => {
-    const tmp = createTempDirs();
-    try {
-      const path = join(await tmp.make('factory-size-gate-'), 'factory.json');
-      await writeFile(path, JSON.stringify({}));
-      expect(resolveSizeGateMode(loadFactoryConfigForRepo(path))).toBe('stack');
-    } finally {
-      await tmp.cleanup();
-    }
-  });
-
-  it.each(['file', 'slice'])('resolves %s to stack with one deprecation line naming --stack', (mode) => {
-    const { lines, warn } = captureWarnings();
-    try {
-      expect(resolveSizeGateMode(withMode(mode))).toBe('stack');
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain('--stack');
-    } finally {
-      warn.mockRestore();
-    }
+  it.each<[string | undefined, string, string | null]>([
+    [undefined, 'stack', null],
+    ['off', 'off', null],
+    ['stack', 'stack', null],
+    ['file', 'stack', '--stack'],
+    ['slice', 'stack', '--stack'],
+    ...['SLICE', 'OFF', ' off ', 'STACK', ' stack ', 'none', ''].map((m): [string, string, string] => [
+      m,
+      'stack',
+      'off, stack',
+    ]),
+  ])('resolves %j to %s', (mode, expected, warning) => {
+    expect(resolveSizeGateMode(mode === undefined ? shipped : withMode(mode))).toBe(expected);
+    expect(capture.lines).toHaveLength(warning ? 1 : 0);
+    if (warning) expect(capture.lines[0]).toContain(warning);
   });
 
   it('warns once for repeated resolves of the same config', () => {
-    const { lines, warn } = captureWarnings();
-    try {
-      const config = withMode('file');
-      resolveSizeGateMode(config);
-      expect(resolveSizeGateMode(config)).toBe('stack');
-      expect(lines).toHaveLength(1);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('resolves off and stack without a warning', () => {
-    const { lines, warn } = captureWarnings();
-    try {
-      expect(resolveSizeGateMode(withMode('off'))).toBe('off');
-      expect(resolveSizeGateMode(withMode('stack'))).toBe('stack');
-      expect(lines).toEqual([]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it.each(['SLICE', 'OFF', ' off ', 'STACK', ' stack ', 'none'])(
-    'resolves unknown mode %s to stack with one warning (#3850)',
-    (mode) => {
-      const { lines, warn } = captureWarnings();
-      try {
-        expect(resolveSizeGateMode(withMode(mode))).toBe('stack');
-        expect(lines).toHaveLength(1);
-        expect(lines[0]).toContain('off, stack');
-      } finally {
-        warn.mockRestore();
-      }
-    },
-  );
-
-  it('resolves an empty mode to stack with one warning (#3850)', () => {
-    const { lines, warn } = captureWarnings();
-    try {
-      expect(resolveSizeGateMode(withMode(''))).toBe('stack');
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain('off, stack');
-    } finally {
-      warn.mockRestore();
-    }
+    const config = withMode('file');
+    resolveSizeGateMode(config);
+    expect(resolveSizeGateMode(config)).toBe('stack');
+    expect(capture.lines).toHaveLength(1);
   });
 
   it('isExplicitStackMode is true only for stack', () => {
     expect(isExplicitStackMode(withMode('stack'))).toBe(true);
-    for (const mode of [undefined, 'file', 'slice', 'off', ' stack ']) {
+    for (const mode of [undefined, 'file', 'slice', 'off', ' stack '])
       expect(isExplicitStackMode(withMode(mode))).toBe(false);
-    }
-  });
-
-  it('aliasDeprecatedSizeGateMode maps file and slice to stack and leaves off and stack alone', () => {
-    const lines: string[] = [];
-    const warn = (line: string) => void lines.push(line);
-    expect(aliasDeprecatedSizeGateMode('file', warn)).toBe('stack');
-    expect(aliasDeprecatedSizeGateMode('slice', warn)).toBe('stack');
-    expect(lines).toHaveLength(2);
-    lines.length = 0;
-    expect(aliasDeprecatedSizeGateMode('off', warn)).toBe('off');
-    expect(aliasDeprecatedSizeGateMode('stack', warn)).toBe('stack');
-    expect(lines).toEqual([]);
-  });
-
-  it('loads a config file with sizeGate.mode stack and resolves it to stack', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const base = loadFactoryConfig();
-      await writeFile(path, JSON.stringify({ ...base, sizeGate: { mode: 'stack' } }));
-      const config = loadFactoryConfig(path);
-      expect(resolveSizeGateMode(config)).toBe('stack');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('loads a config file with an unknown sizeGate.mode and resolves it to stack', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const base = loadFactoryConfig();
-      await writeFile(path, JSON.stringify({ ...base, sizeGate: { mode: 'bogus' } }));
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      try {
-        const config = loadFactoryConfig(path);
-        expect(resolveSizeGateMode(config)).toBe('stack');
-      } finally {
-        warn.mockRestore();
-      }
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
   });
 });
 
-describe('sizeGate.maxSlices (ADR-0156)', () => {
-  it('resolves to 10 when absent', () => {
-    expect(resolveSizeGateMaxSlices({ ...loadFactoryConfig(), sizeGate: { mode: 'slice' } })).toBe(10);
+describe('size gate parsing', () => {
+  it('aliasDeprecatedSizeGateMode maps file and slice to stack with a warning and leaves the rest alone', () => {
+    const lines: string[] = [];
+    const warn = (line: string) => void lines.push(line);
+    expect(aliasDeprecatedSizeGateMode('file', warn)).toBe('stack');
+    expect(parseSizeGateMode(aliasDeprecatedSizeGateMode('slice', warn))).toBe('stack');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('--stack');
+    lines.length = 0;
+    for (const m of ['off', 'stack', 'bogus']) expect(aliasDeprecatedSizeGateMode(m, warn)).toBe(m);
+    expect(lines).toEqual([]);
   });
 
-  it('resolves a configured value', () => {
-    expect(resolveSizeGateMaxSlices({ ...loadFactoryConfig(), sizeGate: { mode: 'slice', maxSlices: 15 } })).toBe(15);
+  it('parseSizeGateMode passes off and stack and rejects everything else (#3835)', () => {
+    expect(parseSizeGateMode('off')).toBe('off');
+    expect(parseSizeGateMode('stack')).toBe('stack');
+    for (const bad of ['file', 'slice', 'bogus', undefined, 1]) expect(parseSizeGateMode(bad)).toBeUndefined();
   });
 
-  it.each([0, 21, 2.5, '10'])('fails config load for maxSlices %j naming sizeGate.maxSlices', async (value) => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      await writeFile(path, JSON.stringify({ sizeGate: { mode: 'slice', maxSlices: value } }));
-      expect(() => loadFactoryConfigForRepo(path)).toThrow(/sizeGate\.maxSlices/);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+  it('resolveSizeGateMaxSlices defaults to 10 and honors a configured value (ADR-0156)', () => {
+    expect(resolveSizeGateMaxSlices({ ...shipped, sizeGate: { mode: 'slice' } })).toBe(10);
+    expect(resolveSizeGateMaxSlices({ ...shipped, sizeGate: { mode: 'slice', maxSlices: 15 } })).toBe(15);
   });
 
   it('parseMaxSlices accepts whole numbers 1-20 only', () => {
@@ -1045,73 +606,100 @@ describe('sizeGate.maxSlices (ADR-0156)', () => {
   });
 });
 
-describe('parseSizeGateMode (#2048)', () => {
-  it('passes off and stack through', () => {
-    expect(parseSizeGateMode('off')).toBe('off');
-    expect(parseSizeGateMode('stack')).toBe('stack');
+describe('env-overridable boolean settings', () => {
+  type Flag = [string, (on: boolean | undefined) => Config, (c: Config, env: NodeJS.ProcessEnv) => boolean, string];
+  const { ci: _ci, ...withoutCi } = shipped;
+  it.each<Flag>([
+    [
+      'resolveSkipCI',
+      (on) => (on === undefined ? (withoutCi as Config) : { ...shipped, ci: { skip: on, comment: '' } }),
+      resolveSkipCI,
+      'FACTORY_SKIP_CI',
+    ],
+    [
+      'resolvePlanApproval',
+      (on) => (on === undefined ? shipped : { ...shipped, plan_approval: { enabled: on } }),
+      resolvePlanApproval,
+      'FACTORY_APPROVE_PLAN',
+    ],
+    [
+      'resolveDesignRegressionBlock',
+      (on) => (on === undefined ? shipped : { ...shipped, design: { blockUnresolvedRegressions: on } }),
+      resolveDesignRegressionBlock,
+      'FACTORY_DESIGN_BLOCK_REGRESSIONS',
+    ],
+    [
+      'resolveBuildPublish',
+      (on) => (on === undefined ? shipped : { ...shipped, build: { ...shipped.build, publishFromBuild: on } }),
+      resolveBuildPublish,
+      'FACTORY_BUILD_PUBLISH',
+    ],
+    [
+      'resolveIngestConfig',
+      (on) => (on === undefined ? shipped : { ...shipped, ingest: { ...shipped.ingest, enabled: on } }),
+      (c, env) => resolveIngestConfig(c, env).enabled,
+      'FACTORY_AUTO_INGEST',
+    ],
+    [
+      'resolveEnvironmentPorts',
+      (on) => ({
+        ...shipped,
+        environment: { ...shipped.environment, ports: { enabled: on ?? true, range: [3100, 3999] } },
+      }),
+      (c, env) => resolveEnvironmentPorts(c, env).enabled,
+      'FACTORY_ENV_PORTS',
+    ],
+    [
+      'resolveEnvironmentProxy',
+      (on) => ({
+        ...shipped,
+        environment: { ...shipped.environment, proxy: { enabled: on ?? false, port: 80, domain: 'factory.localhost' } },
+      }),
+      (c, env) => resolveEnvironmentProxy(c, env).enabled,
+      'FACTORY_PROXY',
+    ],
+  ])('%s: env 1/0 beats config, unset falls back to config', (_name, configWith, resolve, envKey) => {
+    expect(resolve(configWith(false), { [envKey]: '1' })).toBe(true);
+    expect(resolve(configWith(true), { [envKey]: '0' })).toBe(false);
+    expect(resolve(configWith(true), {})).toBe(true);
+    expect(resolve(configWith(false), {})).toBe(false);
   });
 
-  it('rejects file and slice as modes once aliasing is skipped (#3835)', () => {
-    expect(parseSizeGateMode('file')).toBeUndefined();
-    expect(parseSizeGateMode('slice')).toBeUndefined();
+  it('ships every such setting off except ports, and skipCI defaults false without a ci block', () => {
+    expect(resolveSkipCI(withoutCi as Config, {})).toBe(false);
+    expect(resolvePlanApproval(shipped, {})).toBe(false);
+    expect(resolveDesignRegressionBlock(shipped, {})).toBe(false);
+    expect(shipped.build.publishFromBuild).toBe(false);
+    expect(resolveBuildPublish(shipped, {})).toBe(false);
+    expect(resolveEnvironmentPorts(shipped, {})).toEqual({ enabled: true, range: [3100, 3999] });
+    expect(resolveEnvironmentProxy(shipped, {})).toEqual({ enabled: false, port: 80, domain: 'factory.localhost' });
+    expect(resolveIngestConfig(shipped, {})).toEqual({ enabled: false, label: 'ready', lane: 'auto', maxPerCycle: 20 });
   });
 
-  it('aliases the raw file and slice strings to stack before validation (#3835)', () => {
-    const lines: string[] = [];
-    const warn = (line: string) => void lines.push(line);
-    expect(parseSizeGateMode(aliasDeprecatedSizeGateMode('slice', warn))).toBe('stack');
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('--stack');
-    const quiet: string[] = [];
-    expect(aliasDeprecatedSizeGateMode('bogus', (line) => void quiet.push(line))).toBe('bogus');
-    expect(quiet).toEqual([]);
+  it('resolveIngestConfig passes label/lane/maxPerCycle through from config', () => {
+    const ingest = { enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 };
+    expect(resolveIngestConfig({ ...shipped, ingest }, {})).toEqual(ingest);
   });
 
-  it('returns undefined for anything else', () => {
-    expect(parseSizeGateMode('bogus')).toBeUndefined();
-    expect(parseSizeGateMode(undefined)).toBeUndefined();
-    expect(parseSizeGateMode(1)).toBeUndefined();
-  });
-});
-
-describe('resolveSkipCI', () => {
-  it('is true when FACTORY_SKIP_CI is exactly "1", regardless of config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveSkipCI({ ...config, ci: { skip: false, comment: '' } }, { FACTORY_SKIP_CI: '1' })).toBe(true);
-  });
-
-  it('is false when FACTORY_SKIP_CI is exactly "0", even when config.ci.skip is true', () => {
-    const config = loadFactoryConfig();
-    expect(resolveSkipCI({ ...config, ci: { skip: true, comment: '' } }, { FACTORY_SKIP_CI: '0' })).toBe(false);
-  });
-
-  it('falls back to config.ci.skip when the env var is unset', () => {
-    const config = loadFactoryConfig();
-    expect(resolveSkipCI({ ...config, ci: { skip: true, comment: '' } }, {})).toBe(true);
-    expect(resolveSkipCI({ ...config, ci: { skip: false, comment: '' } }, {})).toBe(false);
-  });
-
-  it('defaults to false when config.ci is absent', () => {
-    const config = loadFactoryConfig();
-    const { ci: _ci, ...withoutCi } = config;
-
-    expect(resolveSkipCI(withoutCi as typeof config, {})).toBe(false);
+  it.each<[string, (env: NodeJS.ProcessEnv) => boolean, string]>([
+    ['resolveLocalOnly', resolveLocalOnly, 'FACTORY_LOCAL_ONLY'],
+    ['resolveExperimental', resolveExperimental, 'FACTORY_EXPERIMENTAL'],
+  ])('%s is true only for exactly "1"', (_name, resolve, key) => {
+    expect(resolve({ [key]: '1' })).toBe(true);
+    for (const v of ['0', 'true', 'yes', '']) expect(resolve({ [key]: v })).toBe(false);
+    expect(resolve({})).toBe(false);
   });
 });
 
 describe('resolvePrClassifierPolicy (#1724)', () => {
-  const config = loadFactoryConfig();
-  const withRepo = (classifier: boolean) => ({ ...config, run: { merge: { classifier } } });
+  const withRepo = (classifier: boolean) => ({ ...shipped, run: { merge: { classifier } } });
 
-  it('run.merge.classifier beats the env, including an explicit false', () => {
+  it('run.merge.classifier beats the env, and the flag beats everything', () => {
     expect(resolvePrClassifierPolicy(withRepo(false), { FACTORY_PR_CLASSIFIER: '1' })).toEqual({
       enabled: false,
       source: 'repo',
     });
     expect(resolvePrClassifierPolicy(withRepo(true), {})).toEqual({ enabled: true, source: 'repo' });
-  });
-
-  it('the flag beats everything', () => {
     expect(resolvePrClassifierPolicy(withRepo(false), {}, { classifier: true })).toEqual({
       enabled: true,
       source: 'flag',
@@ -1124,851 +712,208 @@ describe('resolvePrClassifierPolicy (#1724)', () => {
 });
 
 describe('resolveMergePolicy', () => {
-  const config = loadFactoryConfig();
-
-  it('uses legacy merge.auto: true as a repo signal, regardless of env', () => {
-    expect(resolveMergePolicy({ ...config, merge: { ...config.merge, auto: true } }, {})).toEqual({
-      auto: true,
-      admin: false,
-      sources: { auto: 'repo', admin: 'default' },
-    });
+  const legacy = (auto: boolean) => ({ ...shipped, merge: { ...shipped.merge, auto } });
+  const run = (merge: Record<string, boolean>, base: Config = shipped) => ({ ...base, run: { merge } });
+  const policy = (auto: boolean, admin: boolean, autoSrc: string, adminSrc: string) => ({
+    auto,
+    admin,
+    sources: { auto: autoSrc, admin: adminSrc },
   });
 
-  it('falls back to FACTORY_MERGE=1 when merge.auto is (still) false', () => {
-    expect(resolveMergePolicy({ ...config, merge: { ...config.merge, auto: false } }, { FACTORY_MERGE: '1' })).toEqual({
-      auto: true,
-      admin: false,
-      sources: { auto: 'env', admin: 'default' },
-    });
-  });
-
-  it('run.merge.auto: false is authoritative and is NOT overridden by FACTORY_MERGE=1 (deliberate behavior change)', () => {
-    expect(resolveMergePolicy({ ...config, run: { merge: { auto: false } } }, { FACTORY_MERGE: '1' })).toEqual({
-      auto: false,
-      admin: false,
-      sources: { auto: 'repo', admin: 'default' },
-    });
-  });
-
-  it('run.merge.auto: true wins over a false legacy merge.auto', () => {
-    expect(
-      resolveMergePolicy({ ...config, merge: { ...config.merge, auto: false }, run: { merge: { auto: true } } }, {}),
-    ).toEqual({
-      auto: true,
-      admin: false,
-      sources: { auto: 'repo', admin: 'default' },
-    });
-  });
-
-  it('resolves admin from run.merge.admin, then FACTORY_MERGE_ADMIN, then default false', () => {
-    expect(resolveMergePolicy({ ...config, run: { merge: { admin: true } } }, { FACTORY_MERGE_ADMIN: '0' })).toEqual({
-      auto: false,
-      admin: true,
-      sources: { auto: 'default', admin: 'repo' },
-    });
-    expect(resolveMergePolicy(config, { FACTORY_MERGE_ADMIN: '1' })).toEqual({
-      auto: false,
-      admin: true,
-      sources: { auto: 'default', admin: 'env' },
-    });
-    expect(resolveMergePolicy(config, {})).toEqual({
-      auto: false,
-      admin: false,
-      sources: { auto: 'default', admin: 'default' },
-    });
-  });
-
-  it('run.merge.admin: false is authoritative and is NOT overridden by FACTORY_MERGE_ADMIN=1', () => {
-    expect(resolveMergePolicy({ ...config, run: { merge: { admin: false } } }, { FACTORY_MERGE_ADMIN: '1' })).toEqual({
-      auto: false,
-      admin: false,
-      sources: { auto: 'default', admin: 'repo' },
-    });
-  });
-
-  it('auto-merge flag: an explicit true override beats run.merge.auto: false and reports source flag', () => {
-    expect(resolveMergePolicy({ ...config, run: { merge: { auto: false } } }, {}, { auto: true })).toEqual({
-      auto: true,
-      admin: false,
-      sources: { auto: 'flag', admin: 'default' },
-    });
-  });
-
-  it('auto-merge flag: an explicit false override beats run.merge.auto: true and FACTORY_MERGE=1', () => {
-    const result = resolveMergePolicy(
-      { ...config, run: { merge: { auto: true } } },
+  it.each<[string, Config, NodeJS.ProcessEnv, { auto?: boolean } | undefined, ReturnType<typeof policy>]>([
+    ['legacy merge.auto true is a repo signal', legacy(true), {}, undefined, policy(true, false, 'repo', 'default')],
+    [
+      'FACTORY_MERGE=1 when merge.auto is false',
+      legacy(false),
+      { FACTORY_MERGE: '1' },
+      undefined,
+      policy(true, false, 'env', 'default'),
+    ],
+    [
+      'run.merge.auto false is not overridden by FACTORY_MERGE=1',
+      run({ auto: false }),
+      { FACTORY_MERGE: '1' },
+      undefined,
+      policy(false, false, 'repo', 'default'),
+    ],
+    [
+      'run.merge.auto true wins over a false legacy merge.auto',
+      run({ auto: true }, legacy(false)),
+      {},
+      undefined,
+      policy(true, false, 'repo', 'default'),
+    ],
+    [
+      'run.merge.admin beats FACTORY_MERGE_ADMIN',
+      run({ admin: true }),
+      { FACTORY_MERGE_ADMIN: '0' },
+      undefined,
+      policy(false, true, 'default', 'repo'),
+    ],
+    ['FACTORY_MERGE_ADMIN=1', shipped, { FACTORY_MERGE_ADMIN: '1' }, undefined, policy(false, true, 'default', 'env')],
+    ['all defaults', shipped, {}, undefined, policy(false, false, 'default', 'default')],
+    [
+      'run.merge.admin false is not overridden by FACTORY_MERGE_ADMIN=1',
+      run({ admin: false }),
+      { FACTORY_MERGE_ADMIN: '1' },
+      undefined,
+      policy(false, false, 'default', 'repo'),
+    ],
+    [
+      'a true flag beats run.merge.auto false',
+      run({ auto: false }),
+      {},
+      { auto: true },
+      policy(true, false, 'flag', 'default'),
+    ],
+    [
+      'a false flag beats run.merge.auto true and FACTORY_MERGE=1',
+      run({ auto: true }),
       { FACTORY_MERGE: '1' },
       { auto: false },
-    );
-    expect(result.auto).toBe(false);
-    expect(result.sources.auto).toBe('flag');
-  });
-
-  it('auto-merge flag: an absent override leaves repo/env/default precedence unchanged', () => {
-    expect(resolveMergePolicy({ ...config, merge: { ...config.merge, auto: true } }, {}, {}).sources.auto).toBe('repo');
-    expect(resolveMergePolicy(config, { FACTORY_MERGE: '1' }, { auto: undefined }).sources.auto).toBe('env');
-  });
-});
-
-describe('resolveDefectWindowDays', () => {
-  it('defaults to config.kpis.defectWindowDays (14) when the env var is unset', () => {
-    const config = loadFactoryConfig();
-    expect(resolveDefectWindowDays(config, {})).toBe(14);
-  });
-
-  it('is overridden by a positive FACTORY_DEFECT_WINDOW_DAYS', () => {
-    const config = loadFactoryConfig();
-    expect(resolveDefectWindowDays(config, { FACTORY_DEFECT_WINDOW_DAYS: '3' })).toBe(3);
-  });
-
-  it('falls back to the config value for "0", "-1", or non-numeric overrides', () => {
-    const config = loadFactoryConfig();
-    expect(resolveDefectWindowDays(config, { FACTORY_DEFECT_WINDOW_DAYS: '0' })).toBe(14);
-    expect(resolveDefectWindowDays(config, { FACTORY_DEFECT_WINDOW_DAYS: '-1' })).toBe(14);
-    expect(resolveDefectWindowDays(config, { FACTORY_DEFECT_WINDOW_DAYS: 'abc' })).toBe(14);
+      policy(false, false, 'flag', 'default'),
+    ],
+    ['an empty flag leaves repo precedence', legacy(true), {}, {}, policy(true, false, 'repo', 'default')],
+    [
+      'an undefined flag leaves env precedence',
+      shipped,
+      { FACTORY_MERGE: '1' },
+      { auto: undefined },
+      policy(true, false, 'env', 'default'),
+    ],
+  ])('%s', (_name, config, env, flag, expected) => {
+    expect(resolveMergePolicy(config, env, flag)).toEqual(expected);
   });
 });
 
-describe('environment.ports config', () => {
-  it('shipped config has default-enabled ports leasing over [3100, 3999]', () => {
-    const config = loadFactoryConfig();
-    expect(config.environment.ports).toEqual({
-      enabled: true,
-      range: [3100, 3999],
-      comment: expect.any(String),
-    });
+describe('numeric settings', () => {
+  it('resolveDefectWindowDays: positive env overrides, anything else falls back to config (14)', () => {
+    expect(resolveDefectWindowDays(shipped, {})).toBe(14);
+    expect(resolveDefectWindowDays(shipped, { FACTORY_DEFECT_WINDOW_DAYS: '3' })).toBe(3);
+    for (const v of ['0', '-1', 'abc'])
+      expect(resolveDefectWindowDays(shipped, { FACTORY_DEFECT_WINDOW_DAYS: v })).toBe(14);
   });
 
-  it('applies environment.ports defaults when the config omits the key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.environment.ports.enabled).toBe(true);
-      expect(config.environment.ports.range).toEqual([3100, 3999]);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects an inverted port range', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-        environment: { ports: { enabled: true, range: [3999, 3100] } },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      expect(() => loadFactoryConfig(path)).toThrow();
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('resolveEnvironmentPorts', () => {
-  it('defaults to the shipped config values', () => {
-    const config = loadFactoryConfig();
-    expect(resolveEnvironmentPorts(config, {})).toEqual({ enabled: true, range: [3100, 3999] });
-  });
-
-  it('honors FACTORY_ENV_PORTS=0 to disable, overriding config', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveEnvironmentPorts(
-        {
-          ...config,
-          environment: {
-            ports: { enabled: true, range: [3100, 3999] },
-            processGroups: { graceMs: 5000 },
-            proxy: { enabled: false, port: 80, domain: 'factory.localhost' },
-          },
-        },
-        { FACTORY_ENV_PORTS: '0' },
-      ).enabled,
-    ).toBe(false);
-  });
-
-  it('honors FACTORY_ENV_PORTS=1 to force-enable, overriding config', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveEnvironmentPorts(
-        {
-          ...config,
-          environment: {
-            ports: { enabled: false, range: [3100, 3999] },
-            processGroups: { graceMs: 5000 },
-            proxy: { enabled: false, port: 80, domain: 'factory.localhost' },
-          },
-        },
-        { FACTORY_ENV_PORTS: '1' },
-      ).enabled,
-    ).toBe(true);
-  });
-});
-
-describe('environment.proxy config', () => {
-  it('shipped config has a disabled-by-default proxy on port 80 and factory.localhost', () => {
-    const config = loadFactoryConfig();
-    expect(config.environment.proxy).toEqual({
-      enabled: false,
-      port: 80,
-      domain: 'factory.localhost',
-      comment: expect.any(String),
-    });
-  });
-
-  it('applies environment.proxy defaults when the config omits the key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.environment.proxy.enabled).toBe(false);
-      expect(config.environment.proxy.port).toBe(80);
-      expect(config.environment.proxy.domain).toBe('factory.localhost');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects an out-of-range port', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-        environment: { proxy: { enabled: true, port: 70000, domain: 'factory.localhost' } },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      expect(() => loadFactoryConfig(path)).toThrow();
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('resolveEnvironmentProxy', () => {
-  it('defaults to the shipped config values (disabled, port 80, factory.localhost)', () => {
-    const config = loadFactoryConfig();
-    expect(resolveEnvironmentProxy(config, {})).toEqual({
-      enabled: false,
-      port: 80,
-      domain: 'factory.localhost',
-    });
-  });
-
-  it('honors FACTORY_PROXY=1 to force-enable, overriding config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveEnvironmentProxy(config, { FACTORY_PROXY: '1' }).enabled).toBe(true);
-  });
-
-  it('honors FACTORY_PROXY=0 to force-disable, overriding config', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveEnvironmentProxy(
-        {
-          ...config,
-          environment: {
-            ports: { enabled: true, range: [3100, 3999] },
-            processGroups: { graceMs: 5000 },
-            proxy: { enabled: true, port: 80, domain: 'factory.localhost' },
-          },
-        },
-        { FACTORY_PROXY: '0' },
-      ).enabled,
-    ).toBe(false);
-  });
-});
-
-describe('processGroups config', () => {
-  it('defaults graceMs to 5000 when environment is omitted from factory.json', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-test-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.environment?.processGroups?.graceMs).toBe(5000);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('parses an overridden graceMs', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'factory-config-test-'));
-    try {
-      const path = join(dir, 'factory.json');
-      const minimal = {
-        version: 1,
-        paths: {
-          constitutions: 'constitutions/',
-          checkers: 'lib/checkers/',
-          plans: '.factory/plans/',
-          logs: '.factory/logs/',
-          events: '.factory/events.ndjson',
-        },
-        timeouts: { plan_seconds: 1800, build_seconds: 7200, check_seconds: 1800, merge_poll_seconds: 120 },
-        merge: { auto: false, comment: '' },
-        worktree: { prefix: 'ship-it/', parent: '../', comment: '' },
-        byok: { enabled: false, comment: '' },
-        notifications: {},
-        cost_tracking: { enabled: true, log_file: '.factory/costs.jsonl', comment: '' },
-        environment: { processGroups: { graceMs: 9000 } },
-      };
-      await writeFile(path, JSON.stringify(minimal));
-      const config = loadFactoryConfig(path);
-      expect(config.environment?.processGroups?.graceMs).toBe(9000);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('resolveProcessGroupGraceMs', () => {
-  it('defaults to 5000 from the shipped config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveProcessGroupGraceMs(config)).toBe(5000);
-  });
-
-  it('honors a configured override', () => {
-    const config = loadFactoryConfig();
+  it('resolveProcessGroupGraceMs: 5000 by default or without environment, else the configured value', () => {
+    const { environment: _environment, ...rest } = shipped;
+    expect(resolveProcessGroupGraceMs(shipped)).toBe(5000);
+    expect(resolveProcessGroupGraceMs(rest as Config)).toBe(5000);
     expect(
       resolveProcessGroupGraceMs({
-        ...config,
-        environment: {
-          ports: { enabled: true, range: [3100, 3999] },
-          processGroups: { graceMs: 12000 },
-          proxy: { enabled: false, port: 80, domain: 'factory.localhost' },
-        },
+        ...shipped,
+        environment: { ...shipped.environment, processGroups: { graceMs: 12000 } },
       }),
     ).toBe(12000);
   });
 
-  it('falls back to 5000 when environment is entirely absent', () => {
-    const config = loadFactoryConfig();
-    const { environment: _environment, ...rest } = config;
-    expect(resolveProcessGroupGraceMs(rest as typeof config)).toBe(5000);
-  });
-});
-
-describe('resolvePlanApproval', () => {
-  let prevApprovePlan: string | undefined;
-
-  beforeEach(() => {
-    prevApprovePlan = process.env.FACTORY_APPROVE_PLAN;
-    delete process.env.FACTORY_APPROVE_PLAN;
-  });
-
-  afterEach(() => {
-    if (prevApprovePlan === undefined) delete process.env.FACTORY_APPROVE_PLAN;
-    else process.env.FACTORY_APPROVE_PLAN = prevApprovePlan;
-  });
-
-  it('defaults to false from the shipped config', () => {
-    const config = loadFactoryConfig();
-    expect(resolvePlanApproval(config, {})).toBe(false);
-  });
-
-  it('is true when FACTORY_APPROVE_PLAN is exactly "1", regardless of config', () => {
-    const config = loadFactoryConfig();
-    expect(resolvePlanApproval({ ...config, plan_approval: { enabled: false } }, { FACTORY_APPROVE_PLAN: '1' })).toBe(
-      true,
-    );
-  });
-
-  it('is false when FACTORY_APPROVE_PLAN is exactly "0", even when config.plan_approval.enabled is true', () => {
-    const config = loadFactoryConfig();
-    expect(resolvePlanApproval({ ...config, plan_approval: { enabled: true } }, { FACTORY_APPROVE_PLAN: '0' })).toBe(
-      false,
-    );
-  });
-
-  it('falls back to config.plan_approval.enabled when the env var is unset', () => {
-    const config = loadFactoryConfig();
-    expect(resolvePlanApproval({ ...config, plan_approval: { enabled: true } }, {})).toBe(true);
-  });
-});
-
-describe('resolveIngestConfig', () => {
-  it('defaults to disabled from the shipped config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveIngestConfig(config, {})).toEqual({ enabled: false, label: 'ready', lane: 'auto', maxPerCycle: 20 });
-  });
-
-  it('honors an enabled config value', () => {
-    const config = loadFactoryConfig();
-    const settings = resolveIngestConfig(
-      { ...config, ingest: { enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 } },
-      {},
-    );
-    expect(settings).toEqual({ enabled: true, label: 'triaged', lane: 'nightly', maxPerCycle: 3 });
-  });
-
-  it('is true when FACTORY_AUTO_INGEST is exactly "1", regardless of config', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveIngestConfig({ ...config, ingest: { ...config.ingest, enabled: false } }, { FACTORY_AUTO_INGEST: '1' })
-        .enabled,
-    ).toBe(true);
-  });
-
-  it('is false when FACTORY_AUTO_INGEST is exactly "0", even when config.ingest.enabled is true', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveIngestConfig({ ...config, ingest: { ...config.ingest, enabled: true } }, { FACTORY_AUTO_INGEST: '0' })
-        .enabled,
-    ).toBe(false);
-  });
-
-  it('passes through label/lane/maxPerCycle from config unchanged', () => {
-    const config = loadFactoryConfig();
-    const settings = resolveIngestConfig(
-      { ...config, ingest: { enabled: false, label: 'custom-label', lane: 'custom-lane', maxPerCycle: 7 } },
-      {},
-    );
-    expect(settings.label).toBe('custom-label');
-    expect(settings.lane).toBe('custom-lane');
-    expect(settings.maxPerCycle).toBe(7);
-  });
-});
-
-describe('resolveAutoFailover', () => {
-  it.each([true, false])('keeps saved failover policy authoritative when enabled is %s', (enabled) => {
-    vi.stubEnv('FACTORY_AUTO_FAILOVER', enabled ? '0' : '1');
-    vi.stubEnv('FACTORY_FAILOVER_COOLDOWN_MINUTES', '99');
-    vi.stubEnv('FACTORY_FAILOVER_MODEL', 'stale-model');
-    try {
-      const config = loadFactoryConfig();
-      expect(
-        resolveAutoFailover({
-          ...config,
-          auto_failover: { enabled, cooldown_minutes: 5, fallback_model: 'claude-sonnet-5' },
-        }),
-      ).toEqual({ enabled, cooldownMs: 300_000, fallbackModel: 'claude-sonnet-5' });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-  it('defaults to enabled, 30m cooldown, claude-sonnet-5 fallback from the shipped config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveAutoFailover(config)).toEqual({
+  it('resolveAutoFailover defaults to enabled, 30m cooldown, claude-sonnet-5 fallback, honoring a configured model', () => {
+    expect(resolveAutoFailover(shipped)).toEqual({
       enabled: true,
       cooldownMs: 1_800_000,
       fallbackModel: 'claude-sonnet-5',
     });
-  });
-
-  it('uses the configured fallback model', () => {
-    const config = loadFactoryConfig();
     expect(
       resolveAutoFailover({
-        ...config,
-        auto_failover: { ...config.auto_failover, fallback_model: 'gpt-5.6-terra-medium' },
+        ...shipped,
+        auto_failover: { ...shipped.auto_failover, fallback_model: 'gpt-5.6-terra-medium' },
       }).fallbackModel,
     ).toBe('gpt-5.6-terra-medium');
   });
+
+  it.each([true, false])(
+    'resolveAutoFailover keeps saved policy authoritative over env when enabled is %s',
+    (enabled) => {
+      vi.stubEnv('FACTORY_AUTO_FAILOVER', enabled ? '0' : '1');
+      vi.stubEnv('FACTORY_FAILOVER_COOLDOWN_MINUTES', '99');
+      vi.stubEnv('FACTORY_FAILOVER_MODEL', 'stale-model');
+      try {
+        expect(
+          resolveAutoFailover({
+            ...shipped,
+            auto_failover: { enabled, cooldown_minutes: 5, fallback_model: 'claude-sonnet-5' },
+          }),
+        ).toEqual({
+          enabled,
+          cooldownMs: 300_000,
+          fallbackModel: 'claude-sonnet-5',
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });
 
-describe('resolveLocalOnly', () => {
-  it('is true when FACTORY_LOCAL_ONLY is exactly "1"', () => {
-    expect(resolveLocalOnly({ FACTORY_LOCAL_ONLY: '1' })).toBe(true);
+describe('resolveTimeouts', () => {
+  const withTimeouts = (t: Partial<Config['timeouts']>) => ({ ...shipped, timeouts: { ...shipped.timeouts, ...t } });
+  const all = { plan: 1800, build: 7200, check: 1800, approval: 1800, tests: 300 };
+
+  it('preserves defaults, ignores invalid env values, and falls back when config fields are absent', () => {
+    expect(shipped.timeouts.tests_seconds).toBe(300);
+    expect(resolveTimeouts(shipped, {})).toMatchObject(all);
+    expect(resolveTimeouts(shipped, { FACTORY_PLAN_TIMEOUT: 'abc', FACTORY_CHECK_TIMEOUT: '' })).toMatchObject(all);
+    expect(resolveTimeouts({ ...shipped, timeouts: {} as Config['timeouts'] }, {})).toMatchObject(all);
   });
 
-  it('is false when FACTORY_LOCAL_ONLY is exactly "0"', () => {
-    expect(resolveLocalOnly({ FACTORY_LOCAL_ONLY: '0' })).toBe(false);
+  it.each<[string, Partial<Config['timeouts']>, NodeJS.ProcessEnv, Partial<typeof all>]>([
+    ['config plan_seconds', { plan_seconds: 900 }, {}, { plan: 900 }],
+    ['env build over config', { build_seconds: 7200 }, { FACTORY_BUILD_TIMEOUT: '3600' }, { build: 3600 }],
+    ['config approval_seconds', { approval_seconds: 900 }, {}, { approval: 900 }],
+    ['env approval', {}, { FACTORY_APPROVAL_TIMEOUT: '60' }, { approval: 60 }],
+    ['config tests_seconds', { tests_seconds: 1200 }, {}, { tests: 1200 }],
+    ['env tests over config', { tests_seconds: 1200 }, { FACTORY_TESTS_TIMEOUT: '900' }, { tests: 900 }],
+  ])('honors %s', (_name, t, env, expected) => {
+    expect(resolveTimeouts(withTimeouts(t), env)).toMatchObject(expected);
   });
 
-  it('is false when FACTORY_LOCAL_ONLY is unset or any other value', () => {
-    expect(resolveLocalOnly({})).toBe(false);
-    expect(resolveLocalOnly({ FACTORY_LOCAL_ONLY: 'true' })).toBe(false);
-    expect(resolveLocalOnly({ FACTORY_LOCAL_ONLY: '' })).toBe(false);
-  });
-});
-
-describe('resolveExperimental', () => {
-  it('is true when FACTORY_EXPERIMENTAL is exactly "1"', () => {
-    expect(resolveExperimental({ FACTORY_EXPERIMENTAL: '1' })).toBe(true);
-  });
-
-  it('is false when FACTORY_EXPERIMENTAL is exactly "0"', () => {
-    expect(resolveExperimental({ FACTORY_EXPERIMENTAL: '0' })).toBe(false);
-  });
-
-  it('is false when FACTORY_EXPERIMENTAL is unset or any other value', () => {
-    expect(resolveExperimental({})).toBe(false);
-    expect(resolveExperimental({ FACTORY_EXPERIMENTAL: 'yes' })).toBe(false);
-    expect(resolveExperimental({ FACTORY_EXPERIMENTAL: '' })).toBe(false);
+  it('reads from process.env when no env argument is passed', () => {
+    vi.stubEnv('FACTORY_PLAN_TIMEOUT', '111');
+    try {
+      expect(resolveTimeouts(shipped).plan).toBe(111);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
 describe('resolveBranchPrefix', () => {
-  it('defaults to "factory"', () => {
-    expect(resolveBranchPrefix()).toBe('factory');
-    expect(resolveBranchPrefix({})).toBe('factory');
-    expect(resolveBranchPrefix({ run: {} })).toBe('factory');
-  });
-
-  it('uses run.branchPrefix, slug-normalized like --branch-prefix', () => {
-    expect(resolveBranchPrefix({ run: { branchPrefix: 'acme' } })).toBe('acme');
-    expect(resolveBranchPrefix({ run: { branchPrefix: 'Acme Bots!' } })).toBe('acme-bots');
-  });
-
-  it('ignores FACTORY_BRANCH_PREFIX', () => {
-    const prev = process.env.FACTORY_BRANCH_PREFIX;
-    process.env.FACTORY_BRANCH_PREFIX = 'compare-local';
+  it('defaults to "factory", uses a slug-normalized run.branchPrefix, and ignores FACTORY_BRANCH_PREFIX', () => {
+    vi.stubEnv('FACTORY_BRANCH_PREFIX', 'compare-local');
     try {
       expect(resolveBranchPrefix()).toBe('factory');
+      expect(resolveBranchPrefix({})).toBe('factory');
+      expect(resolveBranchPrefix({ run: {} })).toBe('factory');
       expect(resolveBranchPrefix({ run: { branchPrefix: 'acme' } })).toBe('acme');
+      expect(resolveBranchPrefix({ run: { branchPrefix: 'Acme Bots!' } })).toBe('acme-bots');
     } finally {
-      if (prev === undefined) delete process.env.FACTORY_BRANCH_PREFIX;
-      else process.env.FACTORY_BRANCH_PREFIX = prev;
+      vi.unstubAllEnvs();
     }
-  });
-
-  describe('from a repo config file', () => {
-    const tmp = createTempDirs();
-    let dir: string;
-
-    beforeEach(async () => {
-      dir = await tmp.make('factory-branch-prefix-');
-    });
-
-    afterEach(() => tmp.cleanup());
-
-    it('run.branchPrefix sets the default', async () => {
-      const path = join(dir, 'config.json');
-      await writeFile(path, JSON.stringify({ run: { branchPrefix: 'Acme' } }));
-      expect(resolveBranchPrefix(loadFactoryConfigForRepo(path))).toBe('acme');
-    });
-
-    it('is "factory" when the file does not set run.branchPrefix', async () => {
-      const path = join(dir, 'config.json');
-      await writeFile(path, JSON.stringify({ run: { merge: { auto: true } } }));
-      expect(resolveBranchPrefix(loadFactoryConfigForRepo(path))).toBe('factory');
-    });
-
-    it.each(['', '!!!'])('rejects run.branchPrefix %j, as --branch-prefix does', async (value) => {
-      const path = join(dir, 'config.json');
-      await writeFile(path, JSON.stringify({ run: { branchPrefix: value } }));
-      expect(() => loadFactoryConfigForRepo(path)).toThrow(
-        /run\.branchPrefix: must contain at least one letter or digit/,
-      );
-    });
   });
 });
 
-describe('getConstitutionsDir', () => {
-  it('resolves a path ending in the constitutions directory', () => {
+describe('paths and runtime issues', () => {
+  it('getConstitutionsDir resolves a path ending in the constitutions directory', () => {
     expect(getConstitutionsDir()).toMatch(/constitutions$/);
   });
-});
 
-describe('resolveTimeouts', () => {
-  it('uses config values when env overrides are absent', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveTimeouts(
-        {
-          ...config,
-          timeouts: { ...config.timeouts, plan_seconds: 900 },
-        },
-        {},
-      ).plan,
-    ).toBe(900);
-  });
-
-  it('lets env override config values', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveTimeouts(
-        {
-          ...config,
-          timeouts: { ...config.timeouts, build_seconds: 7200 },
-        },
-        { FACTORY_BUILD_TIMEOUT: '3600' },
-      ).build,
-    ).toBe(3600);
-  });
-
-  it('preserves defaults and ignores invalid env values', () => {
-    const config = loadFactoryConfig();
-
-    expect(resolveTimeouts(config, {})).toMatchObject({ plan: 1800, build: 7200, check: 1800, tests: 300 });
-    expect(
-      resolveTimeouts(config, {
-        FACTORY_PLAN_TIMEOUT: 'abc',
-        FACTORY_CHECK_TIMEOUT: '',
-      }),
-    ).toMatchObject({ plan: 1800, build: 7200, check: 1800, approval: 1800, tests: 300 });
-  });
-
-  it('honors approval_seconds from config', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveTimeouts(
-        {
-          ...config,
-          timeouts: { ...config.timeouts, approval_seconds: 900 },
-        },
-        {},
-      ).approval,
-    ).toBe(900);
-  });
-
-  it('defaults the tests checker timeout to 300 seconds', () => {
-    expect(loadFactoryConfig().timeouts.tests_seconds).toBe(300);
-    expect(resolveTimeouts(loadFactoryConfig(), {}).tests).toBe(300);
-  });
-
-  it('honors tests_seconds from config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveTimeouts({ ...config, timeouts: { ...config.timeouts, tests_seconds: 1200 } }, {}).tests).toBe(1200);
-  });
-
-  it('lets FACTORY_TESTS_TIMEOUT override config', () => {
-    const config = loadFactoryConfig();
-    expect(
-      resolveTimeouts(
-        { ...config, timeouts: { ...config.timeouts, tests_seconds: 1200 } },
-        { FACTORY_TESTS_TIMEOUT: '900' },
-      ).tests,
-    ).toBe(900);
-  });
-
-  it('lets FACTORY_APPROVAL_TIMEOUT override config', () => {
-    const config = loadFactoryConfig();
-    expect(resolveTimeouts(config, { FACTORY_APPROVAL_TIMEOUT: '60' }).approval).toBe(60);
-  });
-
-  it('falls back to the hard-coded defaults when config.timeouts fields are all absent', () => {
-    const config = loadFactoryConfig();
-    const emptyTimeouts = { ...config, timeouts: {} as typeof config.timeouts };
-
-    expect(resolveTimeouts(emptyTimeouts, {})).toMatchObject({
-      plan: 1800,
-      build: 7200,
-      check: 1800,
-      approval: 1800,
-      tests: 300,
-    });
-  });
-
-  it('reads from process.env when no env argument is passed', () => {
-    const config = loadFactoryConfig();
-    const prev = process.env.FACTORY_PLAN_TIMEOUT;
-    process.env.FACTORY_PLAN_TIMEOUT = '111';
+  it('shares only the daemon port lease registry across isolated delivery state roots', () => {
+    vi.stubEnv('FACTORY_DAEMON_PORTS_DIR', '/tmp/daemon-ports');
     try {
-      expect(resolveTimeouts(config).plan).toBe(111);
+      const first = getFactoryPaths('/tmp/first-run');
+      const second = getFactoryPaths('/tmp/second-run');
+      expect(first.ports).toBe('/tmp/daemon-ports/ports.json');
+      expect(second.ports).toBe(first.ports);
+      expect(second.portsLock).toBe(first.portsLock);
+      expect(second.runLock).not.toBe(first.runLock);
+      expect(second.events).not.toBe(first.events);
     } finally {
-      if (prev === undefined) delete process.env.FACTORY_PLAN_TIMEOUT;
-      else process.env.FACTORY_PLAN_TIMEOUT = prev;
+      vi.unstubAllEnvs();
     }
   });
-});
 
-it('shares only the daemon port lease registry across isolated delivery state roots', () => {
-  vi.stubEnv('FACTORY_DAEMON_PORTS_DIR', '/tmp/daemon-ports');
-  try {
-    const first = getFactoryPaths('/tmp/first-run');
-    const second = getFactoryPaths('/tmp/second-run');
-    expect(first.ports).toBe('/tmp/daemon-ports/ports.json');
-    expect(second.ports).toBe(first.ports);
-    expect(second.portsLock).toBe(first.portsLock);
-    expect(second.runLock).not.toBe(first.runLock);
-    expect(second.events).not.toBe(first.events);
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
-
-describe('resolveDesignRegressionBlock', () => {
-  const config = loadFactoryConfig();
-
-  it('defaults to false from the shipped config', () => {
-    expect(resolveDesignRegressionBlock(config, {})).toBe(false);
-  });
-
-  it('FACTORY_DESIGN_BLOCK_REGRESSIONS=1 wins over config false', () => {
-    expect(resolveDesignRegressionBlock(config, { FACTORY_DESIGN_BLOCK_REGRESSIONS: '1' })).toBe(true);
-  });
-
-  it('FACTORY_DESIGN_BLOCK_REGRESSIONS=0 wins over config true', () => {
-    const on = { ...config, design: { blockUnresolvedRegressions: true } };
-    expect(resolveDesignRegressionBlock(on, { FACTORY_DESIGN_BLOCK_REGRESSIONS: '0' })).toBe(false);
-  });
-
-  it('falls back to config when env is unset', () => {
-    const on = { ...config, design: { blockUnresolvedRegressions: true } };
-    expect(resolveDesignRegressionBlock(on, {})).toBe(true);
-  });
-});
-
-describe('resolveBuildPublish', () => {
-  const config = loadFactoryConfig();
-
-  it('defaults to false from the shipped config', () => {
-    expect(config.build.publishFromBuild).toBe(false);
-    expect(resolveBuildPublish(config, {})).toBe(false);
-  });
-
-  it('FACTORY_BUILD_PUBLISH=1 wins over config false', () => {
-    expect(resolveBuildPublish(config, { FACTORY_BUILD_PUBLISH: '1' })).toBe(true);
-  });
-
-  it('FACTORY_BUILD_PUBLISH=0 wins over config true', () => {
-    const on = { ...config, build: { ...config.build, publishFromBuild: true } };
-    expect(resolveBuildPublish(on, { FACTORY_BUILD_PUBLISH: '0' })).toBe(false);
-  });
-
-  it('falls back to config when env is unset', () => {
-    const on = { ...config, build: { ...config.build, publishFromBuild: true } };
-    expect(resolveBuildPublish(on, {})).toBe(true);
-  });
-});
-
-describe('factoryRuntimeConfigIssues (#2611)', () => {
-  it('returns no issues for an empty config', () => {
+  it('factoryRuntimeConfigIssues returns nothing for {} and the path of a bad value (#2611)', () => {
     expect(factoryRuntimeConfigIssues({})).toEqual([]);
-  });
-
-  it('returns the path of a bad value', () => {
     const issues = factoryRuntimeConfigIssues({ sweep: { loopIntervalSeconds: 'soon' } });
     expect(issues.map((i) => i.path.join('.'))).toContain('sweep.loopIntervalSeconds');
-  });
-});
-
-describe('failover config (#3228)', () => {
-  const tmp = createTempDirs();
-  let dir: string;
-  let warn: ReturnType<typeof vi.spyOn>;
-  let lines: string[];
-
-  beforeEach(async () => {
-    dir = await tmp.make('failover-config-');
-    ({ lines, warn } = captureWarnings());
-  });
-
-  afterEach(async () => {
-    warn.mockRestore();
-    await tmp.cleanup();
-  });
-
-  async function loadWithFailover(failover: Record<string, unknown>) {
-    const path = join(dir, 'models.json');
-    await writeFile(
-      path,
-      JSON.stringify({
-        version: 1,
-        models: { 'some-model': baseModelDef() },
-        tiers: { boss: ['some-model'] },
-        failover: { maxRetries: 2, cooldownMs: 0, ...failover },
-        routingRules: {},
-      }),
-    );
-    return loadModelsConfig(path);
-  }
-
-  it.each(['bogus', 'other'])('rejects the %s trigger naming the entry', async (entry) => {
-    await expect(loadWithFailover({ triggers: [entry] })).rejects.toThrow(new RegExp(`'${entry}'`));
-    await expect(loadWithFailover({ triggers: [entry] })).rejects.toThrow(/triggers/);
-  });
-
-  it('rejects a legacy reason name with the kind it maps to', async () => {
-    await expect(loadWithFailover({ triggers: ['timeout'] })).rejects.toThrow(/use 'unavailable'/);
-  });
-
-  it('loads a usage_cap trigger with exactly one warning', async () => {
-    const config = await loadWithFailover({ triggers: ['usage_cap', 'rate_limit'] });
-    expect(config.failover.triggers).toEqual(['usage_cap', 'rate_limit']);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('usage_cap');
-  });
-
-  it('strips escalateAfterTierExhausted and warns once', async () => {
-    const config = await loadWithFailover({ triggers: ['rate_limit'], escalateAfterTierExhausted: true });
-    expect(config.failover).not.toHaveProperty('escalateAfterTierExhausted');
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('escalateAfterTierExhausted');
-  });
-
-  it('packaged defaults load without warnings and use kind triggers', () => {
-    expect(loadModelsConfig().failover.triggers).toEqual(['rate_limit', 'unavailable', 'auth']);
-    expect(lines).toEqual([]);
   });
 });

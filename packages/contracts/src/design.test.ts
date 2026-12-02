@@ -31,69 +31,42 @@ describe('DesignArtifactSchema', () => {
     expect(deserialize(DesignArtifactSchema, raw)).toEqual(validDesign);
   });
 
-  it('rejects a payload missing riskBlastRadius', () => {
-    const { riskBlastRadius, ...withoutRisk } = validDesign;
-    void riskBlastRadius;
-    expect(() => DesignArtifactSchema.parse(withoutRisk)).toThrow();
+  it.each<[string, Record<string, unknown>]>([
+    ['riskBlastRadius missing', { riskBlastRadius: undefined }],
+    ['signatures entry missing signature', { signatures: [{ symbol: 'foo', file: 'foo.ts' }] }],
+    ['callGraph entry missing to', { callGraph: [{ from: 'a' }] }],
+  ])('rejects %s', (_label, patch) => {
+    expect(() => DesignArtifactSchema.parse({ ...validDesign, ...patch })).toThrow();
   });
 
-  it('parses a legacy payload omitting targetTypes/signatures/callGraph to empty arrays', () => {
-    const { targetTypes, signatures, callGraph, ...legacy } = validDesign;
-    void targetTypes;
-    void signatures;
-    void callGraph;
-    const parsed = DesignArtifactSchema.parse(legacy);
+  it.each([undefined, null])('parses %s targetTypes/signatures/callGraph to empty arrays', (value) => {
+    const parsed = DesignArtifactSchema.parse({
+      ...validDesign,
+      targetTypes: value,
+      signatures: value,
+      callGraph: value,
+    });
     expect(parsed.targetTypes).toEqual([]);
     expect(parsed.signatures).toEqual([]);
     expect(parsed.callGraph).toEqual([]);
   });
 
-  it('defaults a targetTypes entry without kind to "changed"', () => {
+  it.each(['edgeInputs', 'behaviorDelta', 'externalLists', 'evidencePlan', 'outline'])(
+    'leaves optional %s undefined when omitted or null',
+    (field) => {
+      expect(DesignArtifactSchema.parse(validDesign)[field as 'outline']).toBeUndefined();
+      expect(DesignArtifactSchema.parse({ ...validDesign, [field]: null })[field as 'outline']).toBeUndefined();
+    },
+  );
+
+  it('defaults a targetTypes entry kind to "changed" and leaves a callGraph note undefined', () => {
     const parsed = DesignArtifactSchema.parse({
       ...validDesign,
       targetTypes: [{ name: 'Foo', file: 'foo.ts' }],
-    });
-    expect(parsed.targetTypes[0].kind).toBe('changed');
-  });
-
-  it('throws when a signatures entry is missing signature', () => {
-    expect(() =>
-      DesignArtifactSchema.parse({
-        ...validDesign,
-        signatures: [{ symbol: 'foo', file: 'foo.ts' }],
-      }),
-    ).toThrow();
-  });
-
-  it('throws when a callGraph entry is missing to', () => {
-    expect(() =>
-      DesignArtifactSchema.parse({
-        ...validDesign,
-        callGraph: [{ from: 'a' }],
-      }),
-    ).toThrow();
-  });
-
-  it('parses a callGraph entry without note, leaving note undefined', () => {
-    const parsed = DesignArtifactSchema.parse({
-      ...validDesign,
       callGraph: [{ from: 'a', to: 'b' }],
     });
+    expect(parsed.targetTypes[0].kind).toBe('changed');
     expect(parsed.callGraph[0].note).toBeUndefined();
-  });
-
-  it('parses an explicit null for targetTypes/signatures/callGraph to empty arrays (a bare YAML key, not an omitted one)', () => {
-    // js-yaml parses a bare `key:` with no following items as null, not undefined —
-    // .default() only substitutes for undefined, so this must not fail the whole parse.
-    const parsed = DesignArtifactSchema.parse({
-      ...validDesign,
-      targetTypes: null,
-      signatures: null,
-      callGraph: null,
-    });
-    expect(parsed.targetTypes).toEqual([]);
-    expect(parsed.signatures).toEqual([]);
-    expect(parsed.callGraph).toEqual([]);
   });
 
   describe('edgeInputs/behaviorDelta/externalLists', () => {
@@ -124,25 +97,6 @@ describe('DesignArtifactSchema', () => {
       expect(parsed.externalLists).toEqual(extended.externalLists);
       const raw = serialize(DesignArtifactSchema, extended);
       expect(deserialize(DesignArtifactSchema, raw)).toEqual(extended);
-    });
-
-    it('still validates old artifacts, leaving the fields undefined', () => {
-      const parsed = DesignArtifactSchema.parse(validDesign);
-      expect(parsed.edgeInputs).toBeUndefined();
-      expect(parsed.behaviorDelta).toBeUndefined();
-      expect(parsed.externalLists).toBeUndefined();
-    });
-
-    it('parses bare YAML keys (null) to undefined', () => {
-      const parsed = DesignArtifactSchema.parse({
-        ...validDesign,
-        edgeInputs: null,
-        behaviorDelta: null,
-        externalLists: null,
-      });
-      expect(parsed.edgeInputs).toBeUndefined();
-      expect(parsed.behaviorDelta).toBeUndefined();
-      expect(parsed.externalLists).toBeUndefined();
     });
 
     it('rejects an invalid verdict with a path to the verdict', () => {
@@ -275,10 +229,6 @@ describe('evidencePlan', () => {
     expect(paths([{ ...allKinds[1], expect: expectation }])).toContain(path);
   });
 
-  it('rejects a screenshot entry with no route', () => {
-    expect(paths([{ kind: 'screenshot', claim: 'x' }])).toContain('evidencePlan.0.route');
-  });
-
   it.each([
     [{ kind: 'fail-to-pass-test', claim: 'x' }, 'evidencePlan.0.test'],
     [{ kind: 'command', claim: 'x', command: 'c' }, 'evidencePlan.0.passWhen'],
@@ -286,6 +236,7 @@ describe('evidencePlan', () => {
     [{ kind: 'none', claim: 'x' }, 'evidencePlan.0.reason'],
     [{ kind: 'screenshot', route: '/a' }, 'evidencePlan.0.claim'],
     [{ kind: 'screenshot', claim: 'x', route: '' }, 'evidencePlan.0.route'],
+    [{ kind: 'screenshot', claim: 'x' }, 'evidencePlan.0.route'],
   ])('rejects %j', (entry, path) => {
     expect(paths([entry])).toContain(path);
   });
@@ -297,15 +248,6 @@ describe('evidencePlan', () => {
   it('rejects an unknown kind', () => {
     const p = paths([{ kind: 'video', claim: 'x' }]);
     expect(p?.some((x) => x.startsWith('evidencePlan.0.kind'))).toBe(true);
-  });
-
-  it('is optional and tolerates null', () => {
-    const none = DesignArtifactSchema.safeParse(validDesign);
-    expect(none.success).toBe(true);
-    expect(none.data?.evidencePlan).toBeUndefined();
-    const nul = DesignArtifactSchema.safeParse({ ...validDesign, evidencePlan: null });
-    expect(nul.success).toBe(true);
-    expect(nul.data?.evidencePlan).toBeUndefined();
   });
 });
 
@@ -328,14 +270,6 @@ describe('outline', () => {
     const omitted = parse([step]);
     expect(omitted.success).toBe(true);
     expect(omitted.data?.outline?.[0]?.manualChecks).toEqual([]);
-  });
-
-  it('outline: a legacy artifact without outline still parses and outline stays undefined', () => {
-    const parsed = DesignArtifactSchema.parse(validDesign);
-    expect(parsed.outline).toBeUndefined();
-    const nul = DesignArtifactSchema.safeParse({ ...validDesign, outline: null });
-    expect(nul.success).toBe(true);
-    expect(nul.data?.outline).toBeUndefined();
   });
 
   it('findCoercedDesignItems reports map items inside outline steps', () => {

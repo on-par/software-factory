@@ -1,12 +1,13 @@
 import { workKeyFromIssue } from '../work/work-key.js';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+import { createTempDirs } from '../harness/temp-dir.js';
+import type { RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import { UNTRUSTED_LINT_CONFIG_NOTICE } from '../utils/untrusted-input.js';
@@ -20,39 +21,15 @@ import {
   renderLintRulesInForce,
 } from './build-lint-rules.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-worker': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { worker: ['stub-worker'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-worker': stubModel({ tier: 'worker' }) }, { worker: ['stub-worker'] });
 
 const routes: RoutesConfig = {
   version: 1,
   routes: { build_claude: { tier: 'worker', description: 'stub' } },
 };
 
-const tempDirs = new Set<string>();
-
-afterEach(async () => {
-  await Promise.all([...tempDirs].map((dir) => rm(dir, { recursive: true, force: true })));
-  tempDirs.clear();
-});
+const tempDirs = createTempDirs();
+afterEach(() => tempDirs.cleanup());
 
 const oxlintrc = JSON.stringify({
   jsPlugins: ['./plugins/anti-slop.js'],
@@ -71,8 +48,7 @@ const oxlintrc = JSON.stringify({
 });
 
 async function fixture(files: Record<string, string>): Promise<string> {
-  const worktree = await mkdtemp(join(tmpdir(), 'build-lint-rules-test-'));
-  tempDirs.add(worktree);
+  const worktree = await tempDirs.make('build-lint-rules-test-');
   for (const [name, content] of Object.entries(files)) {
     await mkdir(join(worktree, name, '..'), { recursive: true });
     await writeFile(join(worktree, name), content);
@@ -99,7 +75,7 @@ async function runPrompt(worktree: string): Promise<string> {
 }
 
 describe('Lint rules in force', () => {
-  it('buildPhase prompt lists every error-level oxlint JSON rule including the JS-plugin rule', async () => {
+  it('buildPhase prompt lists every error-level oxlint JSON rule including the JS-plugin rule and omits off/warn', async () => {
     const prompt = await runPrompt(await fixture({ '.oxlintrc.json': oxlintrc }));
     expect(prompt).toContain('## Lint rules in force');
     for (const rule of [
@@ -113,10 +89,6 @@ describe('Lint rules in force', () => {
     }
     expect(prompt).toContain('<untrusted-lint-config>');
     expect(prompt).toContain(UNTRUSTED_LINT_CONFIG_NOTICE);
-  });
-
-  it('buildPhase prompt omits off and warn oxlint rules', async () => {
-    const prompt = await runPrompt(await fixture({ '.oxlintrc.json': oxlintrc }));
     for (const rule of ['no-empty', 'no-alert', 'no-var', 'prefer-const', 'curly']) {
       expect(prompt).not.toContain(`- ${rule}`);
     }
@@ -152,13 +124,11 @@ describe('Lint rules in force', () => {
       rules: { z: 'ERROR', b: [2], a: 'error', e: [], f: 'fatal', g: 3, h: null, i: {} },
     });
     expect(out).toEqual({ rules: ['a', 'b', 'z'], unsafe: 0 });
-  });
-
-  it('collectOxlintErrorRules reads oxlint AllowWarnDeny "error", "deny" and 2 as error severity', () => {
-    const out = collectOxlintErrorRules({
-      rules: { a: 'error', b: 'deny', c: ['deny'], d: 2, e: 'warn', f: 'allow', g: 1, h: 0, i: 'off' },
-    });
-    expect(out).toEqual({ rules: ['a', 'b', 'c', 'd'], unsafe: 0 });
+    expect(
+      collectOxlintErrorRules({
+        rules: { a: 'error', b: 'deny', c: ['deny'], d: 2, e: 'warn', f: 'allow', g: 1, h: 0, i: 'off' },
+      }),
+    ).toEqual({ rules: ['a', 'b', 'c', 'd'], unsafe: 0 });
   });
 
   it('drops unsafe rule names', async () => {
@@ -215,22 +185,19 @@ describe('Lint rules in force', () => {
     expect(existsSync(join(worktree, 'evaluated.txt'))).toBe(false);
   });
 
-  it('caps the list at LINT_RULES_CAP and states how many were left out', async () => {
-    const body = Array.from({ length: LINT_RULES_CAP + 7 }, (_, i) => `'rule-${String(i).padStart(3, '0')}': 'error'`);
+  it.each([
+    [7, '7 more rule(s) left out'],
+    [0, null],
+  ])('caps an oxlint.config.ts list at LINT_RULES_CAP (+%i extra)', async (extra, note) => {
+    const body = Array.from(
+      { length: LINT_RULES_CAP + extra },
+      (_, i) => `'rule-${String(i).padStart(3, '0')}': 'error'`,
+    );
     const section = await renderLintRulesInForce(
       await fixture({ 'oxlint.config.ts': `export default { rules: { ${body.join(', ')} } };` }),
     );
     expect(section.match(/^- rule-/gm)).toHaveLength(LINT_RULES_CAP);
-    expect(section).toContain('7 more rule(s) left out');
-  });
-
-  it('lists every rule from an oxlint.config.ts at the cap with no left-out note', async () => {
-    const body = Array.from({ length: LINT_RULES_CAP }, (_, i) => `'rule-${String(i).padStart(3, '0')}': 'error'`);
-    const section = await renderLintRulesInForce(
-      await fixture({ 'oxlint.config.ts': `export default { rules: { ${body.join(', ')} } };` }),
-    );
-    expect(section.match(/^- rule-/gm)).toHaveLength(LINT_RULES_CAP);
-    expect(section).not.toContain('left out');
+    expect(/\d+ more rule\(s\) left out/.exec(section)?.[0] ?? null).toBe(note);
   });
 
   it('applies the cap to .oxlintrc.json too', async () => {

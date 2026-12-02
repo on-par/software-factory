@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import { ModelRouterError } from '../router/executor-error.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
 import { opencodeCapError, opencodeCapResetAt, pickOpencodeFallback } from './build-opencode-failover.js';
 
 const ROUTES: RoutesConfig = {
@@ -15,25 +16,20 @@ const ROUTES: RoutesConfig = {
 
 function routerWith(defs: Record<string, { provider: string; codex?: boolean }>): ModelRouter {
   const models: ModelsConfig = {
-    version: 1,
-    models: Object.fromEntries(
-      Object.entries(defs).map(([id, def]) => [
-        id,
-        {
-          provider: def.provider as ModelsConfig['models'][string]['provider'],
-          tier: 'worker',
-          costPerMtokInput: 0,
-          costPerMtokOutput: 0,
-          contextWindow: 1000,
-          capabilities: [],
-          envKey: null,
-          ...(def.codex ? { codex: true } : {}),
-        },
-      ]),
+    ...stubModelsConfig(
+      Object.fromEntries(
+        Object.entries(defs).map(([id, def]) => [
+          id,
+          stubModel({
+            provider: def.provider as ModelsConfig['models'][string]['provider'],
+            tier: 'worker',
+            ...(def.codex ? { codex: true } : {}),
+          }),
+        ]),
+      ),
+      { worker: Object.keys(defs) },
     ),
-    tiers: { worker: Object.keys(defs) },
     failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-    routingRules: {},
   };
   return new ModelRouter(models, ROUTES);
 }
@@ -42,24 +38,22 @@ describe('pickOpencodeFallback (#2891)', () => {
   const claude = { provider: 'anthropic' };
   const codex = { provider: 'openai', codex: true };
 
-  it('prefers the first build_claude worker', () => {
-    expect(pickOpencodeFallback(routerWith({ 'claude-a': claude, 'gpt-a': codex }))).toEqual({
-      route: 'claude',
-      task: 'build_claude',
-      model: 'claude-a',
-    });
-  });
-
-  it('falls back to the first build_codex worker when there is no claude worker', () => {
-    expect(pickOpencodeFallback(routerWith({ 'gpt-a': codex }))).toEqual({
-      route: 'codex',
-      task: 'build_codex',
-      model: 'gpt-a',
-    });
-  });
-
-  it('returns undefined when codex is disabled and there is no claude worker', () => {
-    expect(pickOpencodeFallback(routerWith({ 'gpt-a': codex }), true)).toBeUndefined();
+  it.each([
+    [
+      'prefers the first build_claude worker',
+      { 'claude-a': claude, 'gpt-a': codex },
+      false,
+      { route: 'claude', task: 'build_claude', model: 'claude-a' },
+    ],
+    [
+      'falls back to build_codex without a claude worker',
+      { 'gpt-a': codex },
+      false,
+      { route: 'codex', task: 'build_codex', model: 'gpt-a' },
+    ],
+    ['returns undefined when codex is disabled and there is no claude worker', { 'gpt-a': codex }, true, undefined],
+  ])('%s', (_name, defs, codexDisabled, expected) => {
+    expect(pickOpencodeFallback(routerWith(defs), codexDisabled)).toEqual(expected);
   });
 });
 
@@ -67,22 +61,17 @@ describe('opencodeCapResetAt (#3034)', () => {
   const now = Date.parse('2026-10-15T00:00:00Z');
   const attempt = (detail?: string) => ({ model: 'oc-a', ok: false, reason: 'usage_cap' as const, detail });
 
-  it('returns the absolute reset instant', () => {
-    expect(opencodeCapResetAt([attempt('resets at 2026-11-01T00:00:00Z')], now)).toBe('2026-11-01T00:00:00.000Z');
-  });
-
-  it('adds a relative hint to now', () => {
-    expect(opencodeCapResetAt([attempt('Resets in 3hr 17min')], now)).toBe(new Date(now + 197 * 60_000).toISOString());
-  });
-
-  it('returns the latest reset across attempts', () => {
-    expect(opencodeCapResetAt([attempt('Resets in 1hr'), attempt('Resets in 5hr'), attempt()], now)).toBe(
+  it.each([
+    ['the absolute reset instant', [attempt('resets at 2026-11-01T00:00:00Z')], '2026-11-01T00:00:00.000Z'],
+    ['a relative hint added to now', [attempt('Resets in 3hr 17min')], new Date(now + 197 * 60_000).toISOString()],
+    [
+      'the latest reset across attempts',
+      [attempt('Resets in 1hr'), attempt('Resets in 5hr'), attempt()],
       new Date(now + 5 * 3_600_000).toISOString(),
-    );
-  });
-
-  it('returns undefined without a detail or hint', () => {
-    expect(opencodeCapResetAt([attempt(), attempt('boom')], now)).toBeUndefined();
+    ],
+    ['undefined without a detail or hint', [attempt(), attempt('boom')], undefined],
+  ])('returns %s', (_name, attempts, expected) => {
+    expect(opencodeCapResetAt(attempts, now)).toBe(expected);
   });
 
   it('opencodeCapError keeps reason and attempts and includes the original message', () => {

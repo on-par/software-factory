@@ -1,11 +1,10 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { readPortLeases } from '../environment/index.js';
+import { withTempDir } from '../harness/temp-dir.js';
 import { ProcessGroupTracker, type KillOutcome } from '../environment/process-groups.js';
 import { createSimWorkspace } from '../testing/sim/workspace.js';
 import type { WorktreeSandbox } from '../utils/microvm.js';
@@ -22,14 +21,7 @@ import {
 
 const LOCK_OPTS = { pollMs: 5 };
 
-async function withTmpDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), 'run-ports-'));
-  try {
-    return await fn(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+const withTmpDir = <T>(fn: (dir: string) => Promise<T>): Promise<T> => withTempDir('run-ports-', fn);
 
 class RecordingTracker extends ProcessGroupTracker {
   killed: number[][] = [];
@@ -107,18 +99,18 @@ describe('worktreeWorkspace', () => {
     expect(setupCalls[0]?.[6]).toEqual({ findOpenPr, keepsFile: '/state/worktree-keeps.json' });
   });
 
-  it('leaves remoteBranch absent when the setup result has none', async () => {
-    const { fn: setup } = recorder({ base: 'origin/main', head: 'x', remoteBranch: null });
-
+  it('leaves remoteBranch absent without one and passes an explicit startPoint through to setup verbatim', async () => {
+    const { fn: setup, calls: setupCalls } = recorder({ base: 'origin/main', head: 'x', remoteBranch: null });
     const ws = await worktreeWorkspace({
       repoRoot: '/repo',
-      branch: 'issue-10',
-      worktreePath: '/repo/.worktrees/issue-10',
+      branch: 'issue-2',
+      worktreePath: '/repo/.worktrees/issue-2',
+      startPoint: 'origin/develop',
       setup,
       cleanup: async () => {},
     });
-
     expect('remoteBranch' in ws).toBe(false);
+    expect(setupCalls[0]?.slice(0, 4)).toEqual(['/repo', 'issue-2', '/repo/.worktrees/issue-2', 'origin/develop']);
   });
 
   const sandbox: WorktreeSandbox = { runtime: 'docker-sandbox', authPaths: ['/home/.claude'], allowHosts: [] };
@@ -146,20 +138,6 @@ describe('worktreeWorkspace', () => {
 
     await ws.dispose();
     expect(cleanupCalls).toEqual([['/repo', path, log, sbx]]);
-  });
-
-  it('passes an explicit startPoint through to setup verbatim', async () => {
-    const { fn: setup, calls: setupCalls } = recorder();
-    await worktreeWorkspace({
-      repoRoot: '/repo',
-      branch: 'issue-2',
-      worktreePath: '/repo/.worktrees/issue-2',
-      startPoint: 'origin/develop',
-      setup,
-      cleanup: async () => {},
-    });
-
-    expect(setupCalls[0]?.slice(0, 4)).toEqual(['/repo', 'issue-2', '/repo/.worktrees/issue-2', 'origin/develop']);
   });
 });
 
@@ -198,15 +176,8 @@ describe('acquireLaneEnvironment', () => {
       await env.release();
       expect(tracker.killed).toEqual([[1234]]);
       expect(readPortLeases(registryFile).some((l) => l.worktreeId === '/wt/lane-a')).toBe(false);
-    });
-  });
 
-  it('honors an explicit baseUrl override in env()', async () => {
-    await withTmpDir(async (dir) => {
-      const registryFile = join(dir, 'ports.json');
-      const lockDir = join(dir, 'ports.lock');
-
-      const env = await acquireLaneEnvironment({
+      const custom = await acquireLaneEnvironment({
         registryFile,
         lockDir,
         worktreeId: '/wt/lane-b',
@@ -216,9 +187,8 @@ describe('acquireLaneEnvironment', () => {
         lockOpts: LOCK_OPTS,
         baseUrl: 'https://lane-b.example.test',
       });
-
-      expect(env.env().FACTORY_BASE_URL).toBe('https://lane-b.example.test');
-      await env.release();
+      expect(custom.env().FACTORY_BASE_URL).toBe('https://lane-b.example.test');
+      await custom.release();
     });
   });
 });

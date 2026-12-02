@@ -55,24 +55,15 @@ describe('resolveReviewRouting', () => {
   const route = (changes: { path: string; added: number; removed: number }[]) =>
     resolveReviewRouting({ worktree: '/w', rules, readChanges: async () => changes });
 
-  it('docs-only ⇒ A, not gated', async () => {
-    const r = await route([{ path: 'docs/guide.md', added: 2, removed: 0 }]);
-    expect(r.floor).toBe('A');
-    expect(r.gated).toBe(false);
-    expect(r.reason).toBeUndefined();
-  });
-
-  it('a workflow change ⇒ C, gated with a rule-bearing reason', async () => {
-    const r = await route([{ path: '.github/workflows/ci.yml', added: 1, removed: 0 }]);
-    expect(r.floor).toBe('C');
-    expect(r.gated).toBe(true);
-    expect(r.reason).toMatch(/^classifier:floor:C:workflows/);
-  });
-
-  it('a source change ⇒ B, gated', async () => {
-    const r = await route([{ path: 'src/x.ts', added: 1, removed: 0 }]);
-    expect(r.floor).toBe('B');
-    expect(r.gated).toBe(true);
+  it.each([
+    ['docs/guide.md', 'A', false, undefined],
+    ['.github/workflows/ci.yml', 'C', true, /^classifier:floor:C:workflows/],
+    ['src/x.ts', 'B', true, /^classifier:floor:B/],
+  ] as const)('%s ⇒ floor %s, gated %s', async (path, floor, gated, reason) => {
+    const r = await route([{ path, added: 1, removed: 0 }]);
+    expect(r).toMatchObject({ floor, gated });
+    if (reason) expect(r.reason).toMatch(reason);
+    else expect(r.reason).toBeUndefined();
   });
 
   it('a throwing reader fails closed', async () => {
@@ -135,35 +126,12 @@ describe('readReviewFloorChanges', () => {
     expect(calls).toContain('git diff --numstat --no-renames abc123');
   });
 
-  it('diffs against the merge-base of parentBaseRef and never tries origin/main (#2716)', async () => {
-    const { run, calls } = fakeRun({
-      'git rev-parse --verify --quiet slice-1': { ok: true },
-      'git merge-base slice-1 HEAD': { ok: true, stdout: 'def456\n' },
-      'git diff --numstat --no-renames def456': { ok: true, stdout: '3\t1\tsrc/b.ts\n' },
-      'git ls-files --others': { ok: true },
-    });
-    const changes = await readReviewFloorChanges('/w', { run, parentBaseRef: 'slice-1' });
-    expect(changes).toEqual([{ path: 'src/b.ts', added: 3, removed: 1 }]);
-    expect(calls).toContain('git diff --numstat --no-renames def456');
-    expect(calls.some((c) => c.includes('origin/main'))).toBe(false);
-  });
-
   it('throws when parentBaseRef does not resolve, without falling back (#2716)', async () => {
     const { run, calls } = fakeRun({
       'git rev-parse --verify --quiet origin/main': { ok: true },
     });
     await expect(readReviewFloorChanges('/w', { run, parentBaseRef: 'slice-1' })).rejects.toThrow(/does not resolve/);
     expect(calls.some((c) => c.includes('origin/main'))).toBe(false);
-  });
-
-  it('uses the ref itself when merge-base fails', async () => {
-    const { run, calls } = fakeRun({
-      'git rev-parse --verify --quiet origin/main': { ok: true },
-      'git diff --numstat --no-renames origin/main': { ok: true },
-      'git ls-files --others': { ok: true },
-    });
-    await readReviewFloorChanges('/w', { run });
-    expect(calls).toContain('git diff --numstat --no-renames origin/main');
   });
 
   it('falls back to fallbackBaseRef', async () => {
@@ -203,7 +171,7 @@ describe('readReviewFloorChanges', () => {
         ...(parent ? { parentBaseRef: ref } : {}),
       }),
     ).toEqual([{ path: 'docs/a.md', added: 1, removed: 0 }]);
-    expect(calls.filter((call) => call.includes('fallback'))).toEqual([]);
+    expect(calls.filter((call) => call.includes('fallback') || (parent && call.includes('origin/main')))).toEqual([]);
   });
 
   it('rejects an unresolved fallback ref', async () => {
@@ -296,14 +264,13 @@ describe('decideT1Sample (#1958)', () => {
     }
   });
 
-  it('never ungates a classifier:error routing', () => {
-    const errored: ReviewRouting = { floor: null, rules: [], gated: true, reason: 'classifier:error', error: 'x' };
-    expect(decideT1Sample(errored, { trustTier: 'T1', t1SampleRate: 1 }, input)).toBe(errored);
-  });
-
-  it('leaves a C floor gated with its own reason', () => {
-    const c: ReviewRouting = { floor: 'C', rules: [], gated: true, reason: 'classifier:floor:C:workflows' };
-    expect(decideT1Sample(c, { trustTier: 'T1', t1SampleRate: 1 }, input)).toBe(c);
+  it.each<[string, ReviewRouting]>([
+    ['a classifier:error routing', { floor: null, rules: [], gated: true, reason: 'classifier:error', error: 'x' }],
+    ['a C floor', { floor: 'C', rules: [], gated: true, reason: 'classifier:floor:C:workflows' }],
+    ['an ungated B floor', { floor: 'B', rules: [], gated: false }],
+    ['an already gated A floor', { floor: 'A', rules: [], gated: true, reason: 'held' }],
+  ])('returns %s untouched at T1', (_n, routing) => {
+    expect(decideT1Sample(routing, { trustTier: 'T1', t1SampleRate: 1 }, input)).toBe(routing);
   });
 });
 
@@ -341,26 +308,6 @@ describe('decideTrustTier (#1960)', () => {
     expect(out.sample).toBeUndefined();
   });
 
-  it('leaves a gated class C routing gated with no receipt', () => {
-    const cFloor: ReviewRouting = { floor: 'C', rules: [], gated: true, reason: 'classifier:floor:C:x' };
-    const out = decideTrustTier(cFloor, { trustTier: 'T2', t1SampleRate: 0 }, input);
-    expect(out).toMatchObject({ gated: true, reason: 'classifier:floor:C:x' });
-    expect(out.receipt).toBeUndefined();
-  });
-
-  it('keeps a classifier error gated with no receipt', () => {
-    const errored: ReviewRouting = {
-      floor: null,
-      rules: [],
-      gated: true,
-      reason: 'classifier:error',
-      error: 'boom',
-    };
-    const out = decideTrustTier(errored, { trustTier: 'T2', t1SampleRate: 0 }, input);
-    expect(out.gated).toBe(true);
-    expect(out.receipt).toBeUndefined();
-  });
-
   it('samples a demoted T2 like T1: held sample, no receipt', () => {
     const out = decideTrustTier(aFloor, { trustTier: 'T2', t1SampleRate: value + 0.01, demotion }, input);
     expect(out).toMatchObject({
@@ -386,17 +333,15 @@ describe('decideTrustTier (#1960)', () => {
 describe('trust routing edge cases', () => {
   const input = { repo: 'o/r', issue: 7 };
 
-  it('does not sample an ungated B floor or an already gated A floor', () => {
-    const b: ReviewRouting = { floor: 'B', rules: [], gated: false };
-    const gatedA: ReviewRouting = { floor: 'A', rules: [], gated: true, reason: 'held' };
-    expect(decideT1Sample(b, { trustTier: 'T1', t1SampleRate: 1 }, input)).toBe(b);
-    expect(decideT1Sample(gatedA, { trustTier: 'T1', t1SampleRate: 1 }, input)).toBe(gatedA);
-  });
-
   it('only issues a receipt for an ungated A floor at T2', () => {
     const a: ReviewRouting = { floor: 'A', rules: [], gated: false };
     const b: ReviewRouting = { floor: 'B', rules: [], gated: false };
     const gatedA: ReviewRouting = { floor: 'A', rules: [], gated: true, reason: 'held' };
+    const errored: ReviewRouting = { floor: null, rules: [], gated: true, reason: 'classifier:error', error: 'boom' };
+    expect(decideTrustTier(errored, { trustTier: 'T2', t1SampleRate: 0 }, input)).toEqual({
+      ...errored,
+      trustTier: { configured: 'T2', effective: 'T2' },
+    });
     expect(decideTrustTier(a, { trustTier: 'T2', t1SampleRate: 0 }, input)).toEqual({
       ...a,
       trustTier: { configured: 'T2', effective: 'T2' },

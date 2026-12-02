@@ -1,5 +1,3 @@
-// packages/core/src/queue/queue-backend-sequence.test.ts — the GitHub label/comment call sequence is unchanged by the WorkKey queue seam (#3890).
-
 import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';

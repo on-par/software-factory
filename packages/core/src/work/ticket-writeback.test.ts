@@ -10,7 +10,7 @@ import {
   ticketTrackerOf,
   type TicketWriteback,
 } from './ticket-writeback.js';
-import { isTicketKey, toWorkKey, type WorkKey } from './work-key.js';
+import { toWorkKey, type WorkKey } from './work-key.js';
 
 const ON12 = toWorkKey('ON-12');
 
@@ -36,13 +36,6 @@ describe('ticketTrackerOf / ticketKeyOf', () => {
   ] as const)('%j', (work, tracker, key) => {
     expect(ticketTrackerOf(work)).toBe(tracker);
     expect(ticketKeyOf(work)).toBe(key);
-  });
-});
-
-describe('isTicketKey', () => {
-  it('keeps numbers and upper-case keys and drops pseudo ids', () => {
-    for (const ok of ['123', 'ON-12', 'AB2-7']) expect(isTicketKey(ok)).toBe(true);
-    for (const bad of ['-', 'all', 'issue-12', 'lane-x', 'on-12', 'ON-0', 'ON-']) expect(isTicketKey(bad)).toBe(false);
   });
 });
 

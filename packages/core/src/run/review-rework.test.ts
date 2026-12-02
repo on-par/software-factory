@@ -3,21 +3,14 @@ import { join } from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { createTempDirs } from '../harness/temp-dir.js';
-import type { BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import type {
-  CheckPhaseResult,
-  checkPhase as realCheckPhase,
-  reworkWorker as realReworkWorker,
-} from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
+import type { buildPhase as realBuildPhase } from '../phases/build.js';
+import type { checkPhase as realCheckPhase, reworkWorker as realReworkWorker } from '../phases/check.js';
+import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import type { shipPhase as realShipPhase } from '../phases/ship.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import { fakeOctokit } from '../test-support/index.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
 import {
   fetchCommentFeedback,
@@ -28,6 +21,7 @@ import {
   runReviewReworkBuild,
 } from './review-rework.js';
 import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { BUILD_OK, CHECK_OK, MODELS, PLAN_OK, ROUTES, runPolicy, runRequest, WORK } from './run-test-helpers.js';
 
 const planPhase = vi.fn<typeof realPlanPhase>();
 const buildPhase = vi.fn<typeof realBuildPhase>();
@@ -41,63 +35,14 @@ const checkCalls: Parameters<typeof realCheckPhase>[0][] = [];
 const shipCalls: Parameters<typeof realShipPhase>[0][] = [];
 const apiCalls: string[] = [];
 
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-const CHECK_OK: CheckPhaseResult = {
-  passed: true,
-  summary: { failures: 0, passes: 1, skips: 0, total: 1, results: [] },
-  reworkRounds: 0,
-};
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#42',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
 const SHIP_OK = { ok: true, prNumber: 7 } as const;
 const DONE = { failovers: [], modelCompleted: true };
 const BRANCH = 'factory/42-x';
 
-const request: RunRequest = {
-  issue: 42,
-  repo: 'o/r',
-  branch: BRANCH,
-  specPath: '/tmp/wt/spec.md',
-  work: WORK,
-  startedAt: '2026-01-01T00:00:00.000Z',
-  options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-  timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-  modelPins: { sources: {} },
-  codexDisabled: false,
-  skipCI: false,
-  failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-  efficiency: { maxReworkRounds: 1, fastPath: false },
-  processGroupGraceMs: 50,
-};
+const request = runRequest({ issue: 42, branch: BRANCH, work: { ...WORK, id: 'github-issue:o/r#42' } });
 const reviewRequest: RunRequest = { ...request, reviewRework: { prNumber: 7, reviewId: 200, reviewer: 'alice' } };
 
-const ROUTES: RoutesConfig = { version: 1, routes: {} };
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {},
-  tiers: {},
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-};
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const policy = runPolicy();
 
 const tempDirs = createTempDirs();
 const breakerDir = tempDirs.makeSync('review-rework-');
@@ -224,18 +169,14 @@ describe('review rework (#3564)', () => {
     expect(shipCalls[0].branch).toBe(BRANCH);
   });
 
-  it('throws ReviewReworkError when the PR head ref is not the run branch', async () => {
-    const { octokit } = reworkOctokit({ state: 'open', head: { ref: 'other' } });
-    await expect(runReviewReworkBuild(buildOpts(octokit))).rejects.toThrow(ReviewReworkError);
+  it.each([
+    ['retargeted', { state: 'open', head: { ref: 'other' } }, ReviewReworkError],
+    ['closed', { state: 'closed', head: { ref: BRANCH } }, /closed/],
+  ])('throws and parks without running anything when the PR is %s', async (_name, pull, error) => {
+    const { octokit } = reworkOctokit(pull);
+    await expect(runReviewReworkBuild(buildOpts(octokit))).rejects.toThrow(error);
     expect(await runIssue(reviewRequest, policy, ports(octokit))).toMatchObject({ state: 'parked' });
     expect(order).toEqual([]);
-  });
-
-  it('throws when the PR is closed', async () => {
-    const { octokit } = reworkOctokit({ state: 'closed', head: { ref: BRANCH } });
-    await expect(runReviewReworkBuild(buildOpts(octokit))).rejects.toThrow(/closed/);
-    expect(await runIssue(reviewRequest, policy, ports(octokit))).toMatchObject({ state: 'parked' });
-    expect(order).not.toContain('rework');
   });
 
   it('throws when review R cannot be read', async () => {
@@ -266,10 +207,7 @@ describe('review rework (#3564)', () => {
     const empty = renderReviewFeedback({ ...base, comments: [] });
     expect(empty).toContain('(no review body)');
     expect(empty).toContain('(no inline comments)');
-    const outdated = renderReviewFeedback({
-      ...base,
-      comments: [{ path: 'a.ts', body: 'x', author: 'bob' }],
-    });
+    const outdated = renderReviewFeedback({ ...base, comments: [{ path: 'a.ts', body: 'x', author: 'bob' }] });
     expect(outdated).toContain('- a.ts (@bob):\n  x');
     const huge = renderReviewFeedback({ ...base, body: 'z'.repeat(30_000), comments: [] });
     expect(huge).toContain('… (review truncated)\n</untrusted-review-feedback>');
@@ -277,16 +215,7 @@ describe('review rework (#3564)', () => {
 
   it('uses original_line for an outdated comment and keeps GitHub order', async () => {
     const { octokit } = reworkOctokit();
-    const rework = vi.fn<typeof realReworkWorker>().mockResolvedValue({ failovers: [], modelCompleted: true });
-    const checkOpts = { log: vi.fn(), issue: 42, worktree: '/tmp/wt' } as never;
-    const { feedback } = await runReviewReworkBuild({
-      target: { prNumber: 7, reviewId: 200, reviewer: 'alice' },
-      repo: 'o/r',
-      branch: BRANCH,
-      octokit,
-      checkOpts,
-      rework,
-    });
+    const { feedback } = await runReviewReworkBuild(buildOpts(octokit));
     expect(feedback.comments.map((c) => [c.body, c.line])).toEqual([
       ['R-one', 10],
       ['R-two', 9],
@@ -371,10 +300,7 @@ describe('feedback round rework (#3910)', () => {
       summary,
     });
     expect(reworkCalls).toHaveLength(1);
-    expect(reworkCalls[0]).toMatchObject({
-      summary,
-      extraInstructions: expect.stringContaining('reviewer'),
-    });
+    expect(reworkCalls[0]).toMatchObject({ summary, extraInstructions: expect.stringContaining('reviewer') });
   });
 
   it('does nothing when no item is actionable', async () => {
@@ -388,25 +314,15 @@ describe('feedback round rework (#3910)', () => {
 
   it('fails closed when the PR is closed, and wraps a read error', async () => {
     const closed = reworkOctokit({ state: 'closed', head: { ref: BRANCH } });
-    const plan = { prNumber: 7, summary };
-    await expect(
-      runRequestedReviewRework(
-        feedbackRequest,
-        { octokit: closed.octokit, reworkWorker },
-        { log: vi.fn() } as never,
-        plan,
-      ),
-    ).rejects.toThrow(ReviewReworkError);
+    const run = (octokit: Octokit) =>
+      runRequestedReviewRework(feedbackRequest, { octokit, reworkWorker }, { log: vi.fn() } as never, {
+        prNumber: 7,
+        summary,
+      });
+    await expect(run(closed.octokit)).rejects.toThrow(ReviewReworkError);
     const broken = reworkOctokit();
     broken.getPull.mockRejectedValueOnce(new Error('Not Found'));
-    await expect(
-      runRequestedReviewRework(
-        feedbackRequest,
-        { octokit: broken.octokit, reworkWorker },
-        { log: vi.fn() } as never,
-        plan,
-      ),
-    ).rejects.toThrow('could not read');
+    await expect(run(broken.octokit)).rejects.toThrow('could not read');
     expect(order).not.toContain('rework');
   });
 

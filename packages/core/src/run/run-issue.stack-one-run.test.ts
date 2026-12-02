@@ -11,7 +11,6 @@ import {
   stackSliceBranch,
   type SlicePlan,
 } from '../readiness/slice-plan.js';
-import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
 import { fakeOctokit, stubModel } from '../test-support/index.js';
@@ -19,6 +18,7 @@ import { recordArgs } from '../test-support/recorders.js';
 import type { RunOutcome } from './outcome.js';
 import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
+import { stubPorts } from './run-issue-test-helpers.js';
 import { runIssue, type RunRequest } from './run-issue.js';
 import { runStack } from './stack-engine.js';
 
@@ -140,7 +140,6 @@ describe('run-issue --stack through the real slice gate, faking only GitHub, the
         runtime: 'auto',
         network: { allow: [] },
         resources: { cpuMs: 0, memMb: 0 },
-        docker: { rolloutPercent: 0 },
       },
       budget: {},
       effective: {} as RunPolicy['effective'],
@@ -150,13 +149,11 @@ describe('run-issue --stack through the real slice gate, faking only GitHub, the
     const shipPhase = vi.fn(async () => ({ ok: true, prNumber: ++pr }));
     let head = 0;
     const readWorktreeHead = vi.fn(async (_worktree: string) => `head-${++head}`);
-    const ports = {
+    const ports = stubPorts({
       router: new ModelRouter(models, routes, false, executor),
       octokit: github.octokit,
       workspace: { path: breakerDir, dispose: async () => {} } as Workspace,
       events: () => vi.fn(),
-      breaker: new ProviderBreaker(join(breakerDir, 'breaker.json')),
-      resolveConstitution: () => null,
       buildPhase: vi.fn(async () => ({ ok: true, model: 'm', route: 'codex' as const })),
       checkPhase: vi.fn(async () => ({
         passed: true,
@@ -166,7 +163,7 @@ describe('run-issue --stack through the real slice gate, faking only GitHub, the
       shipPhase: shipPhase as never,
       createSliceBranch,
       readWorktreeHead,
-    };
+    });
     const outcomes: RunOutcome[] = [];
 
     const result = await runStack(

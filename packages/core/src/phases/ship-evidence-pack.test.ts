@@ -34,67 +34,54 @@ function remoteHeadStub(command: string): { stdout: string } | undefined {
   return undefined;
 }
 
+const run = async (command: string) => {
+  const remote = remoteHeadStub(command);
+  if (remote) return remote;
+  if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
+  if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
+  if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
+  return { stdout: '' };
+};
+
+async function ship(
+  octokit: ReturnType<typeof createOctokit>['octokit'],
+  extra: Partial<Parameters<typeof shipPhase>[0]> = {},
+) {
+  const logs: Array<[string, string]> = [];
+  const result = await shipPhase({
+    issue: workKeyFromIssue(23),
+    repo: 'on-par/software-factory',
+    worktree: '/repo-factory-23',
+    branch: 'ship-it/23-self-heal',
+    octokit: octokit as any,
+    watchCI: false,
+    log: (type, msg) => logs.push([type, msg]),
+    run,
+    ...extra,
+  });
+  return { result, logs };
+}
+
 describe('shipPhase evidence pack', () => {
   it('posts no evidence pack comment unless opted in', async () => {
     const { octokit, calls } = createOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-    });
-
+    const { result, logs } = await ship(octokit);
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(calls).not.toContainEqual(['issues.createComment', expect.anything()]);
     expect(logs.some(([type]) => type === 'evidence')).toBe(false);
   });
 
-  it('posts an evidence pack comment when opted in and logs evidence', async () => {
+  it('posts an evidence pack comment with rework rounds when opted in and logs evidence (AC-2)', async () => {
     const { octokit, calls } = createOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-    const checkSummary = { failures: 0, passes: 3, skips: 0, total: 3, results: [] };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
+    const { result, logs } = await ship(octokit, {
       evidenceComment: true,
-      checkSummary,
-      reworkRounds: 1,
+      checkSummary: { failures: 0, passes: 3, skips: 0, total: 3, results: [] },
+      reworkRounds: 2,
       specPath: '/nonexistent/spec.md',
       eventsFile: '/nonexistent/events.ndjson',
       startedAt: new Date().toISOString(),
       logsDir: '/nonexistent/logs',
     });
-
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(calls).toContainEqual([
       'issues.createComment',
@@ -102,44 +89,10 @@ describe('shipPhase evidence pack', () => {
         owner: 'on-par',
         repo: 'software-factory',
         issue_number: 123,
-        body: expect.stringContaining('Evidence pack'),
+        body: expect.stringMatching(/Evidence pack[\s\S]*Rework rounds: 2/),
       }),
     ]);
     expect(logs).toContainEqual(['evidence', 'posted evidence pack to PR #123']);
-  });
-
-  it('includes rework rounds in the posted comment body (AC-2)', async () => {
-    const { octokit, calls } = createOctokit();
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-    const checkSummary = { failures: 0, passes: 3, skips: 0, total: 3, results: [] };
-
-    await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-      evidenceComment: true,
-      checkSummary,
-      reworkRounds: 2,
-    });
-
-    expect(calls).toContainEqual([
-      'issues.createComment',
-      expect.objectContaining({ body: expect.stringContaining('Rework rounds: 2') }),
-    ]);
   });
 
   it('never blocks the ship when posting the evidence pack throws', async () => {
@@ -148,29 +101,7 @@ describe('shipPhase evidence pack', () => {
       calls.push(['issues.createComment', args]);
       throw new Error('comment failed');
     };
-    const logs: Array<[string, string]> = [];
-    const run = async (command: string) => {
-      const remote = remoteHeadStub(command);
-      if (remote) return remote;
-      if (command === 'git status --porcelain') return { stdout: '' };
-      if (command === 'git rev-list --count origin/main..HEAD') return { stdout: '1\n' };
-      if (command === 'git diff --quiet origin/main..HEAD') throw new Error('trees differ');
-      if (command === 'git diff --stat origin/main...HEAD') return { stdout: ' ship.ts | 12 ++++++++++++\n' };
-      return { stdout: '' };
-    };
-
-    const result = await shipPhase({
-      issue: workKeyFromIssue(23),
-      repo: 'on-par/software-factory',
-      worktree: '/repo-factory-23',
-      branch: 'ship-it/23-self-heal',
-      octokit: octokit as any,
-      watchCI: false,
-      log: (type, msg) => logs.push([type, msg]),
-      run,
-      evidenceComment: true,
-    });
-
+    const { result, logs } = await ship(octokit, { evidenceComment: true });
     expect(result).toEqual({ ok: true, prNumber: 123 });
     expect(calls).toContainEqual(['issues.createComment', expect.anything()]);
     expect(logs).toContainEqual(['ready', 'PR #123 ready for review']);

@@ -258,7 +258,7 @@ describe('laneStatusOf', () => {
 // Regression (#663): 'ci-failed' is a real ParkReason emitted when CI fails on land,
 // but was absent from every downstream classification set — logged at info instead of
 // error, rendered as a dim "other" TUI line, left the lane 'running', and invisible to
-// human-intervention KPIs. EVENT_TRAITS is now the single source of truth all of that
+// human-intervention metrics. EVENT_TRAITS is now the single source of truth all of that
 // reads from, so this one entry fixes every consumer at once.
 describe('ci-failed classification (#663 regression)', () => {
   it('is error severity, park-ish, terminal, and marks the lane failed', () => {
@@ -315,10 +315,10 @@ describe('size-gate-sliced classification (ADR-0147)', () => {
 });
 
 // A run refused before any resource was committed because the target issue was already
-// closed (#681) is a clean terminal outcome, not a park — human-intervention KPIs must
+// closed (#681) is a clean terminal outcome, not a park — human-intervention metrics must
 // never count it, and isParkKind must agree.
 // Phase/checker timing events (#1321) are inert bookkeeping — info severity,
-// never a park or terminal outcome, so they cannot affect KPI accounting.
+// never a park or terminal outcome, so they cannot affect park accounting.
 describe('phase/checker timing event classification (#1321)', () => {
   it('is info severity, not park, not terminal for all four new kinds', () => {
     for (const kind of ['phase_started', 'phase_completed', 'checker_started', 'checker_completed'] as const) {

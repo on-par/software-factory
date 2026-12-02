@@ -9,7 +9,15 @@ section to `## X.Y.Z - date`. See
 
 ### Changed
 
+- doctor: `factory doctor` drops its niche probes: the Linear tracker and project-mapping rows, the `clock skew` row (and `clockSkewMs` in `--json`), the failover-provider refusal rows, the Codex sandbox note on `codex installed`, and the live `opencode auth (live)` probe under `--probe-inference`, which now runs only the `claude -p` probes. The Linear queue backend, the stale-claim reaper's clock-skew guard and the OpenCode and Codex harnesses are unchanged
 - agents: the experimental `copilot-cli` harness's JSON parser, activity events and error map now follow Copilot CLI 1.0.114's documented session events. They are tested against synthetic fixtures but not yet checked against a live run. A tool call denied without containment now goes back to the agent: a run that still ends with a non-empty final message and exit 0 keeps its result and logs the denial, and only an empty final message fails as `permission_denied`. The harness never passes `--trust-folder` (#4330)
+
+### Removed
+
+- kpis: health KPIs are removed: `factory kpis` (and `--json`, with `kpis.schema.json`), the end-of-run KPI snapshot and `.factory/state/kpi-history.jsonl`, KPI trend and drift reports, the KPI lines in `factory status --kpis` (it now shows only the effective config), the TUI Health tab's merge/rework/stuck/cost headline, full KPI lines and `w` window toggle, and the `@on-par/factory-core/kpis` subpath export. Classifier outcomes and trust-tier demotions are still recorded, now by `factory run` after a run that opens or merges a PR (`trust-sweep` event); the PR sweep cache moves to `.factory/state/pr-sweep-cache.json`. The `kpis.defectWindowDays` config key still sets the post-merge defect window.
+- local-small: the stepwise/overnight local-small runner is removed: `factory local-small-dry-run`, `factory local-small-overnight` (and its `overnight-*` events), `npm run local-small-scoreboard` and `evals/local-small/`. Local-small model routing in BUILD and the `local-small-first-green` golden eval case are unchanged.
+- usage: the usage watchdog and usage tracking are gone. `factory usage` (and `--json`), the subscription and list-price usage readers, the lane STOP at a usage cap, `factory supervise`'s usage resume gate and `--now`, the `--usage-watch`/`--no-usage-watch`/`--usage-threshold`/`--usage-poll` flags on `run` and `supervise`, the `FACTORY_USAGE_CAP`/`FACTORY_STOP_AT`/`FACTORY_RESUME_AT`/`FACTORY_USAGE_POLL`/`FACTORY_USAGE_WATCH`/`FACTORY_USAGE_ESTIMATOR` variables and the `budget.capUsd`/`budget.watchdog` (v1 `usage`) config keys are removed. An old config that still sets those keys loads with a warning to delete them. Provider failover on rate-limit and usage-cap errors, `factory cost` and `budget.perIssueCapUsd` are unchanged
+- sandbox: the docker-sandbox A/B experiment is removed: `npm run sandbox-ab-report`, the deterministic lane-hash cohort and the `sandbox.docker.rolloutPercent` key (now ignored). `sandbox.runtime: docker-sandbox` and the rest of the sandbox are unchanged
 
 ## 0.9.50 - 2026-11-25
 

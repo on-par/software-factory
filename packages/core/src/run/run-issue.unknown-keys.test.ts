@@ -5,60 +5,23 @@ import { createTempDirs } from '@on-par/factory-core/testing';
 import type { Octokit } from '@octokit/rest';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import type { buildPhase as realBuildPhase } from '../phases/build.js';
 import type { checkPhase as realCheckPhase } from '../phases/check.js';
 import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import type { shipPhase as realShipPhase } from '../phases/ship.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { ModelRouter } from '../router/index.js';
-import type { WorkRequest } from '../work/index.js';
-import type { RunPolicy } from './policy.js';
-import type { Workspace } from './ports.js';
 import { recordArgs } from '../test-support/recorders.js';
+import {
+  breakerPath,
+  COMMAND_MODELS as MODELS,
+  COMMAND_ROUTES as ROUTES,
+  runPolicy,
+  WORK,
+} from './run-issue-test-helpers.js';
 import { runIssue, type RunRequest } from './run-issue.js';
 
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-
-const ROUTES: RoutesConfig = {
-  version: 1,
-  routes: {
-    build_claude: { tier: 'worker', description: 'stub', requires: 'claude' },
-    build_codex: { tier: 'worker', description: 'stub', requires: 'codex' },
-    build_command: { tier: 'worker', description: 'stub', requires: 'command' },
-  },
-};
-
-const MODELS: ModelsConfig = {
-  version: 1,
-  models: {
-    'my-model': {
-      provider: 'custom',
-      tier: 'worker',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-      harness: 'my-agent',
-    },
-  },
-  tiers: { worker: ['my-model'] },
-  failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-  routingRules: {},
-  harnesses: {
-    'my-agent': { command: 'my-agent {model}', prompt: 'stdin', output: 'stdout', agentic: true, usage: 'none' },
-  },
-};
-
 const dirs = createTempDirs();
-const breakerDir = dirs.makeSync('run-issue-unknown-keys-');
 afterAll(() => dirs.cleanup());
 
 const baseRequest: RunRequest = {
@@ -78,19 +41,7 @@ const baseRequest: RunRequest = {
   processGroupGraceMs: 50,
 };
 
-const policy: RunPolicy = {
-  models: MODELS,
-  routes: ROUTES,
-  sandbox: {
-    enabled: false,
-    runtime: 'auto',
-    network: { allow: [] },
-    resources: { cpuMs: 0, memMb: 0 },
-    docker: { rolloutPercent: 0 },
-  },
-  budget: {},
-  effective: {} as RunPolicy['effective'],
-};
+const policy = runPolicy({ models: MODELS, routes: ROUTES });
 
 describe('runIssue unknown config keys (#3568)', () => {
   async function eventsFor(config: string): Promise<Array<[string, string]>> {
@@ -107,9 +58,9 @@ describe('runIssue unknown config keys (#3568)', () => {
     await runIssue({ ...baseRequest, repoConfigFile: { absPath, relPath: '.factory/config.yaml' } }, policy, {
       router: new ModelRouter(MODELS, ROUTES),
       octokit: {} as Octokit,
-      workspace: { path: '/tmp/wt', dispose: async () => {} } as Workspace,
+      workspace: { path: '/tmp/wt', dispose: async () => {} },
       events: () => (t, m) => events.push([t, m]),
-      breaker: new ProviderBreaker(join(breakerDir, 'breaker.json')),
+      breaker: new ProviderBreaker(breakerPath()),
       resolveConstitution: () => null,
       planPhase: plan.fn,
       buildPhase: vi

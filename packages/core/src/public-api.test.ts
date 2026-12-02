@@ -4,12 +4,10 @@ import { describe, expect, it } from 'vitest';
 import * as publicApi from './index.js';
 import { SIZE_GATE_MODES } from './index.js';
 import * as internalApi from './internal.js';
-import * as kpisApi from './kpis-entry.js';
 import * as testingApi from './testing.js';
 import {
   DEPRECATED_PUBLIC_API_KEYS,
   ITERATE_INTERNAL_KEYS,
-  KPIS_API_KEYS,
   LAND_DEFERRED_INTERNAL_KEYS,
   TESTING_API_KEYS,
   WORK_KEY_API_KEYS,
@@ -50,10 +48,7 @@ const PUBLIC_API_KEYS = [
   'resolveEfficiencyPolicy',
   'resolveLaneBreakerThreshold',
   'decideBuildRoute',
-  'resolveEffectiveBuildRoute',
   'resolveEffectiveModelPins',
-  'resolveUsageCap',
-  'resolveWatchdogPolicy',
   'routeForBuildModel',
   'isSafePolicyFieldId',
   'policyConfirmationFor',
@@ -207,29 +202,21 @@ const PUBLIC_API_KEYS = [
   // Reports
   'BENCHMARK_MANIFEST_VERSION',
   'buildBenchmarkManifest',
-  'computeSandboxAbReport',
-  'DOCKER_SANDBOX_RUNTIME',
   'gatherEvidencePack',
   'InvalidArtifactsDirError',
   'readIssueEvents',
-  'recommendSandboxAb',
   'renderEvidencePack',
   'renderLocalRunReport',
-  'renderSandboxAbReport',
   'resolveArtifactsDir',
   'writeBenchmarkArtifacts',
   'writeLocalRunReport',
   'aggregateShipPhaseBreakdown',
   'renderShipPhaseBreakdown',
-  // KPIs
-  'appendKpiHistoryLine',
-  'computeHealthKpis',
-  'computeKpiDrift',
+  // Trust outcomes
   'DEFAULT_DEFECT_WINDOW_DAYS',
   'detectPostMergeDefects',
   'fetchDefectSources',
   'fetchHumanEventSources',
-  'formatKpiLines',
   'hasUnresolvedPark',
   'HUMAN_EVENT_TYPES',
   'isDefectWindowClosed',
@@ -237,26 +224,18 @@ const PUBLIC_API_KEYS = [
   'classifierOutcomeBucket',
   'formatClassifierReport',
   'joinClassifierOutcomes',
-  'KPI_DRIFT_THRESHOLD_RATIO',
-  'KPI_DRIFT_WINDOW_SIZE',
-  'kpiBranchPrefixes',
-  'kpisToHistoryRecord',
+  'factoryPrBranchPrefixes',
   'mergeClassifierOutcomes',
   'mergedPrRefs',
   'parseClassifierOutcomes',
   'summarizeClassifierOutcomes',
-  'parseKpiHistory',
   'reconstructHumanEvents',
-  'reconstructKpiEvents',
-  'renderKpiDriftLine',
-  'renderKpiReport',
-  'renderKpiTrend',
+  'reconstructWithHumanEvents',
   // Ingest
   'issueFromFactoryBranch',
   'runAutoIngest',
   // Eval
   'appendHistoryLine',
-  'buildLocalSmallScoreboard',
   'compareReadinessToBaseline',
   'compareToBaseline',
   'formatRegressionIssue',
@@ -267,7 +246,6 @@ const PUBLIC_API_KEYS = [
   'readinessStubSteps',
   'REGRESSION_ISSUE_MARKER',
   'REGRESSION_ISSUE_TITLE',
-  'renderLocalSmallScoreboardMarkdown',
   'renderTrend',
   'runEval',
   'runReadinessEval',
@@ -277,12 +255,7 @@ const PUBLIC_API_KEYS = [
   'createLogger', // Logger
   'aggregateCosts',
   'formatCostTotal',
-  'estimateTrailingSpend',
-  'formatUsageReport',
   'readCostsFile',
-  'readUsage',
-  'watchUsage',
-  'fetchSubscriptionUsage',
 ];
 const JOB_KEYS = 'resolveHostMaxAgentJobs hostAgentJobsDir withHostAgentJobLease'.split(' ');
 const TAIL =
@@ -297,7 +270,7 @@ const POLICY =
   'isEgressEnforced describeDraftPrPolicy resolveDraftPrPolicy resolveConfiguredWritablePaths resolveRunMaxLanes'.split(
     ' ',
   ); // #2215, #3449, #3454, #3958
-const PO2 = 'OPENCODE_GO_DEFAULT_MODEL filterRefusedProviders sweepOrphanDrafts'.split(' '); // #3335, #1623
+const PO2 = 'filterRefusedProviders sweepOrphanDrafts'.split(' '); // #3335, #1623
 const GATE = ['allProvidersDown', 'stageBlocked', 'TIMED_BREAKER_REASONS']; // #3226
 const OTLP_SESSION = 'flushCommandOutputExports withCommandOutputExport runVerificationCommand'.split(' '); // #3996
 const EXTRA_INTERNAL_KEYS = [
@@ -338,7 +311,6 @@ const INTERNAL_API_KEYS = [
   'LINEAR_API_KEY_ENV',
   'createLinearQueueGraphqlClient', // #3918
   'resolveLinearProjectForRepo', // #3918
-  'probeLinearSetup',
   'resolveTrackerConfig',
   ...'allowScopedMerge installGitHubScopeGuard phaseHolderOf PhaseCredentialHolder'.split(' '),
   ...'createGitHubCredentialBroker resolveGitHubCredentialSource resolveGitHubCredentialsConfig'.split(' '),
@@ -363,7 +335,6 @@ const INTERNAL_API_KEYS = [
   'codexChatgptSessionState',
   'hasClaudeLoginEvidence',
   // #3214
-  'detectClaudePlan',
   'meteredPrimaryRouteWarnings',
   'providerPlan',
   'claudeStoredSessionState',
@@ -469,7 +440,7 @@ const INTERNAL_API_KEYS = [
   'resolveEffectiveConfig',
   'resolveExperimental',
   'resolveLocalOnly',
-  ...'resolveHostMaxBuilds resolveQueueClaimSettleMs resolveLaneDiscoveryIntervalMs evaluateRisk decideRiskMerge RISK_HIGH_LABEL DEFAULT_MAX_CLOCK_SKEW_MS measureGithubClockSkew resolveQueueMaxClockSkewMs'.split(
+  ...'resolveHostMaxBuilds resolveQueueClaimSettleMs resolveLaneDiscoveryIntervalMs evaluateRisk decideRiskMerge RISK_HIGH_LABEL DEFAULT_MAX_CLOCK_SKEW_MS resolveQueueMaxClockSkewMs'.split(
     ' ',
   ), // #3380, #3381, #3149
   ...'listPrChangedFiles publishRiskReceipt'.split(' '), // #3386
@@ -489,10 +460,7 @@ const INTERNAL_API_KEYS = [
   ...'renderConfigExample resolveT1SampleRate'.split(' '),
   // Design artifact (#422)
   // Concrete coding harnesses
-  'classifyFailure',
   'runHarnessCheck',
-  'classifyOpenCodeErrorType',
-  'parseOpenCodeJson',
   // Hosted execution: Docker container engine adapter (#899)
   'createDockerEngine',
   // Hosted execution: orphan sf-job-* container scan + reap (#1527)
@@ -504,12 +472,9 @@ const INTERNAL_API_KEYS = [
   'normalizeTriageQueue',
   'parseOpenPrIssues',
   'parseTriageCandidates',
-  // Rate-limit-aware incremental KPI sweep
+  // Rate-limit-aware incremental PR sweep
   'fetchHumanEventSourcesCached',
   'runProducedPrOrMerge',
-  // Local-small harness
-  'createLocalSmallDryRun',
-  'runOvernightQueue',
   'REPO_CONFIG_YAML_HEADER',
   'migrateRepoConfigToYaml',
   'setRepoConfigValue',
@@ -519,8 +484,6 @@ const INTERNAL_API_KEYS = [
   // Eval internals
   'median',
   // Usage internals
-  'TRAILING_WINDOW_MS',
-  'resolveRunUsageHarness',
   // Daemon repo registry (#781)
   'defaultRegistryPath',
   'listRepos',
@@ -680,7 +643,6 @@ describe('public API surface (ADR-0004)', () => {
       'shellEscape',
       'withGitLock',
       'buildPlanPrompt',
-      'createLocalSmallDryRun',
       'judgeSpec',
     ]) {
       expect(Object.keys(publicApi)).not.toContain(key);
@@ -690,14 +652,10 @@ describe('public API surface (ADR-0004)', () => {
     expect(Object.keys(internalApi).sort()).toEqual([...INTERNAL_API_KEYS, ...EXTRA_INTERNAL_KEYS].sort());
     expect(Object.keys(testingApi).sort()).toEqual([...TESTING_API_KEYS, 'createTempDirs', 'withTempDir'].sort());
   });
-  it('./kpis exposes exactly the documented KPI subset, and nothing beyond the root API', () => {
-    expect(Object.keys(kpisApi).sort()).toEqual([...KPIS_API_KEYS].sort());
-    for (const key of KPIS_API_KEYS) expect(Object.keys(publicApi)).toContain(key);
-  });
-  it('package.json declares exactly the four documented entry points', () => {
+  it('package.json declares exactly the three documented entry points', () => {
     const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { exports: Record<string, Record<string, string>> };
-    expect(Object.keys(pkg.exports).sort()).toEqual(['.', './internal', './kpis', './testing'].sort());
+    expect(Object.keys(pkg.exports).sort()).toEqual(['.', './internal', './testing'].sort());
     for (const entry of Object.values(pkg.exports))
       expect(Object.keys(entry).sort()).toEqual(['development', 'import', 'types']);
   });

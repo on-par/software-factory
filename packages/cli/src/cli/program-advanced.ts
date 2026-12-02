@@ -10,26 +10,6 @@ import { cmdSelfUpdateApply } from './self-update-apply.js';
 
 export function registerAdvancedCommands(program: Command, handlers: ProgramHandlers, deps: CliDeps): void {
   program
-    .command('local-small-dry-run <issue>')
-    .description('Create a bounded local-small step plan and first context pack without changing source files')
-    .option('--spec <path>', 'Frozen spec path; defaults to .factory/plans/issue-<n>.md')
-    .option('--output <path>', 'Artifact directory; defaults to .factory/local-small/issue-<n>')
-    .action(async (issueNum, opts) => {
-      await handlers.cmdLocalSmallDryRun(handlers.parseIssueArg(issueNum), opts);
-    });
-
-  program
-    .command('local-small-overnight')
-    .description(
-      'Process a curated local-small queue one issue at a time: review-only PRs, never merges, parks on ambiguity',
-    )
-    .option('--queue <path>', 'Curated queue file; defaults to .factory/local-small/overnight-queue')
-    .option('--state <path>', 'Resume-state file; defaults to .factory/local-small/overnight-state.json')
-    .action(async (opts) => {
-      await handlers.cmdLocalSmallOvernight(opts);
-    });
-
-  program
     .command('proxy')
     .description('Run the opt-in lane reverse proxy in the foreground (run and supervise start it themselves)')
     .action(handlers.cmdProxy);

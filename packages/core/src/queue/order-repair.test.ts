@@ -1,5 +1,3 @@
-// packages/core/src/queue/order-repair.test.ts — enqueue converges under concurrent hosts: one order label per issue, unique lane positions (#3147).
-
 import { describe, expect, it } from 'vitest';
 
 import { createEnqueuers } from './github-queue-enqueue.js';
@@ -14,7 +12,6 @@ const ORDER = 'factory:order:';
 const orders = (labels: readonly string[]): string[] => labels.filter((l) => l.startsWith(ORDER));
 const positionOf = (labels: readonly string[]): number => Number(orders(labels)[0]?.slice(ORDER.length));
 
-/** In-memory client. Every call first awaits `gate(actor)`, so a test decides who runs next. */
 function fakeGitHub(initial: Array<[number, string[]]>, gate: (actor: string) => Promise<void> = async () => {}) {
   const state = new Map<number, string[]>(initial.map(([n, l]) => [n, [...l]]));
   const clientFor = (actor: string): QueueGitHubClient => ({
@@ -51,7 +48,6 @@ function fakeGitHub(initial: Array<[number, string[]]>, gate: (actor: string) =>
   return { state, clientFor };
 }
 
-/** Deterministic scheduler: each pending client call is released in the order `choices` names the actor. */
 function scheduler(choices: readonly string[]) {
   const pending: Array<{ actor: string; release: () => void }> = [];
   let step = 0;
@@ -129,7 +125,7 @@ describe('concurrent unpark', () => {
       let finished = 0;
       const run = (actor: string) =>
         runUnpark({ ...base, client: gh.clientFor(actor), issue: 7 })
-          .catch(() => undefined) // the loser may fail (not-parked) or find the label already gone
+          .catch(() => undefined)
           .finally(() => finished++);
       const both = Promise.all([run('A'), run('B')]);
       await sched.drive(() => finished === 2);
@@ -162,7 +158,7 @@ describe('dedupeOrderLabels', () => {
     const client = gh.clientFor('A');
     const removeLabel = client.removeLabel;
     client.removeLabel = async (input) => {
-      await removeLabel(input); // the other host got there first
+      await removeLabel(input);
       await removeLabel(input);
     };
     expect(await dedupeOrderLabels(client, 'o', 'r', 5)).toBe(1);
@@ -214,7 +210,7 @@ describe('repairOrderCollision', () => {
   it(`stops after ${MAX_ORDER_REPAIR_ATTEMPTS} attempts and reports the collision as exhausted`, async () => {
     const gh = fakeGitHub(lane([3, [`${ORDER}1`]], [9, [`${ORDER}1`]]));
     const client = gh.clientFor('A');
-    // Another host keeps landing on whatever position issue 9 just moved to.
+
     const addLabels = client.addLabels;
     client.addLabels = async (input) => {
       await addLabels(input);

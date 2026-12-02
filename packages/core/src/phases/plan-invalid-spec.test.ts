@@ -3,33 +3,14 @@ import { rm } from 'node:fs/promises';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import { stubModel, stubModelsConfig } from '../test-support/index.js';
+import type { RoutesConfig } from '../config/index.js';
 import { parseDesignArtifact } from '../design/index.js';
 import { publishParkComment } from '../run/park-comment.js';
 import { runPlanOutputs } from './plan-test-helpers.js';
 import { workKeyFromIssue } from '../work/work-key.js';
 
-const models: ModelsConfig = {
-  version: 1,
-  models: {
-    'stub-model': {
-      provider: 'custom',
-      tier: 'boss',
-      costPerMtokInput: 0,
-      costPerMtokOutput: 0,
-      contextWindow: 1000,
-      capabilities: [],
-      envKey: null,
-    },
-  },
-  tiers: { boss: ['stub-model'] },
-  failover: {
-    triggers: ['rate_limit', 'unavailable', 'auth'],
-    maxRetries: 2,
-    cooldownMs: 0,
-  },
-  routingRules: {},
-};
+const models = stubModelsConfig({ 'stub-model': stubModel() }, { boss: ['stub-model'] });
 
 const routes: RoutesConfig = {
   version: 1,

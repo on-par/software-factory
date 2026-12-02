@@ -49,12 +49,16 @@ describe('pr run state', () => {
   it('encode then decode round-trips every resumable field', () => {
     const decoded = decodePrRunState(encodePrRunState(state()), key);
     expect(decoded).toEqual({ ok: true, state: state() });
+    expect(decodePrRunState('hello', key)).toBeNull();
   });
 
-  it('ignores a state block posted by another user and reports untrusted-author', () => {
+  it.each([
+    ['another user', 99, ME, 'untrusted-author'],
+    ['an unavailable identity', SELF, undefined, 'identity-unavailable'],
+  ] as const)('ignores a state block under %s and reports %s', (_name, authorId, self, reason) => {
     const body = encodePrRunState(state());
-    const out = selectTrustedPrRunState([{ id: 1, authorId: 99, body }], ME, key);
-    expect(out).toEqual({ status: 'none', ignored: [{ commentId: 1, reason: 'untrusted-author' }] });
+    const out = selectTrustedPrRunState([{ id: 1, authorId, body }], self, key);
+    expect(out).toEqual({ status: 'none', ignored: [{ commentId: 1, reason }] });
   });
 
   it('ignores a block whose payload was edited and reports digest-mismatch', () => {
@@ -101,23 +105,6 @@ describe('pr run state', () => {
     expect(decodePrRunState(forged, key)).toEqual({ ok: false, reason: 'malformed' });
   });
 
-  it('reconcile takes draftReason from the later side', () => {
-    const local = state({ updatedAt: '2026-11-04T01:00:00.000Z' });
-    const remote = state({ draftReason: 'ci-pending', updatedAt: '2026-11-04T02:00:00.000Z' });
-    expect(reconcilePrRunState(local, remote)?.draftReason).toBe('ci-pending');
-    expect(reconcilePrRunState(remote, local)?.draftReason).toBe('ci-pending');
-  });
-
-  it('returns null for a body with no marker', () => {
-    expect(decodePrRunState('hello', key)).toBeNull();
-  });
-
-  it('ignores all state when the authenticated identity is unavailable', () => {
-    const body = encodePrRunState(state());
-    const out = selectTrustedPrRunState([{ id: 1, authorId: SELF, body }], undefined, key);
-    expect(out).toEqual({ status: 'none', ignored: [{ commentId: 1, reason: 'identity-unavailable' }] });
-  });
-
   it('the lowest-id trusted block wins', () => {
     const first = encodePrRunState(state({ prNumber: 1 }));
     const second = encodePrRunState(state({ prNumber: 2 }));
@@ -133,10 +120,14 @@ describe('pr run state', () => {
     expect(out).toMatchObject({ status: 'found', commentId: 10, state: { prNumber: 1 } });
   });
 
-  it('reconcile takes the remote state when local is missing', () => {
+  it('reconcile takes the present side when one is missing, and draftReason from the later side', () => {
     expect(reconcilePrRunState(null, state())).toEqual(state());
     expect(reconcilePrRunState(state(), null)).toEqual(state());
     expect(reconcilePrRunState(null, null)).toBeNull();
+    const local = state({ updatedAt: '2026-11-04T01:00:00.000Z' });
+    const remote = state({ draftReason: 'ci-pending', updatedAt: '2026-11-04T02:00:00.000Z' });
+    expect(reconcilePrRunState(local, remote)?.draftReason).toBe('ci-pending');
+    expect(reconcilePrRunState(remote, local)?.draftReason).toBe('ci-pending');
   });
 
   it('reconcile keeps the max counters and the union of handled ids', () => {

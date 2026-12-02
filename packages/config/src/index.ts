@@ -24,7 +24,6 @@ export function resolveConfigPath(filename: string): string {
 export const constitutionsDir = resolveConfigPath('constitutions');
 
 export {
-  defaultBudget,
   defaultEvidenceCaps,
   defaultFactoryConfig,
   defaultLaneBreakerThreshold,

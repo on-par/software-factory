@@ -7,20 +7,19 @@ import type { Octokit } from '@octokit/rest';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
-import { type BuildResult, buildPhase as realBuildPhase } from '../phases/build.js';
-import { type CheckPhaseResult, type checkPhase as realCheckPhase, reworkWorker } from '../phases/check.js';
-import type { PlanResult, planPhase as realPlanPhase } from '../phases/plan.js';
+import { buildPhase as realBuildPhase } from '../phases/build.js';
+import { type checkPhase as realCheckPhase, reworkWorker } from '../phases/check.js';
+import type { planPhase as realPlanPhase } from '../phases/plan.js';
 import type { ShipResult, shipPhase as realShipPhase } from '../phases/ship.js';
 import { createTempDirs } from '../harness/temp-dir.js';
 import { ProviderBreaker } from '../router/breaker.js';
 import { type ModelExecutorContext, ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
-import type { CheckSummary } from '../types/index.js';
 import { readWorktreeKeeps } from '../utils/worktree-keeps.js';
-import type { WorkRequest } from '../work/index.js';
 import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
 import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { BUILD_OK, CHECK_OK, MODELS, PLAN_OK, ROUTES, runPolicy, runRequest } from './run-test-helpers.js';
 import { recordArgs } from '../test-support/recorders.js';
 
 const planPhase = vi.fn<typeof realPlanPhase>();
@@ -28,19 +27,7 @@ const buildPhase = vi.fn<typeof realBuildPhase>();
 const checkPhase = vi.fn<typeof realCheckPhase>();
 const shipPhase = vi.fn<typeof realShipPhase>();
 
-const PLAN_OK: PlanResult = { ok: true, route: 'codex', specPath: '/tmp/wt/spec.md', model: 'm', designArtifact: null };
-const BUILD_OK: BuildResult = { ok: true, model: 'm', route: 'codex' };
-const SUMMARY: CheckSummary = { failures: 0, passes: 1, skips: 0, total: 1, results: [] };
-const CHECK_OK: CheckPhaseResult = { passed: true, summary: SUMMARY, reworkRounds: 0 };
 const SHIP_OK: ShipResult = { ok: true, prNumber: 42 };
-const WORK: WorkRequest = {
-  id: 'github-issue:o/r#1',
-  kind: 'github-issue',
-  title: 'Fix the thing',
-  brief: 'do the thing',
-  acceptanceCriteria: [],
-};
-const ROUTES: RoutesConfig = { version: 1, routes: {} };
 
 const dirs = createTempDirs();
 const tmp = dirs.makeSync('budget-stop-');
@@ -50,60 +37,14 @@ let spend = 1.21;
 
 function request(): RunRequest {
   counter += 1;
-  return {
-    issue: 3320,
-    repo: 'o/r',
-    branch: 'issue-3320-x',
-    specPath: '/tmp/wt/spec.md',
-    work: WORK,
-    startedAt: '2026-01-01T00:00:00.000Z',
-    options: { interactive: false, autoRework: true, approvePlan: false, sandboxDisabled: false },
-    timeouts: { plan: 60, build: 60, check: 60, approval: 60, tests: 60 },
-    modelPins: { sources: {} },
-    codexDisabled: false,
-    skipCI: false,
-    failover: { enabled: false, cooldownMs: 60_000, fallbackModel: 'claude-sonnet-5' },
-    efficiency: { maxReworkRounds: 1, fastPath: false },
-    processGroupGraceMs: 50,
-    worktreeKeepsPath: join(tmp, `keeps-${counter}.json`),
-  };
+  return runRequest({ issue: 3320, branch: 'issue-3320-x', worktreeKeepsPath: join(tmp, `keeps-${counter}.json`) });
 }
 
-function policy(budget: RunPolicy['budget']): RunPolicy {
-  return {
-    models: {
-      version: 1,
-      models: {},
-      tiers: {},
-      failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-      routingRules: {},
-    },
-    routes: ROUTES,
-    sandbox: {
-      enabled: false,
-      runtime: 'auto',
-      codexFullAccessTasks: [],
-      network: { allow: [] },
-      resources: { cpuMs: 0, memMb: 0 },
-      docker: { rolloutPercent: 0 },
-    },
-    budget,
-    effective: {} as RunPolicy['effective'],
-  };
-}
+const policy = (budget: RunPolicy['budget']): RunPolicy => runPolicy({ budget });
 
 function ports(messages: string[], dispose: () => Promise<void> = async () => {}): RunPorts {
   return {
-    router: new ModelRouter(
-      {
-        version: 1,
-        models: {},
-        tiers: {},
-        failover: { triggers: [], maxRetries: 0, cooldownMs: 0 },
-        routingRules: {},
-      },
-      ROUTES,
-    ),
+    router: new ModelRouter(MODELS, ROUTES),
     octokit: {} as Octokit,
     workspace: { path: '/tmp/wt', dispose } as Workspace,
     events: () => (_type: string, msg: string) => {
@@ -289,7 +230,7 @@ describe('reworkWorker — budget stop (#3320)', () => {
       issue: workKeyFromIssue(1),
       worktree: dirs.makeSync('wt-'),
       specPath: '/tmp/s.md',
-      summary: SUMMARY,
+      summary: CHECK_OK.summary,
       constitution: null,
       router,
       log,

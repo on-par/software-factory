@@ -1,7 +1,6 @@
 import { defaultFactoryConfig } from '@on-par/factory-config';
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_USAGE_POLL_MS } from '../usage/constants.js';
 import { resolveDiskGuard } from './disk-policy.js';
 import { FactoryConfigSchema, factoryRuntimeConfigIssues } from './index.js';
 
@@ -33,7 +32,7 @@ describe('resolveDiskGuard (#2284)', () => {
   });
 
   it('retries on the usage poll cadence', () => {
-    expect(resolveDiskGuard(config(), {}).retryMs).toBe(DEFAULT_USAGE_POLL_MS);
+    expect(resolveDiskGuard(config(), {}).retryMs).toBe(300_000);
   });
 
   it('rejects a negative disk.minFreeGb', () => {

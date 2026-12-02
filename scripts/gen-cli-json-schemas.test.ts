@@ -18,7 +18,6 @@ const expectedFiles = [
   'draft.schema.json',
   'queue-add.schema.json',
   'cost.schema.json',
-  'kpis.schema.json',
   'daemon-status.schema.json',
   'logs-line.schema.json',
   'queue-list.schema.json',
@@ -31,7 +30,6 @@ const expectedFiles = [
   'status.schema.json',
   'stop.schema.json',
   'unpark.schema.json',
-  'usage.schema.json',
 ].sort();
 
 afterEach(async () => {
@@ -98,11 +96,11 @@ describe('CLI JSON Schema generator', () => {
     const statusPath = join(reference, 'status.schema.json');
     writeFileSync(statusPath, `${readFileSync(statusPath, 'utf8')} `);
     const changedText = readFileSync(statusPath, 'utf8');
-    rmSync(join(reference, 'usage.schema.json'));
+    rmSync(join(reference, 'unpark.schema.json'));
     writeFileSync(join(reference, 'old.schema.json'), '{}\n');
     const result = runGuard(reference);
     expect(result.status).not.toBe(0);
-    for (const filename of ['status.schema.json', 'usage.schema.json', 'old.schema.json']) {
+    for (const filename of ['status.schema.json', 'unpark.schema.json', 'old.schema.json']) {
       expect(`${result.stdout}${result.stderr}`).toContain(filename);
     }
     expect(readFileSync(statusPath, 'utf8')).toBe(changedText);
