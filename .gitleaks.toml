@@ -28,3 +28,9 @@ paths = [
   '''^packages/core/src/github-scope/app-token\.test\.ts$''',
   '''^packages/core/src/utils/github-credentials\.test\.ts$''',
 ]
+
+[[allowlists]]
+description = "Fake query-string token fixture in the agent-factory URL redaction test (packages/agent-factory/src/runner/units.test.ts); it proves the token is stripped from event URLs, not a real credential, and present in git history"
+condition = "AND"
+paths = ['''^packages/agent-factory/src/runner/units\.test\.ts$''']
+regexes = ['''abc123def456''']
