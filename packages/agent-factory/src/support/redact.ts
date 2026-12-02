@@ -2,22 +2,42 @@ const SECRET = '<secret>';
 
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, SECRET],
-  [/gh[pousr]_[A-Za-z0-9]{20,}/g, SECRET],
-  [/github_pat_[A-Za-z0-9_]{20,}/g, SECRET],
-  [/sk-[A-Za-z0-9_-]{16,}/g, SECRET],
-  [/AKIA[0-9A-Z]{16}/g, SECRET],
-  [/xox[abprs]-[A-Za-z0-9-]{10,}/g, SECRET],
-  [/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, SECRET],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, SECRET],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, SECRET],
+  [/\bsk-[A-Za-z0-9_-]{16,}/g, SECRET],
+  [/\bAKIA[0-9A-Z]{16}/g, SECRET],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, SECRET],
+  [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, SECRET],
   [/Bearer\s+[^\s<]+/g, `Bearer ${SECRET}`],
   [/\b(https?|ssh|git|ftp):\/\/[^\s/@]+@/gi, `$1://${SECRET}@`],
   [/\b(token|secret|password|passwd|api[_-]?key|authorization)(\s*[:=]\s*)[^\s<]+/gi, `$1$2${SECRET}`],
 ];
 
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const KEY_RUN_MIN_CHARS = 32;
+const RANDOM_SEGMENT_MIN_CHARS = 16;
+
 function looksLikeKey(run: string): boolean {
   return /[A-Za-z]/.test(run) && /\d/.test(run);
 }
 
-const SECRET_ENV_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY|AUTH/i;
+function looksRandom(segment: string): boolean {
+  return (
+    segment.length >= RANDOM_SEGMENT_MIN_CHARS && /[A-Z]/.test(segment) && /[a-z]/.test(segment) && /\d/.test(segment)
+  );
+}
+
+function looksLikePath(run: string): boolean {
+  if (!run.includes('/') || /[+=]/.test(run)) return false;
+  return run.split('/').every((segment) => segment.length < KEY_RUN_MIN_CHARS && !looksRandom(segment));
+}
+
+function redactKeyRun(run: string): string {
+  return looksLikeKey(run) && !COMMIT_SHA.test(run) && !looksLikePath(run) ? SECRET : run;
+}
+
+const SECRET_ENV_NAME =
+  /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY|AUTHORIZATION|(?:^|_)O?AUTH(?:_|$)/i;
 const SECRET_ENV_MIN_CHARS = 8;
 
 export function secretEnvValues(env: NodeJS.ProcessEnv): string[] {
@@ -27,8 +47,35 @@ export function secretEnvValues(env: NodeJS.ProcessEnv): string[] {
   return [...new Set(values)].sort((a, b) => b.length - a.length);
 }
 
-export function redactSecrets(input: string, env: NodeJS.ProcessEnv = process.env): string {
+function redactKnownSecrets(input: string, env: NodeJS.ProcessEnv): string {
   const exact = secretEnvValues(env).reduce((text, value) => text.split(value).join(SECRET), input);
-  const masked = SECRET_PATTERNS.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), exact);
-  return masked.replace(/[A-Za-z0-9+/=_-]{32,}/g, (run) => (looksLikeKey(run) ? SECRET : run));
+  return SECRET_PATTERNS.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), exact);
+}
+
+export function redactSecrets(input: string, env: NodeJS.ProcessEnv = process.env): string {
+  return redactKnownSecrets(input, env).replace(/[A-Za-z0-9+/=_-]{32,}/g, redactKeyRun);
+}
+
+function withoutQuery(text: string): string {
+  return text.replace(/[?#].*$/s, '');
+}
+
+export function redactUrl(input: string, env: NodeJS.ProcessEnv = process.env): string {
+  let cleaned = input;
+  try {
+    const url = new URL(input);
+    if (url.username === '' && url.password === '' && !/[?#]/.test(input)) return redactKnownSecrets(input, env);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    cleaned = url.href;
+  } catch {
+    cleaned = withoutQuery(input);
+  }
+  return redactKnownSecrets(cleaned, env);
+}
+
+export function redactPath(input: string, env: NodeJS.ProcessEnv = process.env): string {
+  return redactKnownSecrets(input, env);
 }

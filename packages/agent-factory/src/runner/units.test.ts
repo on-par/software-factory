@@ -42,6 +42,28 @@ describe('RunEventWriter', () => {
     expect(event.kind === 'artifact' && event.data.path?.length).toBe(SUMMARY_MAX_CHARS);
   });
 
+  it('keeps a long pull request URL and a long relative path byte for byte and cleans userinfo and a token query', () => {
+    const lines: string[] = [];
+    const writer = new RunEventWriter({ run: 'r', sink: (line) => lines.push(line) });
+    const url = 'https://github.com/some-owner/some-long-repository-name/pull/1234';
+    const path = '.factory/run/wf-20261202-142233-a1b2c3d4e5f6a7b8c9/spec.md';
+    const kept = writer.emit('artifact', { name: 'pull-request', url, path });
+    expect(kept.kind === 'artifact' && kept.data).toEqual({ name: 'pull-request', url, path });
+    const cleaned = writer.emit('artifact', {
+      name: 'pull-request',
+      url: `https://x-access-token:ghp_${'a'.repeat(30)}@github.com/o/r/pull/1?token=abc123def456`,
+    });
+    expect(cleaned.kind === 'artifact' && cleaned.data.url).toBe('https://github.com/o/r/pull/1');
+    const finished = writer.emit('run.finished', {
+      outcome: 'pr-open',
+      pr: { number: 1234, url: `${url}?access_token=abc` },
+      durationMs: 1,
+      totalUsd: 0,
+    });
+    expect(finished.kind === 'run.finished' && finished.data.pr?.url).toBe(url);
+    expect(lines.join('')).not.toContain('ghp_');
+  });
+
   it('caps summaries', () => {
     expect(safeSummary('x '.repeat(SUMMARY_MAX_CHARS))).toHaveLength(SUMMARY_MAX_CHARS);
   });

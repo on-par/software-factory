@@ -6,7 +6,7 @@ import type { RunEvent } from '../contracts/run-events.js';
 import { createHarnessResolver, type HarnessResolver } from '../harness/registry.js';
 import { BUNDLED_WORKFLOWS_DIR } from '../runner/bundled.js';
 import { type CheckpointState, loadCheckpoint } from '../runner/checkpoint.js';
-import { fileEventSink, safeSummary } from '../runner/events.js';
+import { fileEventSink, safeSummary, safeUrl } from '../runner/events.js';
 import { RUN_SCRATCH_DIR } from '../runner/git.js';
 import { createGithubClient, parseRepoSlug, repoSlugFromRemote, type WorkflowGithubClient } from '../runner/github.js';
 import { parseDeadline } from '../runner/limits.js';
@@ -209,15 +209,16 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
   let reported = false;
   let eventsPath = '';
   let deadlineMs: number | undefined;
-  const report = (outcome: string, reason: string | undefined, pr: string, stateFile: string): void => {
+  const report = (outcome: string, reason: string | undefined, prUrl: string | undefined, stateFile: string): void => {
     if (reported) return;
     reported = true;
-    err(`[agent-factory] ${safeSummary(`${outcome}${reason ? `: ${reason}` : ''}${pr}`)}\n`);
+    const pr = prUrl === undefined ? '' : ` ${safeUrl(prUrl)}`;
+    err(`[agent-factory] ${safeSummary(`${outcome}${reason ? `: ${reason}` : ''}`)}${pr}\n`);
     err(`[agent-factory] events: ${eventsPath}\n[agent-factory] state: ${stateFile}\n`);
   };
   const signals = watchSignals(
     deps,
-    (run) => report('interrupted', INTERRUPTED_REASON, '', run.stateFile),
+    (run) => report('interrupted', INTERRUPTED_REASON, undefined, run.stateFile),
     () => deadlineMs,
   );
   try {
@@ -271,7 +272,7 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
       now,
       onReady: signals.ready,
     });
-    report(result.outcome, result.reason, result.pr ? ` ${result.pr.url}` : '', result.stateFile);
+    report(result.outcome, result.reason, result.pr?.url, result.stateFile);
     return result;
   } finally {
     signals.ready(undefined);

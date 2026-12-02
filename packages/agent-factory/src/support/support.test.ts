@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { writeFiles } from '../test-support/workflow-fixtures.js';
 import { dependencyInstallCommand, detectCommands } from './detect-commands.js';
 import { childEnv, killActiveCommands, runCommand } from './exec.js';
-import { redactSecrets } from './redact.js';
+import { redactPath, redactSecrets, redactUrl, secretEnvValues } from './redact.js';
 import { shellQuote } from './shell.js';
 import { slugify } from './slug.js';
 import { replaceTemplateTokens, templateTokens } from './template-tokens.js';
@@ -164,6 +164,50 @@ describe('text helpers', () => {
     const env = { MY_DEPLOY_TOKEN: 'plain words here', SHORT_SECRET: 'abc', HOME: 'plain words here too' };
     expect(redactSecrets('the value is plain words here.', env)).toBe('the value is <secret>.');
     expect(redactSecrets('abc stays', env)).toBe('abc stays');
+  });
+
+  it('keeps relative paths, URL paths and commit shas in free text but still redacts a long key with a slash', () => {
+    const spec = '.factory/run/wf-20261202-142233-a1b2c3/spec.md exists';
+    const sha = 'stopped at 3f9c2a7b1e4d5c6f8a9b0c1d2e3f4a5b6c7d8e9f on the base';
+    const url = 'pr-open https://github.com/some-owner/some-long-repository-name/pull/1234';
+    const deep = 'packages/agent-factory/src/runner/engine.ts failed';
+    for (const text of [spec, sha, url, deep]) expect(redactSecrets(text, {})).toBe(text);
+    expect(redactSecrets('key Ab3dEf9hIj2LmN0pQr5T/uVw8YzA1bC4dEf7G end', {})).toBe('key <secret> end');
+    expect(redactSecrets(`key ${'Ab3dEf9hIj2LmN0p'.repeat(2)}+Qr5/T== end`, {})).toBe('key <secret> end');
+    expect(redactSecrets(`dir ${'a1'.repeat(20)}/x end`, {})).toBe('dir <secret> end');
+  });
+
+  it('cleans a URL field: drops userinfo, query and fragment, keeps credential patterns, never applies the key rule', () => {
+    const pr = 'https://github.com/some-owner/some-long-repository-name/pull/1234';
+    expect(redactUrl(pr, {})).toBe(pr);
+    expect(redactUrl('stub://pull-request/1', {})).toBe('stub://pull-request/1');
+    expect(redactUrl('https://x-access-token:s3cr3tvalue@github.com/a/b/pull/7?token=abc123&x=1#frag', {})).toBe(
+      'https://github.com/a/b/pull/7',
+    );
+    expect(redactUrl('https://example.test/r?access_token=abc', {})).toBe('https://example.test/r');
+    expect(redactUrl('not a url?token=abc', {})).toBe('not a url');
+    expect(redactUrl(`https://example.test/ghp_${'a'.repeat(24)}/x`, {})).toBe('https://example.test/<secret>/x');
+    expect(redactUrl('https://example.test/plain-words-here/x', { DEPLOY_TOKEN: 'plain-words-here' })).toBe(
+      'https://example.test/<secret>/x',
+    );
+    const longPath = '.factory/run/wf-20261202-142233-a1b2c3d4e5f6a7b8c9/spec.md';
+    expect(redactPath(longPath, {})).toBe(longPath);
+    expect(redactPath('dir/plain-words-here/x', { MY_SECRET: 'plain-words-here' })).toBe('dir/<secret>/x');
+  });
+
+  it('treats AUTH as a secret name only as a whole word, so author settings are not redacted', () => {
+    const env = {
+      GIT_AUTHOR_NAME: 'Some Author Name',
+      GIT_AUTHOR_EMAIL: 'someone@example.test',
+      NPM_AUTH: 'auth-value-1',
+      AUTH_HEADER: 'auth-value-2',
+      OAUTH_CLIENT: 'auth-value-3',
+      PROXY_AUTHORIZATION: 'auth-value-4',
+    };
+    expect(secretEnvValues(env).sort()).toEqual(['auth-value-1', 'auth-value-2', 'auth-value-3', 'auth-value-4']);
+    expect(redactSecrets('by Some Author Name <someone@example.test>', env)).toBe(
+      'by Some Author Name <someone@example.test>',
+    );
   });
 
   it('quotes shell values, slugs titles and wraps untrusted text so it cannot close its own block', () => {

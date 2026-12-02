@@ -9,12 +9,12 @@ import {
   RunEventSchema,
 } from '../contracts/run-events.js';
 
-import { redactSecrets } from '../support/redact.js';
+import { redactPath, redactSecrets, redactUrl } from '../support/redact.js';
 
 export type RunEventSink = (line: string) => void;
 
 export const SUMMARY_MAX_CHARS = 2000;
-const SANITIZED_KEYS = new Set(['summary', 'message', 'reason', 'source', 'brief', 'label', 'url', 'path']);
+const SANITIZED_KEYS = new Set(['summary', 'message', 'reason', 'source', 'brief', 'label']);
 
 function truncate(text: string): string {
   return text.length > SUMMARY_MAX_CHARS ? `${text.slice(0, SUMMARY_MAX_CHARS - 3)}...` : text;
@@ -24,9 +24,18 @@ export function safeSummary(text: string): string {
   return truncate(redactSecrets(text));
 }
 
+export function safeUrl(text: string): string {
+  return truncate(redactUrl(text));
+}
+
+function sanitizeString(value: string, key: string | undefined): string {
+  if (key === 'url') return safeUrl(value);
+  if (key === 'path') return truncate(redactPath(value));
+  return key !== undefined && SANITIZED_KEYS.has(key) ? safeSummary(value) : truncate(value);
+}
+
 function sanitize(value: unknown, key?: string): unknown {
-  if (typeof value === 'string')
-    return key !== undefined && SANITIZED_KEYS.has(key) ? safeSummary(value) : truncate(value);
+  if (typeof value === 'string') return sanitizeString(value, key);
   if (Array.isArray(value)) return value.map((item) => sanitize(item));
   if (typeof value === 'object' && value !== null) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitize(v, k)]));

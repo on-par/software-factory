@@ -138,6 +138,48 @@ describe('agent-factory workflow run', () => {
     expect(c.err.join('') + c.out.join('')).not.toContain(token);
   });
 
+  it('reports a long pull request URL byte for byte in artifact.url, run.finished and the stderr summary', async () => {
+    const repo = fixtureRepo();
+    const remote = join(temps.makeSync('agent-factory-cli-remote-'), 'remote.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+    execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: repo });
+    writeFileSync(
+      join(repo, 'wf.yaml'),
+      `schemaVersion: 1
+id: ships
+name: Ships
+steps:
+  - { id: build, label: Build, kind: agent, agent: { harness: stub, model: m }, prompt: { text: "BUILD" } }
+  - { id: ship, label: Ship, kind: ship }
+`,
+    );
+    writeFileSync(join(repo, 'brief.md'), '# Ship it\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'add workflow'], { cwd: repo });
+    execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: repo });
+    const url = 'https://github.com/some-owner/some-long-repository-name/pull/1234';
+    const github = {
+      fetchIssue: () => Promise.reject(new Error('unused')),
+      openPr: () => Promise.resolve({ number: 1234, url }),
+      watchCi: () => Promise.resolve({ verdict: 'pass' as const, summary: 'CI passed', detail: '' }),
+      enableAutoMerge: () => Promise.resolve(),
+    };
+    const events = join(repo, '.factory/run/ship.ndjson');
+    const c = capture();
+    const result = await cmdWorkflowRun(
+      { brief: 'brief.md', workflow: './wf.yaml', events, repo: 'some-owner/some-long-repository-name' },
+      { ...c.deps, cwd: repo, harnessFor: () => new WritingHarness(), github: () => github },
+    );
+    expect(result).toMatchObject({ outcome: 'pr-open', pr: { number: 1234, url } });
+    const report = checkRunEventStream(readFileSync(events, 'utf8'));
+    expect(report.errors).toEqual([]);
+    const artifact = report.events.find((e) => e.kind === 'artifact');
+    expect(artifact?.kind === 'artifact' && artifact.data.url).toBe(url);
+    const finished = report.events.at(-1);
+    expect(finished?.kind === 'run.finished' && finished.data.pr).toEqual({ number: 1234, url });
+    expect(c.err.join('').split('\n')).toContain(`[agent-factory] pr-open ${url}`);
+  });
+
   it('writes events to a file, stops on a signal and resumes from the checkpoint state file', async () => {
     const repo = fixtureRepo();
     mkdirSync(join(repo, 'flows'));
