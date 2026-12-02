@@ -30,7 +30,5 @@ paths = [
 ]
 
 [[allowlists]]
-description = "Fake query-string token fixture in the agent-factory URL redaction test (packages/agent-factory/src/runner/units.test.ts); it proves the token is stripped from event URLs, not a real credential, and present in git history"
-condition = "AND"
-paths = ['''^packages/agent-factory/src/runner/units\.test\.ts$''']
+description = "Fake 12-character query token in one older commit of the agent-factory URL redaction test (packages/agent-factory/src/runner/units.test.ts); the test now builds its value at runtime, so only git history holds this literal; not a real credential"
 regexes = ['''abc123def456''']
