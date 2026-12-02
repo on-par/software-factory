@@ -1,13 +1,14 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTempDirs } from '../support/temp-dirs.js';
 import { makeFixtureRepo } from '../test-support/workflow-fixtures.js';
 import { commandsOnBase } from './base-red.js';
 import { RunEventFinishedError, RunEventWriter, safeSummary, SUMMARY_MAX_CHARS } from './events.js';
 import { evaluateGate, type GateContext, parseReviewVerdict } from './gates.js';
+import { git } from './git.js';
 import { WORKFLOW_HARNESSES } from '../contracts/workflow.js';
 import { createHarnessResolver } from '../harness/registry.js';
 import { parseDeadline, RunLimits } from './limits.js';
@@ -192,5 +193,22 @@ describe('gates against a fixture checkout', () => {
       summary: expect.stringContaining('dependency install failed'),
     });
     writeFileSync(join(repoDir, 'scratch.txt'), 'x');
+  });
+});
+
+describe('GitHub tokens in child processes', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('reach the runner git commands but not a command gate', async () => {
+    vi.stubEnv('GH_TOKEN', 'gh-token-value');
+    const { repoDir } = makeFixtureRepo(temps);
+    expect(await git(repoDir, ['-c', 'alias.token=!printenv GH_TOKEN', 'token'])).toBe('gh-token-value');
+    const gate = await defaultGateCommandRunner(['sh', '-c', 'printenv GH_TOKEN || echo none'], {
+      cwd: repoDir,
+      timeoutMs: 5000,
+    });
+    expect(gate.output.trim()).toBe('none');
   });
 });

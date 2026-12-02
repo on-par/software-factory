@@ -1,7 +1,13 @@
 import type { RunFailureKind, RunOutcomeKind } from '../contracts/run-events.js';
 import { gateName, type WorkflowAgent } from '../contracts/workflow.js';
 import type { HarnessResolver } from '../harness/registry.js';
-import { type AgentRole, type CodingHarness, HarnessError, type HarnessResult } from '../harness/types.js';
+import {
+  type AgentRole,
+  type CodingHarness,
+  HarnessError,
+  type HarnessRequest,
+  type HarnessResult,
+} from '../harness/types.js';
 import { commandsOnBase } from './base-red.js';
 import { type RunEventEmitter, RunInterruptedError, safeSummary } from './events.js';
 import { commandGateEnv, evaluateGate, type GateContext, type GateResult } from './gates.js';
@@ -129,21 +135,25 @@ export class WorkflowEngine {
     } catch (err) {
       return { failure: { kind: 'error', message: safeSummary((err as Error).message) } };
     }
+    const request: HarnessRequest = {
+      model: agent.model,
+      prompt,
+      worktree: this.o.repoDir,
+      timeoutMs,
+      role,
+      step: ctx.step,
+      specPath: this.o.specPath,
+      ...(agent.effort ? { effort: agent.effort } : {}),
+      ...(agent.subagents ? { subagents: agent.subagents } : {}),
+      ...(this.o.env ? { env: this.o.env } : {}),
+    };
     let result: HarnessResult;
     try {
-      result = await harness.run({
-        model: agent.model,
-        prompt,
-        worktree: this.o.repoDir,
-        timeoutMs,
-        role,
-        step: ctx.step,
-        specPath: this.o.specPath,
-        ...(agent.effort ? { effort: agent.effort } : {}),
-        ...(agent.subagents ? { subagents: agent.subagents } : {}),
-        ...(this.o.env ? { env: this.o.env } : {}),
-      });
+      const notices = (await harness.preflight?.(request)) ?? [];
+      for (const message of notices) this.o.writer.emit('log', { level: 'warn', message }, ctx);
+      result = await harness.run(request);
     } catch (err) {
+      if (err instanceof RunInterruptedError) throw err;
       return { failure: providerFailure(err) };
     }
     this.o.writer.emit(

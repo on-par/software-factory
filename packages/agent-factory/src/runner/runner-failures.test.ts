@@ -11,7 +11,9 @@ import {
   ScriptedHarness,
   type ScriptedRole,
 } from '../test-support/workflow-fixtures.js';
+import { MIN_SUBAGENT_CLI_VERSION, NO_SAFE_MODE_NOTICE } from '../harness/claude-cli.js';
 import { createHarnessResolver } from '../harness/registry.js';
+import { writeFakeClaude } from '../test-support/fake-agent.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -224,5 +226,54 @@ describe('review gates', () => {
     expect(r.events.find((e) => e.kind === 'gate.finished' && e.data.gate === 'review')).toMatchObject({
       data: { verdict: 'fail' },
     });
+  });
+});
+
+describe('a sub-agent step on the claude-cli harness', () => {
+  const subagentFlow = `
+schemaVersion: 1
+id: sub
+name: Sub
+steps:
+  - id: build
+    label: Build
+    kind: agent
+    agent:
+      harness: claude-cli
+      model: claude-sonnet-5-5
+      subagents: [{ name: reader, description: Reads code, prompt: Read only., readOnly: true }]
+    prompt: { text: "BUILD" }
+`;
+
+  async function runWithCli(version: string) {
+    const { repoDir } = makeFixtureRepo(temps);
+    const tools = temps.makeSync('agent-factory-subagent-');
+    writeFakeClaude(tools, version);
+    return runFixture({
+      bundle: inlineWorkflow(subagentFlow),
+      repoDir,
+      work,
+      harnessFor: createHarnessResolver(),
+      env: { PATH: `${tools}:${process.env.PATH ?? ''}` },
+    });
+  }
+
+  it('warns in the event stream that the step runs without safe mode', async () => {
+    const r = await runWithCli(MIN_SUBAGENT_CLI_VERSION);
+    expect(r.errors).toEqual([]);
+    expect(r.result.outcome).toBe('completed');
+    const warn = r.events.find((e) => e.kind === 'log' && e.data.level === 'warn');
+    expect(warn).toMatchObject({ step: 'build', data: { message: NO_SAFE_MODE_NOTICE } });
+    expect(kinds(r.events).indexOf('log:build')).toBeLessThan(kinds(r.events).indexOf('agent:build'));
+  });
+
+  it('fails the step with kind cli-version when the agent CLI is older than the pinned minimum', async () => {
+    const r = await runWithCli('2.1.300');
+    expect(r.errors).toEqual([]);
+    expect(r.result).toMatchObject({ outcome: 'failed', kind: 'provider' });
+    expect(r.events.find((e) => e.kind === 'step.finished')).toMatchObject({
+      data: { ok: false, failure: { kind: 'cli-version', message: expect.stringMatching(/2\.1\.300 is older/) } },
+    });
+    expect(kinds(r.events)).not.toContain('agent:build');
   });
 });

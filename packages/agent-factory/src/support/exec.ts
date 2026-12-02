@@ -12,6 +12,27 @@ export interface CommandOptions {
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
   stdin?: string;
+  keepGithubToken?: boolean;
+}
+
+export const WITHHELD_ENV: readonly string[] = [
+  'FACTORY_WORKFLOW_TOKEN',
+  'FACTORY_WORKFLOW_JSON',
+  'FACTORY_WORKFLOW_URL',
+];
+export const GITHUB_TOKEN_ENV: readonly string[] = ['GH_TOKEN', 'GITHUB_TOKEN'];
+
+export function childEnv(
+  base: NodeJS.ProcessEnv,
+  extra: NodeJS.ProcessEnv = {},
+  keepGithubToken = false,
+): NodeJS.ProcessEnv {
+  const dropFromBase = new Set([...WITHHELD_ENV, ...(keepGithubToken ? [] : GITHUB_TOKEN_ENV)]);
+  const withheld = new Set(WITHHELD_ENV);
+  return Object.fromEntries([
+    ...Object.entries(base).filter(([name]) => !dropFromBase.has(name)),
+    ...Object.entries(extra).filter(([name]) => !withheld.has(name)),
+  ]);
 }
 
 const MAX_CAPTURE_CHARS = 4 * 1024 * 1024;
@@ -49,7 +70,7 @@ export function runCommand(argv: readonly string[], options: CommandOptions): Pr
     let settled = false;
     const child = spawn(file, args, {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env },
+      env: childEnv(process.env, options.env, options.keepGithubToken === true),
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });

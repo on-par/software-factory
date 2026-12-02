@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { writeFiles } from '../test-support/workflow-fixtures.js';
 import { dependencyInstallCommand, detectCommands } from './detect-commands.js';
-import { killActiveCommands, runCommand } from './exec.js';
+import { childEnv, killActiveCommands, runCommand } from './exec.js';
 import { redactSecrets } from './redact.js';
 import { shellQuote } from './shell.js';
 import { slugify } from './slug.js';
@@ -48,6 +48,22 @@ describe('runCommand', () => {
     const result = await runCommand(['agent-factory-no-such-binary'], { cwd: process.cwd(), timeoutMs: 5000 });
     expect(result.exitCode).toBe(127);
     expect(result.stderr).toMatch(/ENOENT/);
+  });
+});
+
+describe('childEnv', () => {
+  const base = {
+    PATH: '/bin',
+    GH_TOKEN: 'gh',
+    GITHUB_TOKEN: 'github',
+    FACTORY_WORKFLOW_TOKEN: 'wf',
+    FACTORY_WORKFLOW_JSON: '{}',
+    FACTORY_WORKFLOW_URL: 'https://example.test/w.yaml',
+  };
+
+  it('never passes the workflow source variables and withholds GitHub tokens unless asked', () => {
+    expect(childEnv(base, { EXTRA: '1', FACTORY_WORKFLOW_TOKEN: 'again' })).toEqual({ PATH: '/bin', EXTRA: '1' });
+    expect(childEnv(base, {}, true)).toEqual({ PATH: '/bin', GH_TOKEN: 'gh', GITHUB_TOKEN: 'github' });
   });
 });
 

@@ -39,6 +39,7 @@ steps:
             exported functions and existing patterns or tests that answer it, with short quotes.
             Do not edit files.
           model: claude-haiku-5-5
+          readOnly: true
     prompt:
       builtin: implement
   - id: checks

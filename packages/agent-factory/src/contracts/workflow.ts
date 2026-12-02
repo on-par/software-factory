@@ -64,12 +64,32 @@ export const WorkflowPromptSchema = z.union([
   }),
 ]);
 
-export const WorkflowSubagentSchema = z.strictObject({
-  name: IdSchema,
-  description: z.string().min(1).max(500),
-  prompt: z.string().min(1).max(4000),
-  model: z.string().min(1).optional(),
-});
+const ToolNameSchema = z
+  .string()
+  .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, 'must be a tool name such as Read, Grep or Bash')
+  .meta({ description: 'An agent CLI tool name, for example Read, Grep, Glob, Edit or Bash.' });
+
+export const WorkflowSubagentSchema = z
+  .strictObject({
+    name: IdSchema,
+    description: z.string().min(1).max(500),
+    prompt: z.string().min(1).max(4000),
+    model: z.string().min(1).optional(),
+    tools: z
+      .array(ToolNameSchema)
+      .min(1)
+      .max(32)
+      .optional()
+      .meta({ description: 'Allowlist of tools this sub-agent may use. Omit for the agent CLI default.' }),
+    readOnly: z
+      .boolean()
+      .optional()
+      .meta({ description: 'When true, the sub-agent may only use Read, Grep and Glob.' }),
+  })
+  .refine((agent) => !(agent.readOnly === true && agent.tools !== undefined), {
+    message: 'set either tools or readOnly on a sub-agent, not both',
+    path: ['tools'],
+  });
 
 export const WorkflowAgentSchema = z.strictObject({
   harness: z.enum(WORKFLOW_HARNESSES),

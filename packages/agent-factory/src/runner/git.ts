@@ -14,7 +14,7 @@ export class WorkflowGitError extends Error {
 }
 
 export async function git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const result = await runCommand(['git', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS, env });
+  const result = await runCommand(['git', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS, env, keepGithubToken: true });
   if (result.exitCode !== 0) throw new WorkflowGitError(args, (result.stderr || result.stdout).trim());
   return result.stdout.trim();
 }

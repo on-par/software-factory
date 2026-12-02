@@ -31,6 +31,14 @@ A run works on a new branch, `factory/<issue>-<slug>` or `factory/brief-<slug>`,
 
 GitHub access comes from `GH_TOKEN` (or `GITHUB_TOKEN`). The agent CLIs use their own credentials, for example `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code.
 
+## The environment of child processes
+
+The runner starts three kinds of child process: its own `git` commands, the agent CLIs, and `command` gates (plus the dependency install the red-base check runs).
+
+- `FACTORY_WORKFLOW_TOKEN`, `FACTORY_WORKFLOW_JSON` and `FACTORY_WORKFLOW_URL` are removed from the environment of every child. Only the runner reads them, to load the workflow.
+- `GH_TOKEN` and `GITHUB_TOKEN` are passed only to the runner's own `git` commands (for example `git push` through a credential helper). They are not passed to agent CLIs or `command` gates. There is no switch to pass them; an agent or a gate that needs GitHub access must get its own credential from the environment you run in.
+- Every other variable is inherited unchanged.
+
 ## Where the workflow comes from
 
 The first match wins:
@@ -63,7 +71,8 @@ steps: # 1 to 12
       model: claude-opus-5-5
       effort: high # optional: low | medium | high | xhigh | max
       subagents: # optional, claude-cli (and stub) only
-        - { name: reader, description: Reads code, prompt: You read only., model: claude-haiku-5-5 }
+        - { name: reader, description: Reads code, prompt: You read only., model: claude-haiku-5-5, readOnly: true }
+        - { name: tester, description: Runs tests, prompt: Run the tests., tools: [Read, Grep, Bash] }
     prompt: { builtin: plan } # or { text: "...", skill?: name, sha256?: hex } or { file: prompts/x.md, sha256?: hex }
     gates:
       - { type: file, path: '{{specPath}}' }
@@ -95,7 +104,7 @@ Rules the validator enforces:
 - Step ids are unique. Gate names are unique within a step (a gate without a name is named by its type).
 - `onFail.rework` names an earlier `agent` step.
 - `harness` is one of `claude-cli`, `codex-cli` or `stub`.
-- `subagents` are allowed only on a harness that supports them (`claude-cli`, and `stub` for tests).
+- `subagents` are allowed only on a harness that supports them (`claude-cli`, and `stub` for tests). A sub-agent may set `tools` (an allowlist of tool names) or `readOnly: true` (only `Read`, `Grep` and `Glob`), not both.
 - Prompts and `file` gate paths may only use these template variables: `{{issue}}`, `{{repo}}`, `{{branch}}`, `{{specPath}}`, `{{standards}}`, `{{failures}}`.
 - A `command` gate's `run` string may only use `{{repo}}`, `{{branch}}` and `{{specPath}}`. Each value is shell-quoted. `{{issue}}`, `{{failures}}` and `{{standards}}` are rejected there, because they carry untrusted text and shell quoting is not safe when an author wraps a variable in double quotes. The command reads them from the environment instead (see below).
 - A prompt with `sha256` must match it. File prompts must stay inside the workflow file's directory.
@@ -150,7 +159,7 @@ A second signal kills the child commands again and exits at once. The runner nev
 ## Bundled workflows
 
 - `default`: plan (`claude-opus-5-5`), build (`claude-sonnet-5-5`), checks (diff, compile, tests and lint with `run: auto`, plus a review gate; rework build up to 3 rounds), then ship with a CI gate (rework build up to 2 rounds).
-- `advisor`: plan (`claude-fable-5`), then implement (`claude-opus-5-5` with a `test-writer` and a `code-reader` sub-agent), then the same checks and ship.
+- `advisor`: plan (`claude-fable-5`), then implement (`claude-opus-5-5` with a `test-writer` and a read-only `code-reader` sub-agent), then the same checks and ship.
 
 `agent-factory workflow show default` prints either one fully resolved, with its sha256. The YAML and prompts live in `workflows/` in this package and ship with it.
 
@@ -205,7 +214,31 @@ Events carry redacted summaries only, never prompt text or raw tool output.
 
 ## Sub-agents
 
-For `claude-cli`, an agent step's `subagents` are passed to Claude Code as inline JSON with `--agents`. Claude Code ignores `--agents` under `--safe-mode` (it logs a warning and drops them), so a step that declares sub-agents runs with `--strict-mcp-config` instead of `--safe-mode`. Steps without sub-agents keep `--safe-mode`. Claude Code 2.1.308 supports `--agents` in print mode; releases before 2.1.327 can lose `--agents` definitions when plugins load, so use 2.1.327 or later for sub-agent steps.
+For `claude-cli`, an agent step's `subagents` are passed to Claude Code as inline JSON with `--agents`, each with its `tools` allowlist when it sets `tools` or `readOnly`. Claude Code ignores `--agents` under `--safe-mode`, so a step that declares sub-agents cannot use safe mode. Steps without sub-agents keep `--safe-mode`.
+
+Before a sub-agent step the runner:
+
+- runs `claude --version` and fails the step with failure kind `cli-version` when the CLI is older than 2.1.327 (earlier releases can lose `--agents` definitions when plugins load),
+- emits a `log` event at level `warn` that says the step runs without safe mode.
+
+The step then runs with:
+
+- `CLAUDE_CONFIG_DIR` set to a new, empty directory that is deleted afterwards, so no user settings, user agents, user skills, plugins or saved credentials load,
+- `--setting-sources ''`, so no user, project or local settings files load (and no project skills),
+- `--settings '{"disableAllHooks":true}'`, so no hooks run,
+- `--strict-mcp-config` with no `--mcp-config`, so no MCP servers start.
+
+These flags were checked against Claude Code 2.1.331.
+
+What a sub-agent step does not isolate:
+
+- It runs with `--permission-mode bypassPermissions`, like every other step, so it can run any command and edit any file the process can reach.
+- It keeps every built-in tool, and the network.
+- It can read the checkout, and Claude Code may still read `CLAUDE.md` from it.
+- Admin-managed (policy) settings and managed plugins still apply.
+- Because the config directory is empty, the CLI cannot use a login saved in a user config directory or keychain. Pass `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the environment.
+
+Run sub-agent steps in a disposable container when you need more isolation than that.
 
 ## Running in a container
 
@@ -219,4 +252,4 @@ docker run --rm \
   agent-factory workflow run --repo owner/name --clone /work/repo --issue 42 --events -
 ```
 
-Read the NDJSON from stdout and the human progress from stderr. To make a run resumable across container restarts, mount a volume for the clone directory and pass `--resume` with its `state.json`.
+Read the NDJSON from stdout and the human progress from stderr. To make a run resumable across container restarts, mount a volume for the clone directory and pass `--resume` with its `state.json`. `GH_TOKEN` is used only by the runner's own `git` and API calls; the agent CLI does not see it.

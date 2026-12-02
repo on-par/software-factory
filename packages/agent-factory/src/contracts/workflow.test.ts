@@ -115,6 +115,20 @@ describe('parseWorkflow', () => {
     expect(errorsOf(withStep(1, { gates: [review] }))).toEqual([]);
   });
 
+  it('accepts a sub-agent tool allowlist or a read-only flag, but not both, and only plain tool names', () => {
+    const sub = (patch: Record<string, unknown>) =>
+      errorsOf(
+        withStep(0, { agent: { ...agent, subagents: [{ name: 'r', description: 'd', prompt: 'p', ...patch }] } }),
+      );
+    expect(sub({ readOnly: true })).toEqual([]);
+    expect(sub({ tools: ['Read', 'Grep', 'mcp__docs__search'] })).toEqual([]);
+    expect(sub({ readOnly: true, tools: ['Read'] })).toEqual([
+      'steps.0.agent.subagents.0.tools: set either tools or readOnly on a sub-agent, not both',
+    ]);
+    expect(sub({ tools: ['Bash(rm -rf /)'] }).join()).toMatch(/must be a tool name/);
+    expect(sub({ tools: [] })).not.toEqual([]);
+  });
+
   it('rejects subagents on a harness that does not support them, in steps and review gates', () => {
     const sub = [{ name: 'a', description: 'd', prompt: 'p' }];
     expect(errorsOf(withStep(0, { agent: { harness: 'codex-cli', model: 'm', subagents: sub } }))).toEqual([

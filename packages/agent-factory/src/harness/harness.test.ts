@@ -1,17 +1,29 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTempDirs } from '../support/temp-dirs.js';
-import { claudeArgv, ClaudeCliHarness, parseClaudeResult } from './claude-cli.js';
+import {
+  claudeArgv,
+  ClaudeCliHarness,
+  MIN_SUBAGENT_CLI_VERSION,
+  NO_SAFE_MODE_NOTICE,
+  parseClaudeResult,
+  READ_ONLY_TOOLS,
+  SUBAGENT_SETTINGS,
+  versionAtLeast,
+} from './claude-cli.js';
 import { CodexCliHarness } from './codex-cli.js';
 import { classifyFailure, resetAtFrom } from './provider-failure.js';
 import { STUB_CHANGE_FILE, StubHarness } from './stub.js';
 import { HarnessError, type HarnessRequest } from './types.js';
 
 const temps = createTempDirs();
-afterEach(() => temps.cleanup());
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await temps.cleanup();
+});
 
 function fakeBin(dir: string, name: string, body: string): NodeJS.ProcessEnv {
   const bin = join(dir, name);
@@ -37,31 +49,100 @@ const RESULT =
   '{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0.5,"usage":{"input_tokens":3,"cache_read_input_tokens":2,"output_tokens":4}}';
 
 describe('ClaudeCliHarness against a fake claude CLI', () => {
-  it('passes sub-agents inline with --agents and drops --safe-mode, which would make the CLI ignore them', async () => {
+  it('runs a sub-agent step with an empty config dir, no setting sources, hooks off and a scrubbed environment', async () => {
     const dir = await temps.make('agent-factory-claude-');
     const argsLog = join(dir, 'args.log');
     const stdinLog = join(dir, 'stdin.log');
-    const env = fakeBin(dir, 'claude', `printf '%s\\n' "$@" > '${argsLog}'\ncat > '${stdinLog}'\necho '${RESULT}'`);
+    const envLog = join(dir, 'env.log');
+    vi.stubEnv('GH_TOKEN', 'gh-secret');
+    vi.stubEnv('GITHUB_TOKEN', 'github-secret');
+    vi.stubEnv('FACTORY_WORKFLOW_TOKEN', 'wf-secret');
+    vi.stubEnv('FACTORY_WORKFLOW_URL', 'https://example.test/w.yaml');
+    const script = [
+      `printf '%s\\n' "$@" > '${argsLog}'`,
+      `cat > '${stdinLog}'`,
+      `{ echo "dir=$CLAUDE_CONFIG_DIR"; echo "entries=$(ls -A "$CLAUDE_CONFIG_DIR" | wc -l | tr -d ' ')"; env | grep -E '^(GH_TOKEN|GITHUB_TOKEN|FACTORY_WORKFLOW_[A-Z]+)=' ; } > '${envLog}'`,
+      `echo '${RESULT}'`,
+    ].join('\n');
+    const env = { ...fakeBin(dir, 'claude', script), FACTORY_WORKFLOW_JSON: '{}' };
     const result = await new ClaudeCliHarness().run(
       request(dir, {
         env,
         effort: 'high',
         subagents: [
           { name: 'test-writer', description: 'writes tests', prompt: 'write tests', model: 'claude-sonnet-5-5' },
-          { name: 'reader', description: 'reads code', prompt: 'read' },
+          { name: 'reader', description: 'reads code', prompt: 'read', readOnly: true },
+          { name: 'runner', description: 'runs tests', prompt: 'run', tools: ['Bash', 'Read'] },
         ],
       }),
     );
     expect(result).toEqual({ output: 'done', usage: { inputTokens: 5, outputTokens: 4, costUsd: 0.5 } });
-    const args = readFileSync(argsLog, 'utf8').trim().split('\n');
-    expect(args).toContain('--strict-mcp-config');
-    expect(args).not.toContain('--safe-mode');
-    expect(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2)).toEqual(['--effort', 'high']);
-    expect(JSON.parse(args[args.indexOf('--agents') + 1])).toEqual({
+    const args = readFileSync(argsLog, 'utf8').split('\n').slice(0, -1);
+    expect(args).toEqual([
+      '-p',
+      '--model',
+      'claude-opus-5-5',
+      '--effort',
+      'high',
+      '--output-format',
+      'json',
+      '--strict-mcp-config',
+      '--setting-sources',
+      '',
+      '--settings',
+      SUBAGENT_SETTINGS,
+      '--agents',
+      args[13],
+      '--permission-mode',
+      'bypassPermissions',
+    ]);
+    expect(JSON.parse(SUBAGENT_SETTINGS)).toEqual({ disableAllHooks: true });
+    expect(JSON.parse(args[13])).toEqual({
       'test-writer': { description: 'writes tests', prompt: 'write tests', model: 'claude-sonnet-5-5' },
-      reader: { description: 'reads code', prompt: 'read' },
+      reader: { description: 'reads code', prompt: 'read', tools: [...READ_ONLY_TOOLS] },
+      runner: { description: 'runs tests', prompt: 'run', tools: ['Bash', 'Read'] },
     });
     expect(readFileSync(stdinLog, 'utf8')).toBe('do the thing');
+    const seen = readFileSync(envLog, 'utf8').trim().split('\n');
+    const configDir = seen[0].slice('dir='.length);
+    expect(configDir).toMatch(/agent-factory-claude-config-/);
+    expect(seen.slice(1)).toEqual(['entries=0']);
+    expect(existsSync(configDir)).toBe(false);
+  });
+
+  it('checks the CLI version before a sub-agent step and warns that it runs without safe mode', async () => {
+    const subagents = [{ name: 'reader', description: 'reads', prompt: 'read' }];
+    const fresh = await temps.make('agent-factory-claude-');
+    const ok = new ClaudeCliHarness();
+    const notices = await ok.preflight(
+      request(fresh, { subagents, env: fakeBin(fresh, 'claude', `echo '${MIN_SUBAGENT_CLI_VERSION} (Claude Code)'`) }),
+    );
+    expect(notices).toEqual([NO_SAFE_MODE_NOTICE]);
+    expect(await ok.preflight(request(fresh))).toEqual([]);
+
+    const old = await temps.make('agent-factory-claude-');
+    const tooOld = (await new ClaudeCliHarness()
+      .preflight(request(old, { subagents, env: fakeBin(old, 'claude', "echo '2.1.326 (Claude Code)'") }))
+      .catch((e: unknown) => e)) as HarnessError;
+    expect(tooOld.failure).toEqual({
+      kind: 'cli-version',
+      message: `claude 2.1.326 is older than ${MIN_SUBAGENT_CLI_VERSION}, which a step with sub-agents needs; upgrade the agent CLI`,
+    });
+    const broken = await temps.make('agent-factory-claude-');
+    const unreadable = (await new ClaudeCliHarness()
+      .preflight(request(broken, { subagents, env: fakeBin(broken, 'claude', 'echo nope; exit 3') }))
+      .catch((e: unknown) => e)) as HarnessError;
+    expect(unreadable.failure.kind).toBe('cli-version');
+    expect(unreadable.failure.message).toMatch(/could not read the claude version \(exit 3\)/);
+  });
+
+  it('compares dotted versions numerically', () => {
+    expect(versionAtLeast('2.1.327', '2.1.327')).toBe(true);
+    expect(versionAtLeast('2.1.1000', '2.1.327')).toBe(true);
+    expect(versionAtLeast('2.2.0', '2.1.327')).toBe(true);
+    expect(versionAtLeast('2.1.99', '2.1.327')).toBe(false);
+    expect(versionAtLeast('1.9.999', '2.1.327')).toBe(false);
+    expect(versionAtLeast('garbage', '2.1.327')).toBe(false);
   });
 
   it('keeps --safe-mode for a step without sub-agents', () => {

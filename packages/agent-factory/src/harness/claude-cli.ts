@@ -1,4 +1,5 @@
 import { runCommand } from '../support/exec.js';
+import { createTempDirs } from '../support/temp-dirs.js';
 import { classifyFailure, commandFailure } from './provider-failure.js';
 import {
   type CodingHarness,
@@ -8,6 +9,13 @@ import {
   type HarnessSubagent,
   type HarnessUsage,
 } from './types.js';
+
+export const MIN_SUBAGENT_CLI_VERSION = '2.1.327';
+export const READ_ONLY_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob'];
+export const SUBAGENT_SETTINGS = JSON.stringify({ disableAllHooks: true });
+export const NO_SAFE_MODE_NOTICE =
+  'this step declares sub-agents, so the agent CLI runs without --safe-mode: it gets an empty config directory, no setting sources, no hooks and no MCP servers, but keeps every built-in tool and may still read CLAUDE.md from the checkout';
+const VERSION_TIMEOUT_MS = 30_000;
 
 interface ResultEnvelope {
   type?: unknown;
@@ -63,12 +71,24 @@ export function parseClaudeResult(stdout: string): HarnessResult {
   return { output: envelope.result, ...(usage ? { usage } : {}) };
 }
 
+function subagentTools(agent: HarnessSubagent): readonly string[] | undefined {
+  return agent.readOnly === true ? READ_ONLY_TOOLS : agent.tools;
+}
+
 export function claudeAgentsJson(subagents: readonly HarnessSubagent[]): string {
   const agents = Object.fromEntries(
-    subagents.map((agent) => [
-      agent.name,
-      { description: agent.description, prompt: agent.prompt, ...(agent.model ? { model: agent.model } : {}) },
-    ]),
+    subagents.map((agent) => {
+      const tools = subagentTools(agent);
+      return [
+        agent.name,
+        {
+          description: agent.description,
+          prompt: agent.prompt,
+          ...(agent.model ? { model: agent.model } : {}),
+          ...(tools ? { tools: [...tools] } : {}),
+        },
+      ];
+    }),
   );
   return JSON.stringify(agents);
 }
@@ -76,7 +96,17 @@ export function claudeAgentsJson(subagents: readonly HarnessSubagent[]): string 
 export function claudeArgv(request: HarnessRequest): string[] {
   const subagents = request.subagents ?? [];
   const isolation =
-    subagents.length > 0 ? ['--strict-mcp-config', '--agents', claudeAgentsJson(subagents)] : ['--safe-mode'];
+    subagents.length > 0
+      ? [
+          '--strict-mcp-config',
+          '--setting-sources',
+          '',
+          '--settings',
+          SUBAGENT_SETTINGS,
+          '--agents',
+          claudeAgentsJson(subagents),
+        ]
+      : ['--safe-mode'];
   return [
     'claude',
     '-p',
@@ -91,19 +121,70 @@ export function claudeArgv(request: HarnessRequest): string[] {
   ];
 }
 
+function versionParts(text: string): number[] | undefined {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(text);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
+}
+
+export function versionAtLeast(actual: string, minimum: string): boolean {
+  const have = versionParts(actual) ?? [0, 0, 0];
+  const need = versionParts(minimum) ?? [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    if (have[i] !== need[i]) return have[i] > need[i];
+  }
+  return true;
+}
+
 export class ClaudeCliHarness implements CodingHarness {
   readonly id = 'claude-cli';
+  private checkedVersion: Promise<void> | undefined;
 
-  async run(request: HarnessRequest): Promise<HarnessResult> {
-    const result = await runCommand(claudeArgv(request), {
+  async preflight(request: HarnessRequest): Promise<string[]> {
+    if ((request.subagents ?? []).length === 0) return [];
+    this.checkedVersion ??= this.checkVersion(request);
+    await this.checkedVersion;
+    return [NO_SAFE_MODE_NOTICE];
+  }
+
+  private async checkVersion(request: HarnessRequest): Promise<void> {
+    const result = await runCommand(['claude', '--version'], {
       cwd: request.worktree,
-      timeoutMs: request.timeoutMs,
-      stdin: request.prompt,
+      timeoutMs: VERSION_TIMEOUT_MS,
       ...(request.env ? { env: request.env } : {}),
     });
-    if (result.timedOut || (result.exitCode !== 0 && envelopeFrom(result.stdout) === undefined)) {
-      throw new HarnessError(commandFailure('claude', result, request.timeoutMs));
+    const version = result.exitCode === 0 ? versionParts(result.stdout)?.join('.') : undefined;
+    if (version === undefined) {
+      throw new HarnessError({
+        kind: 'cli-version',
+        message: `could not read the claude version (exit ${result.exitCode}); a step with sub-agents needs ${MIN_SUBAGENT_CLI_VERSION} or later`,
+      });
     }
-    return parseClaudeResult(result.stdout);
+    if (!versionAtLeast(version, MIN_SUBAGENT_CLI_VERSION)) {
+      throw new HarnessError({
+        kind: 'cli-version',
+        message: `claude ${version} is older than ${MIN_SUBAGENT_CLI_VERSION}, which a step with sub-agents needs; upgrade the agent CLI`,
+      });
+    }
+  }
+
+  async run(request: HarnessRequest): Promise<HarnessResult> {
+    const isolated = (request.subagents ?? []).length > 0;
+    const temps = createTempDirs();
+    try {
+      const configDir = isolated ? await temps.make('agent-factory-claude-config-') : undefined;
+      const env = { ...request.env, ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}) };
+      const result = await runCommand(claudeArgv(request), {
+        cwd: request.worktree,
+        timeoutMs: request.timeoutMs,
+        stdin: request.prompt,
+        env,
+      });
+      if (result.timedOut || (result.exitCode !== 0 && envelopeFrom(result.stdout) === undefined)) {
+        throw new HarnessError(commandFailure('claude', result, request.timeoutMs));
+      }
+      return parseClaudeResult(result.stdout);
+    } finally {
+      await temps.cleanup();
+    }
   }
 }

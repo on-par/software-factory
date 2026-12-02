@@ -3,6 +3,8 @@ export interface HarnessSubagent {
   description: string;
   prompt: string;
   model?: string;
+  tools?: readonly string[];
+  readOnly?: boolean;
 }
 
 export type AgentRole = 'step' | 'review';
@@ -46,5 +48,6 @@ export class HarnessError extends Error {
 
 export interface CodingHarness {
   readonly id: string;
+  preflight?(request: HarnessRequest): Promise<string[]>;
   run(request: HarnessRequest): Promise<HarnessResult>;
 }
