@@ -19,6 +19,7 @@ All notable changes to `@on-par/agent-factory` are recorded here. The package is
 - `--repo`, `--clone`, checkpoint fields, GitHub request parts and workflow URLs are validated before they reach `git` or the network. Template scanning and slugs run in linear time.
 - Redaction covers URL credentials and the values of secret-looking environment variables; events carry no absolute local paths or raw agent CLI output. `url` and `path` fields skip the long-key rule, so pull request URLs and relative paths are reported intact, and `GIT_AUTHOR_*` values are no longer treated as secrets.
 - The exact values of `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY` and `OPENAI_API_KEY` are redacted by name, and are replaced with `<secret>` in the title and body stored in `state.json`, in the work branch name and in the pull request title and body.
+- Free text redacts `Authorization` values with their scheme word and 64-character hex runs; only a 40-character commit sha is kept. Names with `WEBHOOK`, or `KEY`, `PAT`, `PASS` or `DSN` as a whole word, count as secret. A `url` field gets exact-value redaction before parsing too, and the warning for a signal checkpoint that cannot be saved names only the error code.
 - The boundary check also rejects local dependency sources, non-literal dynamic loads, escaping `tsconfig` fields and vitest aliases.
 
 ### Changed

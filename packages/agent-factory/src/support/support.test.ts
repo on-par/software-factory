@@ -224,6 +224,51 @@ describe('text helpers', () => {
     );
   });
 
+  it('redacts a 64 character hex run in free text and keeps a 40 character commit sha', () => {
+    const hex40 = 'a1b2c3d4'.repeat(5);
+    const hex64 = 'a1b2c3d4'.repeat(8);
+    expect(redactSecrets(`digest ${hex64} end`, {})).toBe('digest <secret> end');
+    expect(redactSecrets(`commit ${hex40} end`, {})).toBe(`commit ${hex40} end`);
+  });
+
+  it('redacts an authorization value together with its scheme word', () => {
+    const hex40 = 'a1b2c3d4'.repeat(5);
+    expect(redactSecrets(`Authorization: token ${hex40} sent`, {})).toBe('Authorization: <secret> sent');
+    expect(redactSecrets('authorization: Basic dXNlcg sent', {})).toBe('authorization: <secret> sent');
+    expect(redactSecrets('Authorization: Bearer abc.def sent', {})).toBe('Authorization: <secret> sent');
+    expect(redactSecrets('authorization=opaque sent', {})).toBe('authorization=<secret> sent');
+  });
+
+  it('removes an exact secret value from a URL field even when URL parsing would re-encode it', () => {
+    const env = { DEPLOY_TOKEN: 'plain words here' };
+    expect(redactUrl('https://example.test/plain words here/x', env)).toBe('https://example.test/<secret>/x');
+    expect(redactUrl('https://example.test/r/\u00fcber-value-1?x=1', { MY_SECRET: '\u00fcber-value-1' })).toBe(
+      'https://example.test/r/<secret>',
+    );
+  });
+
+  it('treats KEY, PAT, PASS and DSN as secret names only as whole words, and any name with WEBHOOK', () => {
+    const env = {
+      SIGNING_KEY: 'value-one-1',
+      GH_PAT: 'value-two-2',
+      DB_PASS: 'value-three-3',
+      SENTRY_DSN: 'value-four-4',
+      SLACK_WEBHOOK_URL: 'value-five-5',
+      PATH: '/usr/bin:/bin',
+      KEYBOARD_LAYOUT: 'keyboard-us',
+      MONKEY_MODE: 'monkey-mode',
+      PASSAGE_DIR: 'passage-dir',
+      PATTERN_FILE: 'pattern-file',
+    };
+    expect(secretEnvValues(env).sort()).toEqual([
+      'value-five-5',
+      'value-four-4',
+      'value-one-1',
+      'value-three-3',
+      'value-two-2',
+    ]);
+  });
+
   it('quotes shell values, slugs titles and wraps untrusted text so it cannot close its own block', () => {
     expect(shellQuote("it's")).toBe(`'it'\\''s'`);
     expect(slugify('  Add a Hello -- File!  ')).toBe('add-a-hello-file');

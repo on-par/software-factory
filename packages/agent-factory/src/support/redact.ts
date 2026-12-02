@@ -10,12 +10,13 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bAKIA[0-9A-Z]{16}/g, SECRET],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, SECRET],
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, SECRET],
+  [/\b(authorization\s*[:=]\s*)(?:(?:basic|bearer|digest|token)\s+)?[^\s<]+/gi, `$1${SECRET}`],
   [/Bearer\s+[^\s<]+/g, `Bearer ${SECRET}`],
   [/\b(https?|ssh|git|ftp):\/\/[^\s/@]+@/gi, `$1://${SECRET}@`],
-  [/\b(token|secret|password|passwd|api[_-]?key|authorization)(\s*[:=]\s*)[^\s<]+/gi, `$1$2${SECRET}`],
+  [/\b(token|secret|password|passwd|api[_-]?key)(\s*[:=]\s*)[^\s<]+/gi, `$1$2${SECRET}`],
 ];
 
-const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
 const KEY_RUN_MIN_CHARS = 32;
 const RANDOM_SEGMENT_MIN_CHARS = 16;
 
@@ -39,7 +40,7 @@ function redactKeyRun(run: string): string {
 }
 
 const SECRET_ENV_NAME =
-  /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY|AUTHORIZATION|(?:^|_)O?AUTH(?:_|$)/i;
+  /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY|AUTHORIZATION|WEBHOOK|(?:^|_)(?:O?AUTH|KEY|PAT|PASS|DSN)(?:_|$)/i;
 const SECRET_ENV_MIN_CHARS = 8;
 
 export function secretEnvValues(env: NodeJS.ProcessEnv): string[] {
@@ -67,18 +68,21 @@ function withoutQuery(text: string): string {
   return text.replace(/[?#].*$/s, '');
 }
 
+const ENCODED_SECRET = encodeURI(SECRET);
+
 export function redactUrl(input: string, env: NodeJS.ProcessEnv = process.env): string {
-  let cleaned = input;
+  const raw = redactSecretValues(input, env);
+  let cleaned = raw;
   try {
-    const url = new URL(input);
-    if (url.username === '' && url.password === '' && !/[?#]/.test(input)) return redactKnownSecrets(input, env);
+    const url = new URL(raw);
+    if (url.username === '' && url.password === '' && !/[?#]/.test(raw)) return redactKnownSecrets(raw, env);
     url.username = '';
     url.password = '';
     url.search = '';
     url.hash = '';
-    cleaned = url.href;
+    cleaned = url.href.split(ENCODED_SECRET).join(SECRET);
   } catch {
-    cleaned = withoutQuery(input);
+    cleaned = withoutQuery(raw);
   }
   return redactKnownSecrets(cleaned, env);
 }
