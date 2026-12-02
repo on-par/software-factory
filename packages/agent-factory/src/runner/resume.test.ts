@@ -186,3 +186,47 @@ steps:
     expect(lastSeqInFile(join(repoDir, 'junk.ndjson'))).toBe(4);
   });
 });
+
+describe('a signal during a failing command gate', () => {
+  it('skips the red-base check and ends interrupted with the gate step closed', async () => {
+    const { repoDir } = makeFixtureRepo(temps);
+    const bundle = inlineWorkflow(`
+schemaVersion: 1
+id: g
+name: G
+steps:
+  - { id: build, label: Build, kind: agent, agent: { harness: stub, model: m }, prompt: { text: "BUILD" } }
+  - { id: checks, label: Checks, kind: checks, gates: [{ type: command, name: tests, run: "exit 1" }] }
+`);
+    let interrupt: (() => Promise<boolean>) | undefined;
+    const commands: string[] = [];
+    let lines = '';
+    const result = await runWorkflow({
+      bundle,
+      repoDir,
+      work,
+      sink: (line) => {
+        lines += line;
+      },
+      harnessFor: createHarnessResolver({
+        overrides: { stub: new ScriptedHarness(() => ({ files: { 'b.txt': 'b' } })) },
+      }),
+      runCommand: async (argv, options) => {
+        commands.push(`${options.cwd === repoDir ? 'head' : 'base'}:${argv.join(' ')}`);
+        await interrupt?.();
+        return { exitCode: 1, output: 'failed', timedOut: false };
+      },
+      onReady: (handle) => {
+        interrupt = handle.interrupt;
+      },
+    });
+    expect(result).toMatchObject({ outcome: 'interrupted', kind: 'signal' });
+    expect(commands).toEqual(['head:sh -c exit 1']);
+    const report = checkRunEventStream(lines);
+    expect(report.errors).toEqual([]);
+    expect(report.events.find((e) => e.kind === 'step.finished' && e.step === 'checks')).toMatchObject({
+      data: { ok: false, failure: { kind: 'signal' } },
+    });
+    expect(sh(repoDir, 'worktree', 'list').split('\n')).toHaveLength(1);
+  });
+});

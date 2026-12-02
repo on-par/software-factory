@@ -17,7 +17,7 @@ import {
   sh,
 } from '../test-support/workflow-fixtures.js';
 import { createHarnessResolver } from '../harness/registry.js';
-import { readStandards, runWorkflow, workflowBranch } from './runner.js';
+import { publicSource, readStandards, runWorkflow, workflowBranch } from './runner.js';
 
 const temps = createTempDirs();
 afterEach(() => temps.cleanup());
@@ -258,5 +258,15 @@ steps:
     expect(sh(clean, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
     expect(sh(clean, 'rev-parse', 'HEAD')).toBe(detachedAt);
     expect(start).toBe(sh(repoDir, 'rev-parse', 'main'));
+  });
+});
+
+describe('publicSource', () => {
+  it('never shows a local path or a URL query in the event stream', () => {
+    expect(publicSource('bundled:default')).toBe('bundled:default');
+    expect(publicSource('env:FACTORY_WORKFLOW_JSON')).toBe('env:FACTORY_WORKFLOW_JSON');
+    expect(publicSource('/home/someone/flows/mine.yaml')).toBe('file:mine.yaml');
+    expect(publicSource('https://example.test/flows/w.yaml?token=abc')).toBe('https://example.test/flows/w.yaml');
+    expect(publicSource('https://')).toBe('url');
   });
 });
