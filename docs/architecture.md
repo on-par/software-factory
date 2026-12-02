@@ -13,7 +13,7 @@ Software Factory is a TypeScript, ESM-only npm-workspaces monorepo that ships Gi
 | `tui`           | `@on-par/factory-tui`    | Wave-1    | Read-only Ink TUI for a live view of the current run                     |
 | `adr-kit`       | `@on-par/adr-kit`        | Wave-1    | Pure ADR kernel, zero deps                                               |
 | `repo-context`  | `@on-par/repo-context`   | Wave-1    | Read-only repo reader port, zero deps                                    |
-| `agent-factory` | `@on-par/agent-factory`  | No        | Isolated workflow runner (`agent-factory` bin); imports no other package |
+| `agent-factory` | `@on-par/agent-factory`  | Separate  | Isolated workflow runner (`agent-factory` bin); imports no other package |
 
 ## Package dependencies
 

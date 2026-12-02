@@ -24,4 +24,4 @@ Run from the repository root:
 npm run verify --workspace @on-par/agent-factory
 ```
 
-That runs the import-boundary check, lint, typecheck, the tests with this package's coverage thresholds, the build, and `scripts/smoke.sh` (validates both bundled workflows and makes a stub run on a fixture repository). The package is not published yet (`"private": true`).
+That runs the import-boundary check, lint, typecheck, the tests with this package's coverage thresholds, the build, and `scripts/smoke.sh` (validates both bundled workflows and makes a stub run on a fixture repository). The package is published to npm and versioned on its own, separately from the `factory` packages.

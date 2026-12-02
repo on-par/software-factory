@@ -4,6 +4,10 @@ All notable changes to `@on-par/agent-factory` are recorded here. The package is
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-02
+
+First public release on npm.
+
 ### Added
 
 - First version of the isolated workflow runner and its `agent-factory` bin: `workflow run`, `validate`, `show` and `events`, and `--version --json`. It runs a versioned workflow (ordered agent, checks and ship steps with gates and bounded rework) against one issue or brief and streams v1 NDJSON events. It keeps red-base detection, step checkpoints with `--resume`, and project checks as ordinary command gates.
