@@ -40,7 +40,9 @@ GitHub access comes from `GH_TOKEN` (or `GITHUB_TOKEN`). The agent CLIs use thei
 The runner starts three kinds of child process: its own `git` commands, the agent CLIs, and `command` gates (plus the dependency install the red-base check runs).
 
 - `FACTORY_WORKFLOW_TOKEN`, `FACTORY_WORKFLOW_JSON` and `FACTORY_WORKFLOW_URL` are removed from the environment of every child. Only the runner reads them, to load the workflow.
-- `GH_TOKEN` and `GITHUB_TOKEN` are passed only to the runner's own `git` commands (for example `git push` through a credential helper). They are not passed to agent CLIs or `command` gates. There is no switch to pass them; an agent or a gate that needs GitHub access must get its own credential from the environment you run in.
+- `GH_TOKEN` and `GITHUB_TOKEN` are passed only to the runner's own network `git` commands (`git push` and `git ls-remote`, which reach the remote through your credential helper) and to the `git clone` of `--clone`. Local `git` commands, agent CLIs and `command` gates do not get them. There is no switch to pass them; an agent or a gate that needs GitHub access must get its own credential from the environment you run in.
+- The runner's own `git` commands run with hooks disabled (`core.hooksPath` points at the null device), so a hook that an agent writes under `.git/hooks` does not run with the runner's environment. Repositories that rely on hooks, for example to upload large-file storage objects on push, are not supported yet.
+- This is not a guarantee that an agent cannot obtain the token. An agent writes freely in the checkout, including `.git/config`, and the network `git` commands still read that file (a credential helper, a URL rewrite or a remote can be set there). Use a short-lived token scoped to the one repository, with only the permissions the run needs.
 - Every other variable is inherited unchanged.
 
 ## Where the workflow comes from
@@ -124,7 +126,7 @@ Template variables:
 | `{{standards}}` | `.factory/constitution.md`, `AGENTS.md` and `CLAUDE.md` from the checkout, when present |
 | `{{failures}}`  | Empty, or the failed gates from the previous round, wrapped as untrusted checker output |
 
-Every `command` gate also gets the template values as environment variables, each capped at 60,000 characters. Quote them when you use them (`"$AGENT_FACTORY_ISSUE"`):
+Every `command` gate also gets the template values as environment variables, each capped at 100 KiB of UTF-8 (cut on a character boundary). Quote them when you use them (`"$AGENT_FACTORY_ISSUE"`):
 
 | Variable                  | Value                   |
 | ------------------------- | ----------------------- |
@@ -144,12 +146,14 @@ A `command` gate's `gate.finished` summary names the gate and its exit status or
 - A `review` gate passes when the agent's last `VERDICT:` line says `PASS`.
 - A `ci` gate reads every page of check runs, plus the commit statuses, on the pushed head commit. It keeps waiting while a required check of the base branch has not registered (required checks come from branch protection and rulesets, when the token can read them), and fails naming the missing checks when it times out. With no checks at all and no required checks, it passes after a two-minute grace period.
 - When a gate fails and the step has `onFail`, the runner re-runs the named step with `{{failures}}` filled in and then continues forward, up to `maxRounds`. Without `onFail`, or after the last round, the run ends `failed`.
-- Red base: when a `command` gate fails on a step's first attempt, the runner runs the same command on the base commit in a temporary worktree. If it fails there too, the run ends `blocked` (kind `base-red`).
+- Red base: when a `command` gate fails on a step's first attempt, the runner runs the same command on the base commit in a temporary worktree. If it fails there too, the run ends `blocked` (kind `base-red`). A command the runner could not start at all (for example the program is missing) does not count as failing on the base.
 - An agent that prints a line starting `ESCALATE:` ends the run `blocked`.
 - A harness failure (rate limit, auth, unavailable, context, timeout) ends the step with `failure: {kind, message, resetAt?}` and the run `failed` (kind `provider`).
 - `limits.maxUsd`, `limits.maxMinutes` and `--deadline` end the run `failed` with kind `budget` or `timeout`. Agent and gate timeouts never run past the deadline.
+- `limits.maxMinutes` counts active time only: the time the runner process spent on the run. A checkpoint stores the active time so far, and a resumed run starts its clock again from that figure, so the time between an interruption and its resume does not count. `run.finished.durationMs` is the same active time, summed over every segment of the run. After a hard kill, which writes no checkpoint, the active time since the last checkpoint is not counted. `--deadline` is an absolute time and is not adjusted on resume.
 - Checkpoints: after each successful step, and on SIGTERM or SIGINT, the runner saves the working tree to `refs/factory/wip/<run>` and writes `state.json`. `--resume <state.json>` restores that tree and continues after the recorded step. Resume refuses a workflow whose sha256 changed.
 - Resume needs the same checkout on the same disk. `state.json` records the checkout's absolute path, the work branch, the base and head commits, the event log path and the spec path inside `.factory/run/`; the work tree itself is in the `refs/factory/wip/<run>` commit of that checkout. It does not hold the spec text or the failures of an unfinished rework round, so a resumed rework step starts without `{{failures}}`. In a container, keep the clone directory on a volume and resume in the same path.
+- `state.json` is not redacted. It holds the workflow source, including the query of a workflow URL, and the issue or brief title and body in clear. Treat it like the checkout itself. On resume of a workflow loaded from `FACTORY_WORKFLOW_URL`, the runner sends `FACTORY_WORKFLOW_TOKEN` again when the stored URL is the same as `FACTORY_WORKFLOW_URL`.
 
 ## Signals
 
@@ -221,10 +225,11 @@ Ordering rules (`agent-factory workflow events` checks them):
 Events carry redacted summaries only, never prompt text or raw tool output:
 
 - Every string field is capped at 2,000 characters before it is validated.
-- Free-text fields are redacted: known token formats, `Bearer` values, `key=value` credentials, credentials inside URLs, long key-like strings, and the exact values of environment variables whose names look secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*` and similar).
+- Free-text fields are redacted: known token formats, `Bearer` values, `key=value` credentials, credentials inside URLs, long key-like strings, and the exact values of environment variables whose names look secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `AUTH` as a whole word and similar; `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` do not count). Full commit shas and slash-separated paths whose parts are short and not random-looking are not treated as long key-like strings, so a relative path or a commit in a summary stays readable.
+- `url` and `path` fields are not run through the long-key rule. A `url` loses its user name, password, query and fragment; both keep the token-format and exact-value redaction. A pull request URL is reported exactly as the host returned it.
 - `run.started.workflow.source` is `bundled:<name>`, `env:FACTORY_WORKFLOW_JSON`, `file:<file name>` or the URL without its query. `checkpoint.stateFile` is relative to the checkout. Neither carries an absolute local path.
 - A step failure says which CLI failed and how (`claude exited 1 (rate-limit)`), not what the CLI printed.
-- The final summary line on stderr is redacted the same way.
+- The final summary line on stderr is redacted the same way; the pull request URL on it is cleaned like a `url` field.
 
 ## Sub-agents
 
@@ -266,4 +271,4 @@ docker run --rm \
   agent-factory workflow run --repo owner/name --clone /work/repo --issue 42 --events -
 ```
 
-Read the NDJSON from stdout and the human progress from stderr. To make a run resumable across container restarts, mount a volume for the clone directory and pass `--resume` with its `state.json`. `GH_TOKEN` is used only by the runner's own `git` and API calls; the agent CLI does not see it.
+Read the NDJSON from stdout and the human progress from stderr. To make a run resumable across container restarts, mount a volume for the clone directory and pass `--resume` with its `state.json`. `GH_TOKEN` is passed only to the runner's network `git` commands and used for its API calls; it is not in the agent CLI's environment, but see [the environment of child processes](#the-environment-of-child-processes) for what that does and does not guarantee.
