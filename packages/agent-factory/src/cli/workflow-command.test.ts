@@ -181,6 +181,37 @@ describe('agent-factory workflow run', () => {
     expect(await cmdWorkflowRunExit({ issue: '1', brief: 'b.md' }, { ...c.deps, cwd: repo })).toBe(2);
     expect(c.err.join('')).toMatch(/exactly one/);
   });
+
+  it('exits 2 with one line for a bad checkpoint, deadline, repo or issue fetch', async () => {
+    const repo = fixtureRepo();
+    writeFileSync(join(repo, 'brief.md'), '# B\n');
+    writeFileSync(join(repo, 'state.json'), '{"version":1}');
+    const failing = {
+      fetchIssue: () => Promise.reject(new Error('GitHub GET /repos/acme/w/issues/5 returned HTTP 404\nmore')),
+    };
+    const cases: [Parameters<typeof cmdWorkflowRunExit>[0], RegExp, Record<string, unknown>][] = [
+      [{ resume: 'state.json' }, /^agent-factory workflow: invalid --resume: checkpoint .* is invalid: /, {}],
+      [{ resume: 'missing.json' }, /^agent-factory workflow: invalid --resume: cannot read checkpoint/, {}],
+      [{ brief: 'brief.md', deadline: 'soon' }, /^agent-factory workflow: invalid --deadline: --deadline must be/, {}],
+      [
+        { brief: 'brief.md', repo: 'not a slug' },
+        /^agent-factory workflow: invalid --repo: --repo must be owner\/name/,
+        {},
+      ],
+      [
+        { issue: '5', repo: 'acme/w' },
+        /^agent-factory workflow: could not fetch issue #5: GitHub GET \/repos\/acme\/w\/issues\/5 returned HTTP 404$/,
+        { github: () => failing },
+      ],
+    ];
+    for (const [flags, message, extra] of cases) {
+      const io = capture();
+      expect(await cmdWorkflowRunExit(flags, { ...io.deps, cwd: repo, ...extra })).toBe(2);
+      const text = io.err.join('');
+      expect(text.trimEnd().split('\n')).toHaveLength(1);
+      expect(text.trimEnd()).toMatch(message);
+    }
+  });
 });
 
 describe('agent-factory workflow events', () => {

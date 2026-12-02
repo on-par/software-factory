@@ -50,9 +50,30 @@ export function signalBoundMs(deadlineMs: number | undefined, nowMs: number): nu
 }
 
 export class WorkflowUsageError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'WorkflowUsageError';
+  }
+}
+
+function oneLine(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).split('\n')[0].trim();
+}
+
+function asUsage<T>(what: string, run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    throw new WorkflowUsageError(`${what}: ${oneLine(error)}`, { cause: error });
+  }
+}
+
+async function asUsageAsync<T>(what: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof WorkflowUsageError) throw error;
+    throw new WorkflowUsageError(`${what}: ${oneLine(error)}`, { cause: error });
   }
 }
 
@@ -151,7 +172,8 @@ async function workFor(
       '--issue needs GitHub access: set GH_TOKEN and run in a GitHub checkout or pass --repo',
     );
   }
-  return github.fetchIssue(parseIssue(flags.issue ?? ''));
+  const issue = parseIssue(flags.issue ?? '');
+  return asUsageAsync(`could not fetch issue #${issue}`, () => github.fetchIssue(issue));
 }
 
 interface SignalWatch {
@@ -203,7 +225,7 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
       throw new WorkflowUsageError('pass exactly one of --issue <n> or --brief <file>');
     }
     const resumeState: CheckpointState | undefined = flags.resume
-      ? loadCheckpoint(resolve(cwd, flags.resume))
+      ? asUsage('invalid --resume', () => loadCheckpoint(resolve(cwd, flags.resume ?? '')))
       : undefined;
     const bundle = await loadBundle(
       flags.workflow ?? (resumeState ? workflowFlagFromSource(resumeState.workflowSource) : undefined),
@@ -212,10 +234,14 @@ export async function cmdWorkflowRun(flags: WorkflowRunFlags, deps: WorkflowCliD
     const repoDir = resumeState?.repoDir ?? repoDirFor(flags, cwd);
     const slug =
       flags.repo ?? resumeState?.repo ?? repoSlugFromRemote(gitOut(repoDir, ['remote', 'get-url', 'origin']) ?? '');
-    const github = githubFor(flags, slug, deps);
+    if (flags.repo !== undefined) asUsage('invalid --repo', () => parseRepoSlug(flags.repo ?? ''));
+    const github = asUsage('invalid --repo', () => githubFor(flags, slug, deps));
     const work = resumeState ? undefined : await workFor(flags, github, cwd);
     const now = deps.now ?? Date.now;
-    deadlineMs = flags.deadline === undefined ? undefined : parseDeadline(flags.deadline, now());
+    deadlineMs =
+      flags.deadline === undefined
+        ? undefined
+        : asUsage('invalid --deadline', () => parseDeadline(flags.deadline ?? '', now()));
     const runId = resumeState?.runId ?? newRunId(now());
     const toStdout = flags.events === '-';
     eventsPath =
