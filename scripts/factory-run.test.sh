@@ -334,7 +334,7 @@ echo "PASS factory-run.yml shape"
 lint() {
   if command -v actionlint >/dev/null 2>&1; then
     actionlint "$@"
-  elif command -v docker >/dev/null 2>&1; then
+  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     local f dir
     f="$1"
     # mount the repo root for in-repo files so local `uses: ./...` resolves
