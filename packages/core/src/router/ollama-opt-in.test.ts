@@ -87,17 +87,8 @@ describe('local model provider probing is opt-in', () => {
     expect(judgeModel(gate)).toBe('qwen2.5-coder:14b');
   });
 
-  it('probes the default local endpoint when the repo config pins an Ollama model', async () => {
-    const repo: RepoFactoryConfig = { version: 2, models: { pins: { triage: 'qwen2.5-coder:14b' } } };
-    const { urls, router } = setup(applyRepoConfig(loadModelsConfig(), repo));
-
-    const gate = await judge(router);
-
-    expect(urls[0]).toBe('http://127.0.0.1:11434/api/version');
-    expect(judgeModel(gate)).toBe('qwen2.5-coder:14b');
-  });
-
-  it('sends chat requests to the probed default endpoint when OLLAMA_BASE_URL is empty and the repo config pins an Ollama model', async () => {
+  it('probes and chats on the default local endpoint when OLLAMA_BASE_URL is empty and the repo config pins an Ollama model', async () => {
+    vi.stubEnv('OLLAMA_BASE_URL', '');
     const repo: RepoFactoryConfig = { version: 2, models: { pins: { triage: 'qwen2.5-coder:14b' } } };
     const { urls, router } = setup(applyRepoConfig(loadModelsConfig(), repo));
 
