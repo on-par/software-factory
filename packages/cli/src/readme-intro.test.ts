@@ -1,14 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-
-const readFrom = (envVar: string, file: string): string =>
-  readFileSync(process.env[envVar] ? resolve(process.cwd(), process.env[envVar]) : join(repoRoot, file), 'utf8');
-const rootReadme = readFrom('FACTORY_README_PATH', 'README.md');
-const cliReadme = readFrom('FACTORY_CLI_README_PATH', 'packages/cli/README.md');
+const readmeAt = (...parts: string[]): string =>
+  readFileSync(fileURLToPath(new URL(`../../../${parts.join('/')}`, import.meta.url)), 'utf8');
+const rootReadme = readmeAt('README.md');
+const cliReadme = readmeAt('packages', 'cli', 'README.md');
 
 const INTRO_ENGINES = ['Claude', 'Codex', 'OpenCode', 'GitHub Copilot', 'Pi', 'Ollama'];
 const OLD_INTRO =
