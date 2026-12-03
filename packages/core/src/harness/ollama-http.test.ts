@@ -5,6 +5,7 @@ import { ModelRegistry } from '../models/index.js';
 import { codingHarnessContractCases, makeContractRequest } from './contract.js';
 import { HarnessError } from './index.js';
 import type { OllamaFetchFn } from './ollama-http.js';
+import { OllamaAgenticHarness } from './ollama-agentic.js';
 import { OllamaHttpHarness } from './ollama-http.js';
 
 function okFetch(json: unknown): OllamaFetchFn {
@@ -143,6 +144,29 @@ describe('OllamaHttpHarness base URL override', () => {
     await harness.run(makeContractRequest({ model: 'ollama-model', registry }));
 
     expect(rec.calls[0].input).toBe('http://gpu-box:11434/api/chat');
+  });
+
+  it.each([
+    ['empty', ''],
+    ['unset', undefined],
+  ])('uses the default endpoint when OLLAMA_BASE_URL is %s', async (_label, value) => {
+    vi.stubEnv('OLLAMA_BASE_URL', value);
+    const rec = recordingFetch();
+    const harness = new OllamaHttpHarness(rec.fn);
+
+    await harness.run(makeContractRequest({ model: 'ollama-model', registry }));
+
+    expect(rec.calls[0].input).toBe('http://127.0.0.1:11434/api/chat');
+  });
+
+  it('falls back to the default endpoint in OllamaAgenticHarness when OLLAMA_BASE_URL is empty', async () => {
+    vi.stubEnv('OLLAMA_BASE_URL', '');
+    const rec = recordingFetch();
+    const harness = new OllamaAgenticHarness(rec.fn, async () => ({ stdout: '', stderr: '' }));
+
+    await harness.run(makeContractRequest({ model: 'ollama-model', registry })).catch(() => undefined);
+
+    expect(rec.calls[0].input).toBe('http://127.0.0.1:11434/api/chat');
   });
 });
 

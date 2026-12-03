@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { ollamaEndpoint } from '../router/ollama-probe.js';
 import type { ExecFn } from '../utils/exec.js';
 import { defaultExecFn } from '../utils/exec.js';
 import { classifyFailure } from './classify.js';
@@ -106,7 +107,7 @@ export class OllamaAgenticHarness implements CodingHarness {
 
   async run(request: HarnessRequest): Promise<HarnessResult> {
     const { model, prompt, worktree, timeoutSeconds, registry, env, onPgid } = request;
-    const baseUrl = (process.env.OLLAMA_BASE_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const baseUrl = ollamaEndpoint();
     const nativeModel = registry.getProviderModel(model);
     const options = registry.getProviderOptions(model);
     const effort = registry.getEffort(model, request.task);
