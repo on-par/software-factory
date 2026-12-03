@@ -144,6 +144,26 @@ describe('OllamaHttpHarness base URL override', () => {
 
     expect(rec.calls[0].input).toBe('http://gpu-box:11434/api/chat');
   });
+
+  it('falls back to the default endpoint when OLLAMA_BASE_URL is empty', async () => {
+    vi.stubEnv('OLLAMA_BASE_URL', '');
+    const rec = recordingFetch();
+    const harness = new OllamaHttpHarness(rec.fn);
+
+    await harness.run(makeContractRequest({ model: 'ollama-model', registry }));
+
+    expect(rec.calls[0].input).toBe('http://127.0.0.1:11434/api/chat');
+  });
+
+  it('uses the default endpoint when OLLAMA_BASE_URL is unset', async () => {
+    vi.stubEnv('OLLAMA_BASE_URL', undefined);
+    const rec = recordingFetch();
+    const harness = new OllamaHttpHarness(rec.fn);
+
+    await harness.run(makeContractRequest({ model: 'ollama-model', registry }));
+
+    expect(rec.calls[0].input).toBe('http://127.0.0.1:11434/api/chat');
+  });
 });
 
 describe('OllamaHttpHarness failure classification', () => {
