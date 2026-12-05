@@ -13,16 +13,16 @@ import {
 } from '@on-par/factory-core/internal';
 
 import { listOpenPulls } from './ci-pending-draft-sweep.js';
-import type { StatusJson } from './json-contract.js';
-
-export type NeedsYouRow = NonNullable<StatusJson['needsYou']>[number];
+import type { NeedsYouRow } from './status-needs-you-contract.js';
 
 const PAGE_SIZE = 100;
-const BATCH = 10;
+const BATCH_SIZE = 10;
 
 async function inBatches<T, R>(items: readonly T[], fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
-  for (let i = 0; i < items.length; i += BATCH) out.push(...(await Promise.all(items.slice(i, i + BATCH).map(fn))));
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
+    out.push(...(await Promise.all(items.slice(i, i + BATCH_SIZE).map(fn))));
+  }
   return out;
 }
 
@@ -37,8 +37,28 @@ async function parkReason(octokit: Octokit, owner: string, repo: string, issue: 
   return readParkState(own, workKeyFromIssue(issue))?.reason ?? null;
 }
 
-export async function readNeedsYou(opts: { octokit: Octokit; repo: string; prefix: string }): Promise<NeedsYouRow[]> {
-  const { octokit, repo, prefix } = opts;
+const hasNeedsDesignLabel = (labels: readonly string[]): boolean =>
+  labels.some((label) => label.trim().toLowerCase() === NEEDS_DESIGN_LABEL);
+
+async function parkedRow(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  issue: { number: number; labels: string[] },
+  self: SelfIdentity,
+): Promise<NeedsYouRow> {
+  const reason = await parkReason(octokit, owner, repo, issue.number, self);
+  const held = hasNeedsDesignLabel(issue.labels) && (reason === null || reason === 'held');
+  return { issue: issue.number, state: held ? 'held' : 'parked', reason, prNumber: null };
+}
+
+export async function readNeedsYou(opts: {
+  octokit: Octokit;
+  repo: string;
+  prefix: string;
+  factoryBusy?: ReadonlySet<number>;
+}): Promise<NeedsYouRow[]> {
+  const { octokit, repo, prefix, factoryBusy = new Set<number>() } = opts;
   const [owner, name] = repo.split('/');
   const self = await resolveSelfIdentity(octokit);
   const parked = await createOctokitQueueClient(octokit).listOpenIssuesWithLabels({
@@ -46,19 +66,17 @@ export async function readNeedsYou(opts: { octokit: Octokit; repo: string; prefi
     repo: name,
     labels: [PARKED_LABEL],
   });
-  const rows: NeedsYouRow[] = await inBatches(parked, async (i) => ({
-    issue: i.number,
-    state: i.labels.includes(NEEDS_DESIGN_LABEL) ? 'held' : 'parked',
-    reason: await parkReason(octokit, owner, name, i.number, self),
-  }));
+  const rows = await inBatches(parked, (issue) => parkedRow(octokit, owner, name, issue, self));
   const seen = new Set(rows.map((r) => r.issue));
   const candidates = (await listOpenPulls(octokit, repo))
     .map((pull) => ({ pull: pull.number, issue: factoryBranchIssue(pull.head.ref, prefix) }))
-    .filter((c): c is { pull: number; issue: number } => c.issue !== null && !seen.has(c.issue));
-  const reviews = await inBatches(candidates, async ({ pull, issue }) => {
+    .filter(
+      (c): c is { pull: number; issue: number } => c.issue !== null && !seen.has(c.issue) && !factoryBusy.has(c.issue),
+    );
+  const reviews = await inBatches(candidates, async ({ pull, issue }): Promise<NeedsYouRow | null> => {
     const loaded = await loadPrRunState({ octokit, repo, prNumber: pull, key: workKeyFromIssue(issue) });
     return loaded.status === 'found' && loaded.state.status === 'awaiting-review'
-      ? { issue, state: 'awaiting-review' as const, reason: `PR #${pull} is waiting for review` }
+      ? { issue, state: 'awaiting-review', reason: `PR #${pull} is waiting for review`, prNumber: pull }
       : null;
   });
   for (const r of reviews) {

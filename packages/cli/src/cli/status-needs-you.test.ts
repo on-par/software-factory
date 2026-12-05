@@ -1,9 +1,15 @@
-import { workKeyFromIssue } from '@on-par/factory-core';
-import { savePrRunState, publishParkComment, type PrRunState } from '@on-par/factory-core/internal';
+import { getFactoryPaths, workKeyFromIssue } from '@on-par/factory-core';
+import {
+  landDeferredFile,
+  publishParkComment,
+  savePrRunState,
+  upsertLandDeferred,
+  type PrRunState,
+} from '@on-par/factory-core/internal';
 import { describe, expect, it, vi } from 'vitest';
 
 import { statusJsonSchema } from './json-contract.js';
-import { formatNeedsYouSection } from './status-needs-you.js';
+import { formatNeedsYouSection, readNeedsYou } from './status-needs-you.js';
 import { h, installShipHarness, logged, runMainWith } from './test-support/ship-harness.js';
 
 installShipHarness();
@@ -85,9 +91,9 @@ describe('factory status Needs you (#4389)', () => {
     await runMain('status', '--json');
     const json = JSON.parse(logged().trim());
     expect(json.needsYou).toEqual([
-      { issue: 10, state: 'parked', reason: 'ci-failed' },
-      { issue: 11, state: 'held', reason: 'held' },
-      { issue: 12, state: 'awaiting-review', reason: 'PR #120 is waiting for review' },
+      { issue: 10, state: 'parked', reason: 'ci-failed', prNumber: null },
+      { issue: 11, state: 'held', reason: 'held', prNumber: null },
+      { issue: 12, state: 'awaiting-review', reason: 'PR #120 is waiting for review', prNumber: 120 },
     ]);
     expect(statusJsonSchema.parse(json)).toEqual(json);
 
@@ -117,8 +123,51 @@ describe('factory status Needs you (#4389)', () => {
     await runMain('status', '--json');
     expect(JSON.parse(logged().trim()).needsYou).toBeNull();
     expect(formatNeedsYouSection(null)).toEqual(['  (unavailable)']);
-    expect(formatNeedsYouSection([{ issue: 5, state: 'parked', reason: null }])).toEqual([
+    expect(formatNeedsYouSection([{ issue: 5, state: 'parked', reason: null, prNumber: null }])).toEqual([
       '  #5 parked: (no park comment)',
     ]);
+  });
+
+  it('marks held only for a needs-design hold, matching the label case-insensitively', async () => {
+    stubGitHub(
+      [
+        { number: 20, labels: [{ name: 'factory:parked' }, { name: ' Factory:Needs-Design ' }] },
+        { number: 21, labels: [{ name: 'factory:parked' }, { name: 'factory:needs-design' }] },
+        { number: 22, labels: [{ name: 'factory:parked' }, { name: 'factory:needs-design' }] },
+      ],
+      [],
+      { 20: [await parkBody(20, 'held')], 21: [await parkBody(21, 'ci-failed')] },
+    );
+    expect(await readNeedsYou({ octokit: h.octokit, repo: 'o/r', prefix: 'factory/' })).toEqual([
+      { issue: 20, state: 'held', reason: 'held', prNumber: null },
+      { issue: 21, state: 'parked', reason: 'ci-failed', prNumber: null },
+      { issue: 22, state: 'held', reason: null, prNumber: null },
+    ]);
+  });
+
+  it('skips awaiting-review PRs the factory is still working on (active claim or land-deferred)', async () => {
+    stubGitHub([], [{ number: 130, head: { ref: 'factory/13-deferred' } }], { 130: [await reviewBody(13, 130)] });
+    expect(
+      await readNeedsYou({ octokit: h.octokit, repo: 'o/r', prefix: 'factory/', factoryBusy: new Set([13]) }),
+    ).toEqual([]);
+
+    await upsertLandDeferred(landDeferredFile(getFactoryPaths(h.repoRoot)), {
+      issue: 13,
+      prNumber: 130,
+      branch: 'factory/13-deferred',
+      firstDeferredAt: Date.parse('2026-01-01T00:00:00Z'),
+      deferrals: 1,
+      nextRetryAt: Date.parse('2026-01-01T00:01:00Z'),
+      lastMessage: 'base kept moving',
+    });
+    await runMain('status', '--json');
+    expect(JSON.parse(logged().trim()).needsYou).toEqual([]);
+  });
+
+  it('reports null when the tracker is Linear, even though GitHub has a parked issue', async () => {
+    stubGitHub([{ number: 10, labels: [{ name: 'factory:parked' }] }], [], {});
+    h.factoryConfig = { ...h.factoryConfig, tracker: { kind: 'linear' } } as typeof h.factoryConfig;
+    await runMain('status', '--json');
+    expect(JSON.parse(logged().trim()).needsYou).toBeNull();
   });
 });

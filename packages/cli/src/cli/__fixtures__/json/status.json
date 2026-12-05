@@ -58,5 +58,5 @@
   "providers": [],
   "activeAlerts": [],
   "landDeferred": [],
-  "needsYou": [{ "issue": 41, "state": "parked", "reason": "ci-failed" }]
+  "needsYou": [{ "issue": 41, "state": "parked", "reason": "ci-failed", "prNumber": null }]
 }

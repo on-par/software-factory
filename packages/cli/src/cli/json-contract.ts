@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { handoffJsonSchema } from './handoff-contract.js';
+import { needsYouRowSchema } from './status-needs-you-contract.js';
 
 const loosePayloadSchema = z.object({}).catchall(z.any());
 
@@ -8,12 +9,6 @@ const loosePayloadSchema = z.object({}).catchall(z.any());
 export const openFactoryDraftsJsonSchema = z
   .object({ count: z.number(), oldestHours: z.number().nullable() })
   .nullable();
-
-const needsYouRowSchema = z.object({
-  issue: z.number(),
-  state: z.enum(['parked', 'held', 'awaiting-review']),
-  reason: z.string().nullable(),
-});
 
 export const statusJsonSchema = z.object({
   schemaVersion: z.literal(1),

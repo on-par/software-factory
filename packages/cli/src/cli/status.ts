@@ -56,7 +56,8 @@ import { readStopFileStatus, stopSentinelStatusLine } from './stop-sentinel.js';
 import { formatHostSlotsSection } from './status-host-slots.js';
 import { buildStatusJson, statusProviderInputs } from './status-json.js';
 import { formatLandDeferredSection, readLandDeferredStatus } from './status-land-deferred.js';
-import { formatNeedsYouSection, readNeedsYou, type NeedsYouRow } from './status-needs-you.js';
+import type { NeedsYouRow } from './status-needs-you-contract.js';
+import { formatNeedsYouSection, readNeedsYou } from './status-needs-you.js';
 import { checkSweepHeartbeat, defaultSweepHeartbeatDeps, formatSweepHeartbeatStatusLine } from './sweep-heartbeat.js';
 import { buildStatusUpdateJson, formatUpdateStatusLine, readUpdateState, updateStatePath } from './update-state.js';
 
@@ -165,11 +166,23 @@ async function readDrafts(ghRepo: string, configPath: string, rt: StatusRuntime)
   return readOpenFactoryDrafts({ octokit: rt.getOctokit(), owner, repo, prefix });
 }
 
-async function readNeedsYouRows(ghRepo: string, configPath: string, rt: StatusRuntime): Promise<NeedsYouRow[] | null> {
+async function readNeedsYouRows(
+  ghRepo: string,
+  configPath: string,
+  rt: StatusRuntime,
+  busy: { active: ReadonlyArray<{ issue: number }>; landDeferred: ReadonlyArray<{ issue: number }> },
+): Promise<NeedsYouRow[] | null> {
   if (!rt.hasGitHubToken()) return null;
   try {
-    const prefix = resolveBranchPrefix(rt.configLoaders.loadFactoryConfigForRepo(configPath));
-    return await readNeedsYou({ octokit: rt.getOctokit(), repo: ghRepo, prefix });
+    const config = rt.configLoaders.loadFactoryConfigForRepo(configPath);
+    if (resolveTrackerConfig(config).kind === 'linear') return null;
+    const factoryBusy = new Set([...busy.active, ...busy.landDeferred].map((entry) => entry.issue));
+    return await readNeedsYou({
+      octokit: rt.getOctokit(),
+      repo: ghRepo,
+      prefix: resolveBranchPrefix(config),
+      factoryBusy,
+    });
   } catch {
     return null;
   }
@@ -236,7 +249,10 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
           disk: readStatusDisk(repoRoot, ghRepo, paths, rt),
           landDeferred: landDeferred.records,
           maxLandDeferrals: landDeferred.maxDeferrals,
-          needsYou: await readNeedsYouRows(ghRepo, paths.config, rt),
+          needsYou: await readNeedsYouRows(ghRepo, paths.config, rt, {
+            active: view.active,
+            landDeferred: landDeferred.records,
+          }),
           now: Date.now(),
         }),
       ),
@@ -316,7 +332,11 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
   for (const line of formatLandDeferredSection(landDeferredStatus)) console.log(line);
 
   console.log(styleText('bold', '\n== Needs you =='));
-  for (const line of formatNeedsYouSection(await readNeedsYouRows(ghRepo, paths.config, rt))) console.log(line);
+  const needsYou = await readNeedsYouRows(ghRepo, paths.config, rt, {
+    active: view.active,
+    landDeferred: landDeferredStatus.records,
+  });
+  for (const line of formatNeedsYouSection(needsYou)) console.log(line);
 
   if (resolveTrackerConfig(factoryConfig).kind === 'linear') {
     console.log(styleText('bold', '\n== Queue (Linear) =='));

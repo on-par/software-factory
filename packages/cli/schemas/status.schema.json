@@ -392,9 +392,12 @@
               },
               "reason": {
                 "type": ["string", "null"]
+              },
+              "prNumber": {
+                "type": ["number", "null"]
               }
             },
-            "required": ["issue", "state", "reason"],
+            "required": ["issue", "state", "reason", "prNumber"],
             "additionalProperties": false
           }
         },
