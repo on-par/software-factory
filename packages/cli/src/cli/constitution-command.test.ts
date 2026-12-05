@@ -114,12 +114,24 @@ describe('cli commands (via main dispatch)', () => {
       expect(logged()).toContain('beta — (no checkers)');
     });
 
-    it('--checkers prints every built-in checker with a description', async () => {
+    it('--checkers prints every built-in checker with its gate kind and description (#4388)', async () => {
+      const AGENT_FACTORY_GATE_TYPES = ['command', 'review', 'file', 'diff', 'ci'];
       const res = await runMain('constitution', '--checkers');
       expect(res.exited).toBe(false);
-      const out = logged();
-      for (const c of listBuiltInCheckers()) expect(out).toContain(`${c.name} — ${c.description}`);
-      expect(out).toContain('custom_<name>');
+      const lines = logged()
+        .split('\n')
+        .filter((l) => l.trim().length > 0);
+      const printed = new Map<string, string>();
+      for (const line of lines) {
+        const m = /^\s+(\S+) \[([^\]]*)\] — (.+)$/.exec(line);
+        expect(m, `line without a kind: ${line}`).not.toBeNull();
+        const [, name = '', kind = ''] = m ?? [];
+        expect(AGENT_FACTORY_GATE_TYPES, `${name} prints kind '${kind}'`).toContain(kind);
+        printed.set(name, kind);
+      }
+      for (const c of listBuiltInCheckers()) expect(printed.get(c.name)).toBe(c.kind);
+      expect(printed.get('custom_<name>')).toBe('review');
+      expect(printed.size).toBe(listBuiltInCheckers().length + 1);
     });
 
     it('--product overwrites the unmodified init scaffold without --force', async () => {
