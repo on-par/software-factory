@@ -9,6 +9,9 @@
       "path": "../adr-kit/tsconfig.build.json"
     },
     {
+      "path": "../agent-factory/tsconfig.build.json"
+    },
+    {
       "path": "../contracts/tsconfig.build.json"
     },
     {

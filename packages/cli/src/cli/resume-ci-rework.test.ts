@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { workKeyFromIssue, type RunPorts } from '@on-par/factory-core';
@@ -24,6 +24,15 @@ const ISSUE = 5;
 const PR = 41;
 const BRANCH = 'factory/5-x';
 const REWORK_COMMIT = 'fix the failing check';
+const SHIP_CAP_ONE_WORKFLOW = `schemaVersion: 1
+id: default
+name: Ship cap one
+steps:
+  - { id: plan, label: plan, kind: agent, agent: { harness: claude-cli, model: m }, prompt: { builtin: plan } }
+  - { id: build, label: build, kind: agent, agent: { harness: claude-cli, model: m }, prompt: { builtin: build } }
+  - { id: checks, label: checks, kind: checks, gates: [{ type: diff }], onFail: { rework: build, maxRounds: 3 } }
+  - { id: ship, label: ship, kind: ship, gates: [{ type: ci }], onFail: { rework: build, maxRounds: 1 } }
+`;
 
 type ShipPhase = NonNullable<RunPorts['shipPhase']>;
 type ShipReply = Awaited<ReturnType<ShipPhase>>;
@@ -182,9 +191,19 @@ describe('factory resume <issue> --from ci-rework', () => {
     expectNoChange(before);
   });
 
-  it('honours the configured cap from the environment', async () => {
+  it.each([
+    { name: 'the configured cap from the environment', envCap: '1', workflow: undefined },
+    { name: 'the default workflow cap when the environment allows more', envCap: '5', workflow: SHIP_CAP_ONE_WORKFLOW },
+  ])('refuses at $name', async ({ envCap, workflow }) => {
     trackEnv('FACTORY_MAX_CI_REWORK_ROUNDS');
-    process.env.FACTORY_MAX_CI_REWORK_ROUNDS = '1';
+    trackEnv('XDG_CONFIG_HOME');
+    process.env.FACTORY_MAX_CI_REWORK_ROUNDS = envCap;
+    process.env.XDG_CONFIG_HOME = tmp.makeSync('factory-xdg-');
+    if (workflow) {
+      const workflows = join(process.env.XDG_CONFIG_HOME, 'factory', 'workflows');
+      mkdirSync(workflows, { recursive: true });
+      writeFileSync(join(workflows, 'default.yaml'), workflow);
+    }
     await writeRun({ ciReworkRounds: { [String(PR)]: 1 } });
     checks(['ci', 'completed', 'failure']);
     expect(await resume(String(ISSUE), '--from', 'ci-rework')).toEqual({ exited: true, code: 1 });

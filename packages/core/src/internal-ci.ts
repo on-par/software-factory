@@ -14,3 +14,4 @@ export { hasAnyCiSignal, listAllCheckRuns, watchChecks, watchChecksWithInfraReru
 export type { RequiredChecksState } from './utils/required-checks.js';
 export { classifyHeadChecks, fetchRequiredContexts, warnNoBranchProtectionOnce } from './utils/required-checks.js';
 export { ciReworkRoundsFor } from './run/ci-rework-rounds.js';
+export { workflowCiReworkCap } from './run/ship-workflow.js';

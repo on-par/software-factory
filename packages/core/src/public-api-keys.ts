@@ -70,6 +70,7 @@ export const ITERATE_INTERNAL_KEYS = [
   'fetchRequiredContexts',
   'warnNoBranchProtectionOnce',
   'ciReworkRoundsFor',
+  'workflowCiReworkCap',
 ];
 
 /** ./internal names added by the land-deferred retry queue (#3957). */

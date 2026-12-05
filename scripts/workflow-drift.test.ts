@@ -73,6 +73,7 @@ async function factoryPhaseOrder(): Promise<string[]> {
       events: () => () => {},
       breaker: new ProviderBreaker(join(dir, 'breaker.json')),
       resolveConstitution: () => null,
+      workflowSource: { env: { XDG_CONFIG_HOME: join(dir, 'no-user-workflows') } },
       installLaneDependencies: async () => ({ status: 'skipped' as const, reason: 'stub' }),
       planPhase: async () => {
         calls.push('PLAN');
@@ -97,14 +98,18 @@ async function factoryPhaseOrder(): Promise<string[]> {
   return calls;
 }
 
-describe('default workflow drift (#4390 slice 1)', () => {
+describe('default workflow drift (#4390)', () => {
   it('reads the repo copy of default.yaml by absolute path, so no env or user override can hide drift', () => {
     expect(realpathSync(DEFAULT_WORKFLOW)).toBe(
       realpathSync(join(REPO_ROOT, 'packages/agent-factory/workflows/default.yaml')),
     );
   });
 
-  it('factory runs its phases in default.yaml step order (extra CHECK gates allowed; gates not compared)', async () => {
+  it('keeps the plan, build, checks and ship steps, so the default run still opens a PR', async () => {
+    expect(await workflowStepIds()).toEqual(['plan', 'build', 'checks', 'ship']);
+  });
+
+  it('factory runs its phases in the bundled default.yaml step order', async () => {
     const [stepIds, phases] = await Promise.all([workflowStepIds(), factoryPhaseOrder()]);
     const mapped = phases.map((phase) => FACTORY_PHASE_TO_STEP[phase] ?? `unmapped factory phase ${phase}`);
     expect(mapped).toEqual(stepIds);

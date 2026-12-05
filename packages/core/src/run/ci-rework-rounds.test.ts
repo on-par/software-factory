@@ -82,6 +82,12 @@ describe('CI rework rounds in run state', () => {
     expect(ciReworkRoundsFor(state, 9, { FACTORY_MAX_CI_REWORK_ROUNDS: '4' })).toEqual({ used: 1, cap: 4 });
   });
 
+  it('never reports a cap above the default workflow cap', () => {
+    const state = { ciReworkRounds: { '9': 1 } };
+    expect(ciReworkRoundsFor(state, 9, { FACTORY_MAX_CI_REWORK_ROUNDS: '5' }, 1)).toEqual({ used: 1, cap: 1 });
+    expect(ciReworkRoundsFor(state, 9, { FACTORY_MAX_CI_REWORK_ROUNDS: '1' }, 3)).toEqual({ used: 1, cap: 1 });
+  });
+
   it('ignores a malformed persisted count', () => {
     const state = { ciReworkRounds: { '9': -1, '10': 1.5 } };
     expect(ciReworkRoundsFor(state, 9, {})).toEqual({ used: 0, cap: 2 });

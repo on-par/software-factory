@@ -22,10 +22,11 @@ export function ciReworkRoundsFor(
   state: Pick<IssueRunState, 'ciReworkRounds'> | null | undefined,
   prNumber: number,
   env: NodeJS.ProcessEnv = process.env,
+  workflowCap = Number.POSITIVE_INFINITY,
 ): CiReworkRoundsUsage {
   const used = state?.ciReworkRounds?.[String(prNumber)];
   return {
     used: typeof used === 'number' && Number.isSafeInteger(used) && used >= 0 ? used : 0,
-    cap: resolveMaxCiReworkRounds(env),
+    cap: Math.min(resolveMaxCiReworkRounds(env), workflowCap),
   };
 }

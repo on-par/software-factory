@@ -7,6 +7,7 @@ import {
   listAllCheckRuns,
   readIssueRunState,
   runStateFile,
+  workflowCiReworkCap,
 } from '@on-par/factory-core/internal';
 
 import { CliExitError } from './errors.js';
@@ -69,7 +70,7 @@ async function decideCiRework(issueNum: number, runsDir: string, rt: CiReworkEnt
       reason: `PR #${pr.number} for #${issueNum} has no failing checks yet; nothing to rework`,
     };
   }
-  const { used, cap } = ciReworkRoundsFor(state, pr.number);
+  const { used, cap } = ciReworkRoundsFor(state, pr.number, process.env, await workflowCap(issueNum));
   const failing = checks.failed.join(', ');
   if (used >= cap) {
     return {
@@ -83,6 +84,18 @@ async function decideCiRework(issueNum: number, runsDir: string, rt: CiReworkEnt
     used,
     reason: `PR #${pr.number} for #${issueNum} has failing checks (${failing}); starting CI rework round ${used + 1} of ${cap}`,
   };
+}
+
+async function workflowCap(issueNum: number): Promise<number> {
+  try {
+    return await workflowCiReworkCap();
+  } catch (err) {
+    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    throw new CliExitError(
+      `factory: CI rework resume for #${issueNum} could not read the default workflow: ${detail}`,
+      ROUND_FAILED_EXIT,
+    );
+  }
 }
 
 async function runOneRound(
@@ -104,7 +117,12 @@ async function runOneRound(
       ROUND_FAILED_EXIT,
     );
   }
-  const after = ciReworkRoundsFor(await readRun(where.runsDir, issueNum), prNumber);
+  const after = ciReworkRoundsFor(
+    await readRun(where.runsDir, issueNum),
+    prNumber,
+    process.env,
+    await workflowCap(issueNum),
+  );
   rt.log(
     after.used > used
       ? `factory: PR #${prNumber} for #${issueNum} ran CI rework round ${after.used} of ${after.cap}, pushed ${branch} and finished SHIP`
