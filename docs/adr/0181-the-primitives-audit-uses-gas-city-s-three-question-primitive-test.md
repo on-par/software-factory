@@ -2,7 +2,6 @@
 
 - Status: Accepted
 - Date: 2026-12-05
-- See also: [ADR-0180](0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md)
 
 ## Context
 
@@ -29,31 +28,31 @@ This ADR renames and deletes no terms. `scripts/primitive-verdicts.test.ts` fail
 
 ## Verdicts
 
-| Term           | Atomic | Model-proof | Transport | Verdict | Reason                                                                                                                                         |
-| -------------- | ------ | ----------- | --------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Lane           | yes    | yes         | yes       | merge   | A queue lane serialises its issues by label; its daemon meaning is the same thing as Lane slot, so the daemon meaning merges there.            |
-| Lane slot      | yes    | yes         | yes       | keep    | `run-runtime.ts` runs one run at a time per slot, which no agent can enforce on its own.                                                       |
-| Run            | yes    | yes         | yes       | keep    | A run owns one worktree and branch and records one `RunOutcome`; the outcome is a record, not a judgment.                                      |
-| Run lock       | yes    | yes         | yes       | keep    | Two processes recreating the same worktree race; the lock fails fast, and that stays true for any model.                                       |
-| Claim          | yes    | yes         | yes       | keep    | A label CAS verified by re-fetch decides which claimant takes an issue; agents cannot do that without racing.                                  |
-| Lease          | yes    | yes         | yes       | keep    | A time-bounded hold on a claim, port or build slot lets a dead holder's resource be taken back without guessing.                               |
-| Heartbeat      | yes    | yes         | yes       | merge   | Renewing a claim lease's expiry is part of Lease.                                                                                              |
-| Park           | yes    | yes         | yes       | keep    | The `factory:parked` label and `ParkReason` record a stop so no claimant re-takes the issue; deciding to park happens elsewhere.               |
-| Release        | yes    | yes         | yes       | merge   | Giving back a claim or port lease is the other half of Claim and Lease.                                                                        |
-| Rework round   | no     | no          | no        | cut     | Re-running BUILD on CHECK failures up to `MAX_REWORK_ROUNDS` is an "if it fails, try again" budget that a better model needs less.             |
-| Feedback round | no     | no          | no        | cut     | Triaging review feedback and choosing to re-plan or rework is model judgment, not a guard against a race.                                      |
-| CHECK round    | no     | yes         | no        | cut     | Running checkers is verification a smarter model still needs, but it judges the work (some lenses are model-judged) and guards no race.        |
-| Size gate      | no     | no          | no        | cut     | Splitting an issue on planned code size is a policy guess about what one pass can deliver, and that limit moves as models improve.             |
-| Slice          | no     | no          | no        | cut     | A slice plan is a planning choice made by the size gate, not a mechanism.                                                                      |
-| Stack          | no     | no          | no        | cut     | Shipping slices as a stacked PR set is a size-gate mode, so it is policy.                                                                      |
-| Steward        | no     | no          | no        | cut     | It asks a model to diagnose stuck runs, which is "if stuck then X" by definition.                                                              |
-| Trust tier     | no     | no          | no        | cut     | Choosing who merges is merge policy promoted on evidence, not a guard against a race.                                                          |
-| Constitution   | no     | yes         | yes       | cut     | The engine carries the target repo's standards to the models; that is content, and no race depends on it.                                      |
-| Worktree GC    | no     | yes         | no        | cut     | Removing or keeping a worktree is decided from evidence and staleness heuristics, so it is judgment.                                           |
-| Quarantine     | no     | yes         | no        | merge   | Moving a heuristically-stale worktree aside is one Worktree GC outcome.                                                                        |
-| factoryd       | yes    | yes         | yes       | keep    | The single-instance daemon holds the repo registry and the slots, and its loopback HTTP API only moves requests.                               |
-| Base hold      | no     | yes         | yes       | cut     | Pausing claims while `main` is red reads a CI fact and guards no race, so it is a check, not a primitive.                                      |
-| Worktree       | yes    | yes         | yes       | add     | `setupWorktree` in `packages/core/src/utils/index.ts` gives each run its own checkout and branch so parallel runs cannot overwrite each other. |
+| Term           | Atomic | Model-proof | Transport | Verdict | Reason                                                                                                                                                                   |
+| -------------- | ------ | ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Lane           | yes    | yes         | yes       | merge   | Its bus meaning is one issue's Run, its daemon meaning is Lane slot, and its queue label only routes and orders Claim; each meaning merges into that term.               |
+| Lane slot      | yes    | yes         | yes       | keep    | `run-runtime.ts` runs one run at a time per slot, which no agent can enforce on its own.                                                                                 |
+| Run            | yes    | yes         | yes       | keep    | A run is one attempt at one issue and records one `RunOutcome`; the outcome is a record, not a judgment.                                                                 |
+| Run lock       | yes    | yes         | yes       | keep    | Two processes recreating the same worktree race; the lock fails fast, and that stays true for any model.                                                                 |
+| Claim          | yes    | yes         | yes       | keep    | A label CAS verified by re-fetch decides which claimant takes an issue; agents cannot do that without racing.                                                            |
+| Lease          | yes    | yes         | yes       | keep    | A claim lease expires on a timer and port and build-slot leases are reclaimed when the holder's pid is dead, so a dead holder's resource is taken back without guessing. |
+| Heartbeat      | yes    | yes         | yes       | merge   | Renewing a claim lease's expiry is part of Lease.                                                                                                                        |
+| Park           | yes    | yes         | yes       | keep    | The `factory:parked` label and `ParkReason` record a stop so no claimant re-takes the issue; deciding to park happens elsewhere.                                         |
+| Release        | yes    | yes         | yes       | merge   | Giving back a claim or port lease is the other half of Claim and Lease.                                                                                                  |
+| Rework round   | no     | no          | no        | cut     | Re-running BUILD on CHECK failures up to `MAX_REWORK_ROUNDS` is an "if it fails, try again" budget that a better model needs less.                                       |
+| Feedback round | no     | no          | no        | cut     | Triaging review feedback and choosing to re-plan or rework is model judgment, not a guard against a race.                                                                |
+| CHECK round    | no     | yes         | no        | cut     | Running checkers is verification a smarter model still needs, but it judges the work (some lenses are model-judged) and guards no race.                                  |
+| Size gate      | no     | no          | no        | cut     | Splitting an issue on planned code size is a policy guess about what one pass can deliver, and that limit moves as models improve.                                       |
+| Slice          | no     | no          | no        | cut     | A slice plan is a planning choice made by the size gate, not a mechanism.                                                                                                |
+| Stack          | no     | no          | no        | cut     | Shipping slices as a stacked PR set is a size-gate mode, so it is policy.                                                                                                |
+| Steward        | no     | no          | no        | cut     | It asks a model to diagnose stuck runs, which is "if stuck then X" by definition.                                                                                        |
+| Trust tier     | no     | no          | no        | cut     | Choosing who merges is merge policy promoted on evidence, not a guard against a race.                                                                                    |
+| Constitution   | no     | yes         | yes       | cut     | The engine carries the target repo's standards to the models; that is content, and no race depends on it.                                                                |
+| Worktree GC    | no     | yes         | no        | cut     | Removing or keeping a worktree is decided from evidence and staleness heuristics, so it is judgment.                                                                     |
+| Quarantine     | no     | yes         | no        | cut     | Moving a heuristically-stale worktree aside is one Worktree GC outcome, so it is judgment like Worktree GC.                                                              |
+| factoryd       | yes    | yes         | yes       | keep    | The single-instance daemon holds the repo registry and the lane slots, and its loopback HTTP API only moves requests.                                                    |
+| Base hold      | no     | yes         | no        | cut     | Pausing claims while `main` is red, and deciding when to clear the hold (strict CI re-check, `confirmedLocally`), is policy on CI evidence and guards no race.           |
+| Worktree       | yes    | yes         | yes       | add     | `setupWorktree` in `packages/core/src/utils/index.ts` gives a run its own checkout and branch so parallel runs cannot overwrite each other.                              |
 
 ## Consequences
 
