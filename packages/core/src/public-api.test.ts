@@ -581,6 +581,8 @@ const INTERNAL_API_KEYS = [
   'startEgressProxy',
   'egressSummaryMessage',
   'egressHostMessage',
+  'buildEgressAllowlist',
+  'isAllowedHost',
   'shouldProxyEgress',
   'claimReviewRework',
   'watchChecks',

@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DoctorCheck } from './doctor.js';
 import {
+  configuredHarnesses,
   gitSshRewriteCheck,
   insertSandboxNetworkCheck,
-  routesUseCodex,
   sandboxNetworkCheck,
+  sandboxNetworkProbes,
   type SandboxNetworkProbes,
 } from './doctor-sandbox-network.js';
 
@@ -42,10 +43,11 @@ describe('sandbox network doctor row (#4387)', () => {
 
   it('adds the Codex MCP note only under enforce with Codex configured', () => {
     const mcp = /MCP servers/;
-    expect(sandboxNetworkCheck(probes({ codexConfigured: () => true })).detail).toMatch(mcp);
-    expect(sandboxNetworkCheck(probes({ codexConfigured: () => false })).detail).not.toMatch(mcp);
+    const codex = (on: boolean) => () => ({ codex: on, hosts: [] });
+    expect(sandboxNetworkCheck(probes({ harnesses: codex(true) })).detail).toMatch(mcp);
+    expect(sandboxNetworkCheck(probes({ harnesses: codex(false) })).detail).not.toMatch(mcp);
     expect(
-      sandboxNetworkCheck(probes({ readSandbox: () => withMode('report'), codexConfigured: () => true })).detail,
+      sandboxNetworkCheck(probes({ readSandbox: () => withMode('report'), harnesses: codex(true) })).detail,
     ).not.toMatch(mcp);
   });
 
@@ -124,23 +126,66 @@ describe('git ssh rewrite doctor row (#4387)', () => {
   });
 });
 
-describe('routesUseCodex (#4387)', () => {
-  const codexModels = loadModelsConfig();
-  const claudeOnly = {
-    ...codexModels,
-    tiers: Object.fromEntries(Object.keys(codexModels.tiers).map((t) => [t, ['claude-sonnet-5']])),
-  };
+describe('doctor sees the harnesses and allowlist a run uses (#4387)', () => {
+  const allModels = loadModelsConfig();
+  const only = (model: string) => ({
+    ...allModels,
+    models: { ...allModels.models, [model]: { ...allModels.models[model], experimental: false } },
+    tiers: Object.fromEntries(Object.keys(allModels.tiers).map((t) => [t, [model]])),
+  });
+  const loaders = (models: ReturnType<typeof loadModelsConfig>) => ({
+    loadModelsConfig: () => models,
+    loadRepoConfig: () => null,
+    loadFactoryConfigForRepo: () => loadFactoryConfig(),
+  });
+  const installed =
+    (...clis: string[]) =>
+    (cmd: string) =>
+      clis.includes(cmd);
+  const row = (
+    models: ReturnType<typeof loadModelsConfig>,
+    commandAvailable: (cmd: string) => boolean,
+    sandbox: FactoryConfig['sandbox'] = defaults,
+  ) =>
+    sandboxNetworkCheck({
+      ...sandboxNetworkProbes(
+        {
+          configLoaders: loaders(models),
+          coreOps: { isCommandAvailable: commandAvailable },
+          shellOps: { execSync: () => '' } as never,
+        },
+        '/no/such/repo',
+        () => sandbox,
+      ),
+      env: {},
+    }).detail;
+  const blocked = (detail: string) => (/Blocked here: (.*?)\. npm/.exec(detail)?.[1] ?? '').includes('api.github.com');
 
-  it('is true only when a route can run on codex-cli', () => {
-    expect(routesUseCodex({ loadModelsConfig: () => codexModels, loadRepoConfig: () => null }, '/repo')).toBe(true);
-    expect(routesUseCodex({ loadModelsConfig: () => claudeOnly, loadRepoConfig: () => null }, '/repo')).toBe(false);
+  it('names api.github.com as blocked unless Copilot or the user allowlist allows it', () => {
+    expect(blocked(row(only('claude-sonnet-5'), installed('claude')))).toBe(true);
+    expect(blocked(row(only('copilot-default'), installed('copilot')))).toBe(false);
+    const userAllowed = {
+      ...defaults,
+      network: { ...defaults.network, allow: [...defaults.network.allow, 'api.github.com'] },
+    };
+    expect(blocked(row(only('claude-sonnet-5'), installed('claude'), userAllowed))).toBe(false);
   });
 
-  it('is false when the model config cannot be read', () => {
+  it('adds the Codex MCP note only when codex is configured and its CLI is installed', () => {
+    const mcp = /MCP servers/;
+    expect(row(only('gpt-5.6-sol'), installed('codex'))).toMatch(mcp);
+    expect(row(only('gpt-5.6-sol'), installed())).not.toMatch(mcp);
+    expect(row(only('claude-sonnet-5'), installed('claude', 'codex'))).not.toMatch(mcp);
+  });
+
+  it('treats unreadable model config as no harnesses', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const broken = () => {
       throw new Error('bad models');
     };
-    expect(routesUseCodex({ loadModelsConfig: broken, loadRepoConfig: () => null }, '/repo')).toBe(false);
+    expect(configuredHarnesses({ loadModelsConfig: broken, loadRepoConfig: () => null }, '/repo', () => true)).toEqual({
+      codex: false,
+      hosts: [],
+    });
   });
 });

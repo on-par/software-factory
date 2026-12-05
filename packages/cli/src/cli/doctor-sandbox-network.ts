@@ -5,45 +5,75 @@ import {
   ModelRouter,
   resolveEffectiveModelPins,
 } from '@on-par/factory-core';
-import { resolveEffectiveConfig, resolveSandboxNetworkMode } from '@on-par/factory-core/internal';
+import {
+  buildEgressAllowlist,
+  isAllowedHost,
+  resolveEffectiveConfig,
+  resolveSandboxNetworkMode,
+} from '@on-par/factory-core/internal';
 
 import type { DoctorCheck, DoctorRuntime } from './doctor.js';
+import { newRunRouter } from './repo-router.js';
 
-const ENFORCE_DETAIL =
-  'only hosts on sandbox.network.allow are reachable. Not allowed by default: gh (api.github.com) and git archive downloads (codeload.github.com), and package installs for pip (pypi.org, files.pythonhosted.org), Go (proxy.golang.org, sum.golang.org) and cargo (index.crates.io, static.crates.io, crates.io). npm and NuGet registries are allowed when the repo has a package.json or a .NET project. To allow one, add its host to sandbox.network.allow in .factory/config.yaml. Git over ssh (git@github.com:) cannot be allowed this way: use https remotes, or set sandbox.network.mode: report.';
+const NOTABLE_HOSTS: readonly (readonly [string, readonly string[]])[] = [
+  ['gh', ['api.github.com']],
+  ['git archive downloads', ['codeload.github.com']],
+  ['pip', ['pypi.org', 'files.pythonhosted.org']],
+  ['Go', ['proxy.golang.org', 'sum.golang.org']],
+  ['cargo', ['index.crates.io', 'static.crates.io', 'crates.io']],
+];
+
+const ENFORCE_TAIL =
+  'npm and NuGet registries are allowed when the repo has a package.json or a .NET project. To allow a host, add it to sandbox.network.allow in .factory/config.yaml. Git over ssh (git@github.com:) cannot be allowed this way: use https remotes, or set sandbox.network.mode: report.';
 
 const CODEX_MCP_DETAIL = ' MCP servers from your Codex config (~/.codex/config.toml) are blocked.';
 
+export interface ConfiguredHarnesses {
+  codex: boolean;
+  hosts: readonly string[];
+}
+
 export interface SandboxNetworkProbes {
   readSandbox: () => FactoryConfig['sandbox'] | undefined;
-  codexConfigured?: () => boolean;
+  repoRoot?: string;
+  harnesses?: () => ConfiguredHarnesses;
   gitUrlRewrites?: () => string;
   env?: NodeJS.ProcessEnv;
 }
 
-type ResolvedMode = { mode: 'report' | 'enforce'; source: string };
+type ResolvedMode = { mode: 'report' | 'enforce'; source: string; allow: readonly string[] };
 
 function resolvedMode(probes: SandboxNetworkProbes): ResolvedMode {
   const env = probes.env ?? process.env;
-  let configured: FactoryConfig['sandbox']['network']['mode'];
+  let sandbox: FactoryConfig['sandbox'] | undefined;
   try {
-    configured = probes.readSandbox()?.network.mode;
+    sandbox = probes.readSandbox();
   } catch (err) {
     console.warn(`doctor: sandbox network: repo config unreadable (${err instanceof Error ? err.name : 'error'})`);
-    configured = undefined;
+    sandbox = undefined;
   }
-  const mode = resolveSandboxNetworkMode(configured, env);
+  const mode = resolveSandboxNetworkMode(sandbox?.network.mode, env);
   let source = '';
   if (mode === env.FACTORY_SANDBOX_NETWORK) source = ' (FACTORY_SANDBOX_NETWORK)';
   else if (mode === 'report') source = ' (sandbox.network.mode)';
-  return { mode, source };
+  return { mode, source, allow: sandbox?.network.allow ?? [] };
+}
+
+function enforceDetail(probes: SandboxNetworkProbes, resolved: ResolvedMode): string {
+  const harnesses = probes.harnesses?.() ?? { codex: false, hosts: [] };
+  const allow = buildEgressAllowlist(resolved.allow, probes.repoRoot ?? '', harnesses.hosts);
+  const blocked = NOTABLE_HOSTS.map(([use, hosts]) => [use, hosts.filter((h) => !isAllowedHost(h, allow))] as const)
+    .filter(([, hosts]) => hosts.length > 0)
+    .map(([use, hosts]) => `${use} (${hosts.join(', ')})`);
+  const blockedText = blocked.length > 0 ? ` Blocked here: ${blocked.join(', ')}.` : '';
+  return `only allowlisted hosts are reachable.${blockedText} ${ENFORCE_TAIL}${harnesses.codex ? CODEX_MCP_DETAIL : ''}`;
 }
 
 export function sandboxNetworkCheck(probes: SandboxNetworkProbes, resolved = resolvedMode(probes)): DoctorCheck {
   const { mode, source } = resolved;
   const effect =
     mode === 'enforce'
-      ? `${ENFORCE_DETAIL}${probes.codexConfigured?.() ? CODEX_MCP_DETAIL : ''}`
+      ? enforceDetail(probes, resolved)
       : 'sandbox-exec forwards and logs hosts not on sandbox.network.allow';
   return { name: 'sandbox network', ok: true, optional: true, detail: `${mode}${source}: ${effect}` };
 }
@@ -82,37 +112,46 @@ function withoutUserinfo(url: string | undefined): string {
   );
 }
 
-export function routesUseCodex(
+export function configuredHarnesses(
   loaders: Pick<DoctorRuntime['configLoaders'], 'loadModelsConfig' | 'loadRepoConfig'>,
   repoRoot: string,
-): boolean {
+  commandAvailable: (cmd: string) => boolean,
+): ConfiguredHarnesses {
   try {
     const repo = loaders.loadRepoConfig(repoRoot);
-    const effective = resolveEffectiveConfig(repo);
-    const router = new ModelRouter(
-      applyRepoConfig(loaders.loadModelsConfig(), repo),
+    const models = applyRepoConfig(loaders.loadModelsConfig(), repo);
+    const router = newRunRouter(
+      ModelRouter,
+      models,
       loadRoutesConfig(),
-      false,
-      undefined,
-      effective.allowExperimental,
-      effective.localOnly,
+      resolveEffectiveConfig(repo),
+      commandAvailable,
     );
     const pins = resolveEffectiveModelPins(router.registryRef, repo);
-    return router.configuredModels(pins).some((m) => router.registryRef.getHarnessId(m) === 'codex-cli');
+    return {
+      codex: router.configuredModels(pins).some((m) => router.registryRef.getHarnessId(m) === 'codex-cli'),
+      hosts: router.configuredHarnessHosts(pins),
+    };
   } catch (err) {
     console.warn(`doctor: sandbox network: model config unreadable (${err instanceof Error ? err.name : 'error'})`);
-    return false;
+    return { codex: false, hosts: [] };
   }
 }
 
 export function sandboxNetworkProbes(
-  rt: Pick<DoctorRuntime, 'configLoaders' | 'shellOps'>,
+  rt: Pick<DoctorRuntime, 'configLoaders' | 'shellOps'> & {
+    coreOps: Pick<DoctorRuntime['coreOps'], 'isCommandAvailable'>;
+  },
   repoRoot: string | null,
   readSandbox: SandboxNetworkProbes['readSandbox'],
 ): SandboxNetworkProbes {
   return {
     readSandbox,
-    codexConfigured: () => repoRoot !== null && routesUseCodex(rt.configLoaders, repoRoot),
+    repoRoot: repoRoot ?? undefined,
+    harnesses: () =>
+      repoRoot === null
+        ? { codex: false, hosts: [] }
+        : configuredHarnesses(rt.configLoaders, repoRoot, rt.coreOps.isCommandAvailable),
     gitUrlRewrites: () => rt.shellOps.execSync("git config --global --get-regexp '^url\\.'", { stdio: 'pipe' }),
   };
 }
