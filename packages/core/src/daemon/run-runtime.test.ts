@@ -165,6 +165,19 @@ it('stops active and queued work and rejects later submissions', async () => {
   expect(runtime.list().map((run) => run.status)).toEqual(['interrupted', 'interrupted']);
   await expect(runtime.submit({ ...first, runId: randomUUID(), issue: 3 })).rejects.toMatchObject({ status: 503 });
 });
+it('rejects a slot when isolated slot execution is off', async () => {
+  runtime = await createRunRuntime({
+    registryFile,
+    execute: async () => {
+      throw new Error('unexpected launch');
+    },
+  });
+  await expect(runtime.submit({ runId: randomUUID(), repo: 'test/repo', issue: 1, laneId: 2 })).rejects.toMatchObject({
+    status: 503,
+    message: 'Isolated slot execution unavailable',
+  });
+  expect(runtime.list()).toEqual([]);
+});
 it.each([
   null,
   '',
