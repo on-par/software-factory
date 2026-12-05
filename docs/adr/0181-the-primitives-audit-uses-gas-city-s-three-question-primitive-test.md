@@ -1,9 +1,12 @@
 # ADR-0181: The primitives audit uses Gas City's three-question primitive test
 
-- Status: Accepted
+- Status: Proposed
 - Date: 2026-12-05
+- See also: [ADR-0180](0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md)
 
 ## Context
+
+The 11 cut verdicts in this audit are the audit's opinion. Each actual cut needs its own decision and PR. Patrick reviews the verdict list first.
 
 [CONTEXT.md](../../CONTEXT.md) lists the factory's domain terms. Some are mechanisms that stop runs from racing each other. Others are policy, model judgment or content that sits on top of those mechanisms. We had no rule for telling them apart, so we could not say which terms are primitives, which are only documentation, and which should be a check.
 
@@ -30,8 +33,8 @@ This ADR renames and deletes no terms. `scripts/primitive-verdicts.test.ts` fail
 
 | Term           | Atomic | Model-proof | Transport | Verdict | Reason                                                                                                                                                                   |
 | -------------- | ------ | ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Lane           | yes    | yes         | yes       | merge   | Its bus meaning is one issue's Run, its daemon meaning is Lane slot, and its queue label only routes and orders Claim; each meaning merges into that term.               |
-| Lane slot      | yes    | yes         | yes       | keep    | `run-runtime.ts` runs one run at a time per slot, which no agent can enforce on its own.                                                                                 |
+| Lane           | yes    | yes         | yes       | merge   | ADR-0180: Lane is only the `factory:lane:<name>` queue label, which routes and orders Claim; the old bus and daemon meanings are Run and Slot.                           |
+| Slot           | yes    | yes         | yes       | keep    | `run-runtime.ts` runs one run at a time per slot, which no agent can enforce on its own.                                                                                 |
 | Run            | yes    | yes         | yes       | keep    | A run is one attempt at one issue and records one `RunOutcome`; the outcome is a record, not a judgment.                                                                 |
 | Run lock       | yes    | yes         | yes       | keep    | Two processes recreating the same worktree race; the lock fails fast, and that stays true for any model.                                                                 |
 | Claim          | yes    | yes         | yes       | keep    | A label CAS verified by re-fetch decides which claimant takes an issue; agents cannot do that without racing.                                                            |
