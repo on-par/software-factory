@@ -375,6 +375,33 @@
         "required": ["issue", "prNumber", "branch", "deferrals", "maxDeferrals", "firstDeferredAt", "nextRetryAt"],
         "additionalProperties": false
       }
+    },
+    "needsYou": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "type": "number"
+              },
+              "state": {
+                "type": "string",
+                "enum": ["parked", "held", "awaiting-review"]
+              },
+              "reason": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["issue", "state", "reason"],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -391,7 +418,8 @@
     "disk",
     "providers",
     "activeAlerts",
-    "landDeferred"
+    "landDeferred",
+    "needsYou"
   ],
   "additionalProperties": false
 }

@@ -72,6 +72,7 @@ const statusInput = {
   openFactoryDrafts: { count: 3, oldestHours: 30 },
   decomposedParents: [],
   disk: { freeGb: 42.5, thresholdGb: 10, low: false },
+  needsYou: [{ issue: 41, state: 'parked' as const, reason: 'ci-failed' }],
   now: fixedNow,
 };
 

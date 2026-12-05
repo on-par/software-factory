@@ -47,6 +47,7 @@ describe('buildStatusJson', () => {
       providers: [],
       activeAlerts: [],
       landDeferred: [],
+      needsYou: null,
     });
     expect(Object.keys(out)).toEqual([
       'schemaVersion',
@@ -63,6 +64,7 @@ describe('buildStatusJson', () => {
       'providers',
       'activeAlerts',
       'landDeferred',
+      'needsYou',
     ]);
     expect(statusJsonSchema.parse(out)).toEqual(out);
   });

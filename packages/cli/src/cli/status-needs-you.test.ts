@@ -1,0 +1,124 @@
+import { workKeyFromIssue } from '@on-par/factory-core';
+import { savePrRunState, publishParkComment, type PrRunState } from '@on-par/factory-core/internal';
+import { describe, expect, it, vi } from 'vitest';
+
+import { statusJsonSchema } from './json-contract.js';
+import { formatNeedsYouSection } from './status-needs-you.js';
+import { h, installShipHarness, logged, runMainWith } from './test-support/ship-harness.js';
+
+installShipHarness();
+
+const runMain = (...args: string[]) => runMainWith(undefined, ...args);
+
+const SELF = { id: 7, login: 'factory-bot', type: 'User' };
+
+async function writtenBody(write: (octokit: any) => Promise<unknown>): Promise<string> {
+  let body = '';
+  await write({
+    rest: {
+      users: { getAuthenticated: async () => ({ data: SELF }) },
+      issues: {
+        listComments: async () => ({ data: [] }),
+        listLabelsOnIssue: async () => ({ data: [] }),
+        createComment: async (args: { body: string }) => ((body = args.body), { data: { id: 1 } }),
+      },
+    },
+  });
+  return body;
+}
+
+const parkBody = async (issue: number, reason: 'ci-failed' | 'held'): Promise<string> =>
+  writtenBody((octokit) =>
+    publishParkComment({
+      octokit,
+      repo: 'o/r',
+      input: { issue: workKeyFromIssue(issue), reason, message: 'why', runId: 'run-1', branch: `factory/${issue}-x` },
+    }),
+  );
+
+const reviewBody = async (issue: number, prNumber: number): Promise<string> => {
+  const state: PrRunState = {
+    version: 1,
+    key: workKeyFromIssue(issue),
+    prNumber,
+    status: 'awaiting-review',
+    spec: { sha256: '', summary: '' },
+    checkRework: { used: 0, cap: 3 },
+    reviewRework: { used: 0, cap: 3 },
+    handledReviewIds: [],
+    handledCommentIds: [],
+    rounds: [],
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  return writtenBody((octokit) => savePrRunState({ octokit, repo: 'o/r', prNumber, state }));
+};
+
+function stubGitHub(issues: unknown[], pulls: unknown[], comments: Record<number, string[]>): void {
+  h.octokit.rest.users.getAuthenticated = vi.fn(async () => ({ data: SELF })) as never;
+  h.octokit.rest.issues.listForRepo = vi.fn(async ({ labels }: any) => ({
+    data: labels === 'factory:parked' ? issues : [],
+  })) as never;
+  h.octokit.rest.pulls.list = vi.fn(async ({ state }: any) => ({ data: state === 'open' ? pulls : [] })) as never;
+  h.octokit.rest.issues.listComments = vi.fn(async ({ issue_number }: any) => ({
+    data: (comments[issue_number] ?? []).map((body, i) => ({ id: issue_number * 10 + i, user: SELF, body })),
+  })) as never;
+}
+
+describe('factory status Needs you (#4389)', () => {
+  it('lists one parked, one held and one awaiting-review issue with state and reason', async () => {
+    stubGitHub(
+      [
+        { number: 10, labels: [{ name: 'factory:parked' }] },
+        { number: 11, labels: [{ name: 'factory:parked' }, { name: 'factory:needs-design' }] },
+      ],
+      [
+        { number: 120, head: { ref: 'factory/12-review-me' } },
+        { number: 121, head: { ref: 'feature/13-not-factory' } },
+      ],
+      {
+        10: [await parkBody(10, 'ci-failed')],
+        11: [await parkBody(11, 'held')],
+        120: [await reviewBody(12, 120)],
+      },
+    );
+
+    await runMain('status', '--json');
+    const json = JSON.parse(logged().trim());
+    expect(json.needsYou).toEqual([
+      { issue: 10, state: 'parked', reason: 'ci-failed' },
+      { issue: 11, state: 'held', reason: 'held' },
+      { issue: 12, state: 'awaiting-review', reason: 'PR #120 is waiting for review' },
+    ]);
+    expect(statusJsonSchema.parse(json)).toEqual(json);
+
+    vi.mocked(console.log).mockClear();
+    await runMain('status');
+    const out = logged();
+    expect(out.slice(out.indexOf('== Needs you =='), out.indexOf('== Queue =='))).toContain(
+      '#10 parked: ci-failed\n  #11 held: held\n  #12 awaiting-review: PR #120 is waiting for review',
+    );
+  });
+
+  it('invents no rows when nothing is parked, held or awaiting review', async () => {
+    stubGitHub([], [{ number: 120, head: { ref: 'factory/12-building' } }], {});
+
+    await runMain('status', '--json');
+    expect(JSON.parse(logged().trim()).needsYou).toEqual([]);
+
+    vi.mocked(console.log).mockClear();
+    await runMain('status');
+    expect(logged()).toContain('== Needs you ==\n  (none)');
+  });
+
+  it('reports null and (unavailable) when GitHub cannot be read', async () => {
+    h.octokit.rest.users.getAuthenticated = vi.fn(async () => {
+      throw new Error('API down');
+    }) as never;
+    await runMain('status', '--json');
+    expect(JSON.parse(logged().trim()).needsYou).toBeNull();
+    expect(formatNeedsYouSection(null)).toEqual(['  (unavailable)']);
+    expect(formatNeedsYouSection([{ issue: 5, state: 'parked', reason: null }])).toEqual([
+      '  #5 parked: (no park comment)',
+    ]);
+  });
+});

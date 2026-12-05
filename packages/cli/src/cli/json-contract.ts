@@ -9,6 +9,12 @@ export const openFactoryDraftsJsonSchema = z
   .object({ count: z.number(), oldestHours: z.number().nullable() })
   .nullable();
 
+const needsYouRowSchema = z.object({
+  issue: z.number(),
+  state: z.enum(['parked', 'held', 'awaiting-review']),
+  reason: z.string().nullable(),
+});
+
 export const statusJsonSchema = z.object({
   schemaVersion: z.literal(1),
   repo: z.string(),
@@ -113,6 +119,7 @@ export const statusJsonSchema = z.object({
       nextRetryAt: z.string(),
     }),
   ),
+  needsYou: z.array(needsYouRowSchema).nullable(),
 });
 
 /** `factory kpis --json` (#3553). */
