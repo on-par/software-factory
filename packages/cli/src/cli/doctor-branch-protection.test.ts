@@ -5,6 +5,7 @@ import { type BranchProtectionClient, branchProtectionCheck } from './doctor-bra
 const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
 
 type Stub = {
+  admin?: boolean;
   protected: boolean | Error;
   classic?: { contexts?: string[]; checks?: { context: string }[] } | Error;
   rules?: { type: string; parameters?: { required_status_checks?: { context: string }[] } }[] | Error;
@@ -19,7 +20,7 @@ function client(stub: Stub): BranchProtectionClient {
   return {
     rest: {
       repos: {
-        get: async () => ({ data: { default_branch: 'main' } }),
+        get: async () => ({ data: { default_branch: 'main', permissions: { admin: stub.admin ?? true } } }),
         getBranch: async () => reply(stub.protected instanceof Error ? stub.protected : { protected: stub.protected }),
         getStatusChecksProtection: async () => reply(stub.classic ?? httpError(404)),
         getBranchRules: async () => reply(stub.rules ?? []),
@@ -76,6 +77,33 @@ describe('branchProtectionCheck', () => {
     const rules = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }] } }];
     const row = await branchProtectionCheck('o/r', client({ protected: false, rules }));
     expect(row).toMatchObject({ ok: true, detail: 'o/r@main is protected; required checks: ci' });
+  });
+
+  it('calls the branch unprotected when its only rules do not gate merges', async () => {
+    const row = await branchProtectionCheck('o/r', client({ protected: false, rules: [{ type: 'deletion' }] }));
+    expect(row.detail).toBe('o/r@main is unprotected (GitHub reports protected: false)');
+  });
+
+  it('reads a 404 on required checks as no rule for an admin token', async () => {
+    const row = await branchProtectionCheck('o/r', client({ protected: true }));
+    expect(row).toEqual({ name: 'branch protection', ok: true, detail: 'o/r@main is protected; no required checks' });
+  });
+
+  it('reads a 404 on required checks as unreadable for a non-admin token', async () => {
+    const row = await branchProtectionCheck('o/r', client({ protected: true, admin: false }));
+    expect(row).toMatchObject({ ok: false, optional: true });
+    expect(row.detail).toContain('could not read branch protection (HTTP 404)');
+  });
+
+  it('warns when the repo itself cannot be read', async () => {
+    const bad = client({ protected: true });
+    bad.rest.repos.get = async () => Promise.reject(httpError(403));
+    const row = await branchProtectionCheck('o/r', bad);
+    expect(row).toMatchObject({
+      ok: false,
+      optional: true,
+      detail: 'could not read the default branch of o/r (HTTP 403)',
+    });
   });
 
   it('skips without a repo or token', async () => {

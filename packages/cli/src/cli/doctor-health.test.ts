@@ -11,6 +11,7 @@ import {
   formatMicroVmReconcileReport,
   formatReconcileReport,
   formatWorktreeReconcileReport,
+  githubRemoteChecks,
   leaseChecks,
   orphanContainerChecks,
   orphanMicroVmChecks,
@@ -429,5 +430,18 @@ describe('statelessLaneIssueChecks', () => {
     expect(checks[0].optional).toBe(true);
     expect(checks[0].detail).toBe('scan failed: boom');
     expect(doctorFailed(checks)).toBe(false);
+  });
+});
+
+describe('githubRemoteChecks', () => {
+  it('returns the green PR, stateless lane and branch protection rows in order', async () => {
+    const skipped = { status: 'skipped' as const, detail: 'skipped — no GitHub repo or token' };
+    const scans = { scanGreenPrs: async () => skipped, scanStatelessLaneIssues: async () => skipped };
+    const rows = await githubRemoteChecks(scans, undefined, undefined);
+    expect(rows.map((r) => r.name)).toEqual([
+      'green PRs awaiting merge',
+      'lane issues without a state label',
+      'branch protection',
+    ]);
   });
 });

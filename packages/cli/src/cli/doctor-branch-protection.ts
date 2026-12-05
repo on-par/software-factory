@@ -1,6 +1,7 @@
 import type { DoctorCheck } from './doctor.js';
 
 const NAME = 'branch protection';
+const GATING_RULES = new Set(['pull_request', 'required_status_checks']);
 
 type Repo = { owner: string; repo: string };
 type Branch = Repo & { branch: string };
@@ -10,7 +11,7 @@ type CheckList = { context: string }[];
 export interface BranchProtectionClient {
   rest: {
     repos: {
-      get: Call<Repo, { default_branch: string }>;
+      get: Call<Repo, { default_branch: string; permissions?: { admin?: boolean } }>;
       getBranch: Call<Branch, { protected: boolean }>;
       getStatusChecksProtection: Call<Branch, { contexts?: string[]; checks?: CheckList }>;
       getBranchRules: Call<
@@ -54,13 +55,13 @@ export async function branchProtectionCheck(
   const [owner, repo] = ghRepo.split('/');
   const repos = octokit.rest.repos;
 
-  const meta = await read(async () => (await repos.get({ owner, repo })).data.default_branch);
-  if (!meta.ok) return unreadable(`could not read the default branch of ${ghRepo} (${meta.why})`);
-  const branch = meta.value;
-  const at = `${ghRepo}@${branch}`;
+  const repoInfo = await read(async () => (await repos.get({ owner, repo })).data);
+  if (!repoInfo.ok) return unreadable(`could not read the default branch of ${ghRepo} (${repoInfo.why})`);
+  const branch = repoInfo.value.default_branch;
+  const target = `${ghRepo}@${branch}`;
 
-  const flag = await read(async () => (await repos.getBranch({ owner, repo, branch })).data.protected);
-  if (!flag.ok) return unreadable(`could not read protection for ${at} (${flag.why})`);
+  const isProtected = await read(async () => (await repos.getBranch({ owner, repo, branch })).data.protected);
+  if (!isProtected.ok) return unreadable(`could not read protection for ${target} (${isProtected.why})`);
 
   const rules = await read(async () => (await repos.getBranchRules({ owner, repo, branch, per_page: 100 })).data);
   const ruleChecks = rules.ok
@@ -69,30 +70,31 @@ export async function branchProtectionCheck(
       )
     : [];
 
-  if (!flag.value) {
+  if (!isProtected.value) {
     if (!rules.ok) {
       return unreadable(
-        `could not read protection for ${at}: rulesets returned ${rules.why} (classic branch protection is off)`,
+        `could not read protection for ${target}: rulesets returned ${rules.why} (classic branch protection is off)`,
       );
     }
-    if (rules.value.length === 0) {
+    if (!rules.value.some((r) => GATING_RULES.has(r.type))) {
       return {
         name: NAME,
         ok: false,
         optional: true,
-        detail: `${at} is unprotected (GitHub reports protected: false)`,
+        detail: `${target} is unprotected (GitHub reports protected: false)`,
         fix: `protect ${branch} on GitHub (branch protection or a ruleset) so required checks gate merges`,
       };
     }
   }
 
-  const classic = flag.value
+  const isAdmin = repoInfo.value.permissions?.admin === true;
+  const classic = isProtected.value
     ? await read(async () => {
         try {
           const { data } = await repos.getStatusChecksProtection({ owner, repo, branch });
           return [...(data.contexts ?? []), ...(data.checks ?? []).map((c) => c.context)];
         } catch (err) {
-          if (statusOf(err) === 404) return [];
+          if (statusOf(err) === 404 && isAdmin) return [];
           throw err;
         }
       })
@@ -105,8 +107,8 @@ export async function branchProtectionCheck(
   const listed = required.length > 0 ? `required checks: ${required.join(', ')}` : 'no required checks';
   if (unread.length > 0) {
     return unreadable(
-      `${at} is protected; ${listed}; could not read ${unread.join(' or ')}, so the list may be incomplete`,
+      `${target} is protected; ${listed}; could not read ${unread.join(' or ')}, so the list may be incomplete`,
     );
   }
-  return { name: NAME, ok: true, detail: `${at} is protected; ${listed}` };
+  return { name: NAME, ok: true, detail: `${target} is protected; ${listed}` };
 }
