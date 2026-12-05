@@ -73,7 +73,7 @@ async function factoryPhaseOrder(): Promise<string[]> {
       events: () => () => {},
       breaker: new ProviderBreaker(join(dir, 'breaker.json')),
       resolveConstitution: () => null,
-      workflowSource: { env: {} },
+      workflowSource: { env: { XDG_CONFIG_HOME: join(dir, 'no-user-workflows') } },
       installLaneDependencies: async () => ({ status: 'skipped' as const, reason: 'stub' }),
       planPhase: async () => {
         calls.push('PLAN');
@@ -103,6 +103,10 @@ describe('default workflow drift (#4390)', () => {
     expect(realpathSync(DEFAULT_WORKFLOW)).toBe(
       realpathSync(join(REPO_ROOT, 'packages/agent-factory/workflows/default.yaml')),
     );
+  });
+
+  it('keeps the plan, build, checks and ship steps, so the default run still opens a PR', async () => {
+    expect(await workflowStepIds()).toEqual(['plan', 'build', 'checks', 'ship']);
   });
 
   it('factory runs its phases in the bundled default.yaml step order', async () => {

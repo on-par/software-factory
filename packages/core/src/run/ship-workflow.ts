@@ -102,6 +102,10 @@ export async function loadShipWorkflow(from: ShipWorkflowSource = {}): Promise<S
   return shipWorkflowFrom(parsed.workflow, loaded.source);
 }
 
+export async function workflowCiReworkCap(from?: ShipWorkflowSource): Promise<number> {
+  return (await loadShipWorkflow(from)).ciReworkRounds;
+}
+
 export function applyShipWorkflow(request: RunRequest, workflow: ShipWorkflow): RunRequest {
   const ciDeadlineMs =
     workflow.ciTimeoutMinutes === undefined

@@ -64,13 +64,15 @@ async function stubRun(
   return { ...run, prNumber: outcome.state === 'ready' ? outcome.prNumber : undefined };
 }
 
-async function startFailure(source: ShipWorkflowSource): Promise<{ message: string; phases: string[] }> {
+async function startFailure(
+  source: ShipWorkflowSource,
+): Promise<{ message: string; phases: string[]; events: string[] }> {
   const run: StubRun = { phases: [], events: [] };
   const failed = await runIssue(request, policy, stubPorts(source, run)).then(
     () => new Error('run did not fail'),
     (err: unknown) => err as Error,
   );
-  return { message: failed.message, phases: run.phases };
+  return { message: failed.message, phases: run.phases, events: run.events };
 }
 
 const override = (text: string): ShipWorkflowSource => workflowOverride(temps.makeSync('ship-workflow-xdg-'), text);
@@ -91,7 +93,7 @@ const withStep = (workflow: Workflow, id: string, patch: StepPatch): Workflow =>
 
 describe('runIssue reads the default workflow (#4390)', () => {
   it('runs the bundled default.yaml steps in order, with its caps', async () => {
-    const run = await stubRun({ env: {} });
+    const run = await stubRun({ env: { XDG_CONFIG_HOME: temps.makeSync('ship-workflow-no-user-') } });
     expect(run.phases).toEqual(['plan', 'build', 'checks', 'ship']);
     expect(run.checkRework).toBe(1);
     expect(run.watchCI).toBe(true);
@@ -125,12 +127,20 @@ describe('runIssue reads the default workflow (#4390)', () => {
     const failed = await startFailure({ env: { XDG_CONFIG_HOME: empty }, bundledDir: empty });
     expect(failed.message).toBe(`could not load the default workflow from ${empty}: no workflow named default`);
     expect(failed.phases).toEqual([]);
+    expect(failed.events).toEqual([
+      `workflow: default workflow failed to load (ShipWorkflowError): could not load the default workflow from ${empty}: no workflow named default`,
+    ]);
   });
 
   it('fails at start with the schema error when default.yaml is invalid', async () => {
     const failed = await startFailure(override(editedDefaultWorkflow((w) => w).replace(/\n\s+maxRounds: 3/, '')));
     expect(failed.message).toMatch(/^workflow .*default\.yaml is invalid:\n {2}- steps\.2\.onFail\.maxRounds: /);
     expect(failed.phases).toEqual([]);
+    expect(failed.events).toEqual([
+      expect.stringMatching(
+        /^workflow: default workflow failed to load \(ShipWorkflowError\): workflow .*default\.yaml is invalid: - steps\.2\.onFail\.maxRounds: /,
+      ),
+    ]);
   });
 
   it('fails at start when default.yaml is not YAML', async () => {

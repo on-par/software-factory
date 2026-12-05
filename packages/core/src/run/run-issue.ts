@@ -241,11 +241,15 @@ export interface RunPorts extends CiReworkPorts, LinearRunPorts {
 }
 
 export async function runIssue(declared: RunRequest, policy: RunPolicy, rawPorts: RunPorts): Promise<RunOutcome> {
-  const workflow = await loadShipWorkflow(rawPorts.workflowSource);
-  const request = applyShipWorkflow(declared, workflow);
   const { ports: attributed, stamp } = withRunAttribution(rawPorts);
   const ports = withSingleTerminalEvent(attributed);
   const log = ports.events();
+  const workflow = await loadShipWorkflow(rawPorts.workflowSource).catch((err: unknown) => {
+    const code = err instanceof Error ? err.name : 'Error';
+    log('workflow', `default workflow failed to load (${code}): ${errorMessage(err).replace(/\n\s*/g, ' ')}`);
+    throw err;
+  });
+  const request = applyShipWorkflow(declared, workflow);
   log('workflow', describeShipWorkflow(workflow, request));
   const observed: { checkSummary?: CheckSummary } = {};
   let outcome: RunOutcome;
