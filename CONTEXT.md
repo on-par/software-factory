@@ -1,6 +1,6 @@
 # Context
 
-Domain terms as the code uses them. Each entry links the module or ADR that owns it. When the code and this file disagree, the code wins; fix this file. [docs/primitives.md](docs/primitives.md) is the one-page map of the core primitives.
+Domain terms as the code uses them. Each entry links the module or ADR that owns it. When the code and this file disagree, the code wins; fix this file. [ADR-0180](docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md) is the one-page map of the core primitives.
 
 ## Terms
 

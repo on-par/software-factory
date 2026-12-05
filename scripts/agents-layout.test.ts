@@ -82,25 +82,27 @@ describe('agents-layout', () => {
   });
 
   const PRIMITIVES = ['Issue', 'Lane', 'Slot', 'Run', 'Worktree', 'Gate', 'Park', 'Claim'];
+  const PRIMITIVES_ADR = 'docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md';
   const primitiveRows = (): Map<string, string> => {
     const rows = new Map<string, string>();
-    for (const line of read('docs/primitives.md').split('\n')) {
+    for (const line of read(PRIMITIVES_ADR).split('\n')) {
       const name = /^\|\s*\*\*([^*]+)\*\*\s*\|/.exec(line)?.[1];
       if (name) for (const part of name.split('/')) rows.set(part.trim(), line);
     }
     return rows;
   };
 
-  it('docs/primitives.md maps every core primitive and is linked from architecture.md and CONTEXT.md', () => {
+  it('ADR-0180 maps every core primitive and is linked from architecture.md, CONTEXT.md and AGENTS.md', () => {
     const rows = primitiveRows();
     expect(PRIMITIVES.filter((name) => !rows.has(name))).toEqual([]);
     expect(rows.get('Lane')).toContain('`factory:lane:<name>`');
     expect(rows.get('Slot')).toContain('`laneId`');
-    expect(read('docs/architecture.md')).toContain('](primitives.md)');
-    expect(read('CONTEXT.md')).toContain('](docs/primitives.md)');
+    expect(read('docs/architecture.md')).toContain(`](${PRIMITIVES_ADR.replace('docs/', '')})`);
+    expect(read('CONTEXT.md')).toContain(`](${PRIMITIVES_ADR})`);
+    expect(read('AGENTS.md')).toContain(`](${PRIMITIVES_ADR})`);
   });
 
-  it('CONTEXT.md and the primitives map give "lane" one meaning: the queue label', () => {
+  it('CONTEXT.md and ADR-0180 give "lane" one meaning: the queue label', () => {
     const headings = contextSections().map((section) => section.split('\n')[0]?.trim() ?? '');
     expect(headings.filter((heading) => /^lanes?\b/i.test(heading))).toEqual(['Lane']);
     const laneBody = (sectionFor('Lane') ?? '').split('\n').slice(1).join(' ').trim();
@@ -108,7 +110,7 @@ describe('agents-layout', () => {
     const slot = sectionFor('Slot') ?? '';
     expect(slot).toContain('`laneId`');
     expect(slot).toContain('run-runtime.ts');
-    const text = `${read('CONTEXT.md')}\n${read('docs/primitives.md')}`;
+    const text = `${read('CONTEXT.md')}\n${read(PRIMITIVES_ADR)}`;
     for (const pattern of [
       /\b(two|three|several|multiple|both) (live )?meanings\b/i,
       /\blane slot\b/i,
