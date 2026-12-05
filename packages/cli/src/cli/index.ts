@@ -218,6 +218,7 @@ import {
   checkInPlaceCheckout,
   setupInPlaceCheckout,
   shellEscape,
+  CUSTOM_CHECKER_KIND,
   listBuiltInCheckers,
   sweepWorktrees,
   watchChecks,
@@ -1219,9 +1220,9 @@ export async function cmdConstitution(
   }
 
   if (opts.checkers) {
-    for (const c of listBuiltInCheckers()) console.log(`  ${c.name} — ${c.description}`);
+    for (const c of listBuiltInCheckers()) console.log(`  ${c.name} [${c.kind}] — ${c.description}`);
     console.log(
-      "  custom_<name> — agent-judged checker graded against the constitution body (declare it in the constitution's checkers list)",
+      `  custom_<name> [${CUSTOM_CHECKER_KIND}] — agent-judged checker graded against the constitution body (declare it in the constitution's checkers list)`,
     );
     return;
   }
