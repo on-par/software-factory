@@ -232,6 +232,7 @@ export type EventKind =
   | 'warn'
   | 'watchdog'
   | 'work-source'
+  | 'workflow'
   | 'work_request'
   | 'worker_failover'
   | 'workspace'
@@ -488,6 +489,7 @@ export const EVENT_TRAITS: Record<EventKind, EventTraits> = {
   warn: { severity: 'warn', isPark: false, isTerminal: false },
   watchdog: { severity: 'info', isPark: false, isTerminal: false },
   'work-source': { severity: 'info', isPark: false, isTerminal: false },
+  workflow: { severity: 'info', isPark: false, isTerminal: false },
   work_request: { severity: 'info', isPark: false, isTerminal: false },
   worker_failover: { severity: 'info', isPark: false, isTerminal: false },
   workspace: { severity: 'info', isPark: false, isTerminal: false },

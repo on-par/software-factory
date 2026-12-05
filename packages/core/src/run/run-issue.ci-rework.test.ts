@@ -18,6 +18,7 @@ import type { RunPolicy } from './policy.js';
 import type { Workspace } from './ports.js';
 import type { reworkWorker as realReworkWorker } from '../phases/check.js';
 import { runIssue, type RunPorts, type RunRequest } from './run-issue.js';
+import { editedDefaultWorkflow, workflowOverride } from '../test-support/workflow-override.js';
 
 const planPhase = vi.fn<typeof realPlanPhase>();
 const buildPhase = vi.fn<typeof realBuildPhase>();
@@ -235,6 +236,17 @@ describe('runIssue — SHIP CI rework loop (#2816)', () => {
         expect.objectContaining({ ciFailure: ATTRIBUTED }),
       ),
     );
+  });
+
+  it('caps CI rework at the ship step onFail.maxRounds of default.yaml', async () => {
+    shipPhase.mockResolvedValue(CI_FAIL);
+    const capped = editedDefaultWorkflow((w) => ({
+      ...w,
+      steps: w.steps.map((s) => (s.id === 'ship' ? { ...s, onFail: { rework: 'build', maxRounds: 1 } } : s)),
+    }));
+    const workflowSource = workflowOverride(join(breakerDir, 'xdg'), capped);
+    expect(await runIssue(request, policy, { ...ports(log), workflowSource })).toMatchObject({ reason: 'ci-failed' });
+    expect(reworkCalls).toHaveLength(1);
   });
 
   it('parks ci-failed as baseline with zero rework calls when every CodeQL alert is outside the changed files', async () => {

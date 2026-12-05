@@ -46,6 +46,7 @@ CURRENT="$(bash "$SET" --current)"
 edit tui 'j.devDependencies={...j.devDependencies,"@on-par/contracts":"^0.0.1"};j.peerDependencies={"@on-par/adr-kit":"*"};j.optionalDependencies={"@on-par/repo-context":"^0.0.1"}'
 PRIVATE_BEFORE="$(cat "$REPO/packages/private-fixture/package.json")"
 LOCK_DEP="$(pkg core 'j.dependencies["@octokit/rest"]')"
+AF_DEP="$(pkg core 'j.dependencies["@on-par/agent-factory"]')"
 
 out="$(bash "$SET" 0.9.0-next.3)"
 [ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] || fail "expected 7 packages set, got: $out"
@@ -54,13 +55,14 @@ for f in "$REPO"/packages/*/package.json; do
   name="$(pkg "$d" 'j.name')"
   grep -qx "$name" "$REPO/scripts/publish-workspaces.txt" || continue
   [ "$(pkg "$d" 'j.version')" = 0.9.0-next.3 ] || fail "$name version is $(pkg "$d" 'j.version')"
-  bad="$(pkg "$d" '["dependencies","devDependencies","peerDependencies","optionalDependencies"].flatMap((k)=>Object.entries(j[k]||{})).filter(([n,v])=>n.startsWith("@on-par/")&&v!=="0.9.0-next.3").map(([n,v])=>n+"="+v).join(",")')"
+  bad="$(pkg "$d" '["dependencies","devDependencies","peerDependencies","optionalDependencies"].flatMap((k)=>Object.entries(j[k]||{})).filter(([n,v])=>n.startsWith("@on-par/")&&n!=="@on-par/agent-factory"&&v!=="0.9.0-next.3").map(([n,v])=>n+"="+v).join(",")')"
   [ -z "$bad" ] || fail "$name has inexact internal pins: $bad"
 done
 [ "$(pkg tui 'j.peerDependencies["@on-par/adr-kit"]')" = 0.9.0-next.3 ] || fail "peerDependencies not pinned"
 [ "$(pkg tui 'j.optionalDependencies["@on-par/repo-context"]')" = 0.9.0-next.3 ] || fail "optionalDependencies not pinned"
 [ "$(pkg tui 'j.devDependencies["@on-par/contracts"]')" = 0.9.0-next.3 ] || fail "devDependencies not pinned"
 [ "$(pkg core 'j.dependencies["@octokit/rest"]')" = "$LOCK_DEP" ] || fail "a third-party range changed"
+[ "$(pkg core 'j.dependencies["@on-par/agent-factory"]')" = "$AF_DEP" ] || fail "the separately versioned agent-factory range changed"
 [ "$(cat "$REPO/packages/private-fixture/package.json")" = "$PRIVATE_BEFORE" ] || fail "a private package changed"
 [ "$(bash "$SET" --current)" = 0.9.0-next.3 ] || fail "--current after set"
 

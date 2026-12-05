@@ -32,6 +32,7 @@ One line per internal `@on-par/*` dependency in a package.json (dependencies, de
 - `cli` → `core`
 - `cli` → `tui`
 - `core` → `adr-kit`
+- `core` → `agent-factory`
 - `core` → `config`
 - `core` → `contracts`
 - `core` → `repo-context`
@@ -39,7 +40,7 @@ One line per internal `@on-par/*` dependency in a package.json (dependencies, de
 
 - **@on-par/factory-config** — Zero dependencies. Ships `defaults.ts` (typed model registry, route table, and factory defaults) and constitution markdown files.
 - **@on-par/contracts** — Zero dependencies besides zod. Zod schemas + inferred types for the engineering-ready Issue/Epic/Story, Gherkin AcceptanceCriterion, and DesignArtifact shapes PLAN emits and BUILD consumes.
-- **@on-par/factory-core** — The engine. Model registry, router with failover, constitution loader, checker framework, and the four pipeline phases (PLAN → BUILD → CHECK → SHIP). Imports config, contracts, adr-kit and repo-context.
+- **@on-par/factory-core** — The engine. Model registry, router with failover, constitution loader, checker framework, and the four pipeline phases (PLAN → BUILD → CHECK → SHIP). Imports config, contracts, adr-kit, repo-context, and agent-factory for the default workflow's schema and loader (one way: agent-factory never imports core).
 - **@on-par/factory-cli** — The `factory` CLI. Imports config, core and tui.
 - **@on-par/adr-kit** — Zero runtime dependencies. Pure, no-I/O ADR kernel: parses ADR markdown into a typed record, serializes it back byte-stably, models the repo's ADR convention (Nygard fallback, or inferred/reused when the repo already has ADRs), and provides next-number and index-table helpers. Imported by `@on-par/factory-core` (the ADR reader in `packages/core/src/adr/`).
 - **@on-par/repo-context** — Zero runtime dependencies. Defines the `RepoContextReader` port (`readFile`, `readDir`, `exists`) that every repo-reading consumer shares, plus a GitHub contents-API implementation (for the proposer, which holds only a read-only token) and an in-memory implementation (for tests, and proof the port is backend-independent). Degrades to an empty result instead of throwing on a missing path, auth failure, or rate limit. Imported by `@on-par/factory-core` (PLAN, the ADR reader, the design-smells checker and the review classifier use its filesystem reader `createFsReader`).
