@@ -547,6 +547,8 @@ const INTERNAL_API_KEYS = [
   // Daemon attach gate (#778)
   'parseRemoteSlug',
   'readParkedOrder',
+  'readParkState',
+  'NEEDS_DESIGN_LABEL',
   // Utils
   'branchFor',
   'branchPrefixSlug',

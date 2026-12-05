@@ -7,6 +7,11 @@ section to `## X.Y.Z - date`. See
 
 ## Unreleased
 
+### Added
+
+- `factory status` prints a `== Needs you ==` section listing open issues that wait on a person: parked (`factory:parked`), held after PLAN (`factory:parked` plus `factory:needs-design`), or with an open factory PR whose run state is awaiting-review. Each row shows the issue, its state and a reason: the park reason from the factory's park comment, or `PR #<n> is waiting for review`. Issues with an active claim or a deferred land are not listed as awaiting-review, because the factory is still working on them. `factory status --json` carries the same rows as `needsYou`, each with `issue`, `state`, `reason` and `prNumber`. It is `null` when GitHub could not be read or the tracker is Linear. Nothing new is stored (#4389)
+- `factory doctor` and `factory doctor --json` add a `branch protection` row for the default branch. It lists the required checks when the branch is protected, warns when it is unprotected, and warns that protection could not be read when GitHub returns 403 (or any other error) on the protection or rulesets APIs, without claiming the branch is protected. It is report-only and never fails doctor's exit code (#4386)
+
 ### Changed
 
 - agents: the experimental `copilot-cli` harness's JSON parser, activity events and error map now follow Copilot CLI 1.0.114's documented session events. They are tested against synthetic fixtures but not yet checked against a live run. A tool call denied without containment now goes back to the agent: a run that still ends with a non-empty final message and exit 0 keeps its result and logs the denial, and only an empty final message fails as `permission_denied`. The harness never passes `--trust-folder` (#4330)

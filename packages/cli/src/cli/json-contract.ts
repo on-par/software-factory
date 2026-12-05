@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { handoffJsonSchema } from './handoff-contract.js';
+import { needsYouRowSchema } from './status-needs-you-contract.js';
 
 const loosePayloadSchema = z.object({}).catchall(z.any());
 
@@ -113,6 +114,7 @@ export const statusJsonSchema = z.object({
       nextRetryAt: z.string(),
     }),
   ),
+  needsYou: z.array(needsYouRowSchema).nullable(),
 });
 
 /** `factory kpis --json` (#3553). */

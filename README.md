@@ -179,7 +179,7 @@ factory draft [--text <idea> | --file <path>] [--json]
 
 # Observe
 factory status                      Show active runs, the GitHub queue, provider health, and recent events
-factory status --json               One JSON object: STOP flag, active claims, providers and alerts, disk, update state (--kpis ignored)
+factory status --json               One JSON object: STOP flag, active claims, work that needs you, providers and alerts, disk, update state (--kpis ignored)
 factory logs [--follow] [--json] [--issue <n>] [--limit <n>] [--since <cursor>]
                                     Print pipeline events (--limit/--since read only part of the log)
 factory cost [--issue <n>] [--since <iso>] [--limit <n>] [--json]  Show recorded model spend by model; --since scopes rows and totals, --limit caps rows only

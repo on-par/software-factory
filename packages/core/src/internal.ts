@@ -287,7 +287,14 @@ export {
   type RiskPolicy,
 } from './review/risk-receipt.js'; // Risk receipt (#3386)
 export { renderPreviewReceipt } from './checkers/preview-receipt.js';
-export { parkPayload, parkUnblockHint, publishParkComment, readParkedOrder } from './run/park-comment.js';
+export {
+  parkPayload,
+  parkUnblockHint,
+  publishParkComment,
+  readParkedOrder,
+  readParkState,
+} from './run/park-comment.js';
+export { NEEDS_DESIGN_LABEL } from './run/design-checkpoint.js';
 export { listPrChangedFiles } from './run/ci-rework.js';
 
 // PR classifier backtest (#1728)
