@@ -5,7 +5,7 @@ By default factory state and the repo config live in `<checkout>/.factory/`. Set
 ## Setting it
 
 - `FACTORY_STATE_ROOT=<value>` in the environment, or
-- `factory --state-root <value> <command>` (the flag wins over the env var and is exported, as an absolute path, to child processes such as lanes and CHECK).
+- `factory --state-root <value> <command>` (the flag wins over the env var and is exported, as an absolute path, to child processes such as factoryd runs).
 
 Accepted values:
 
@@ -16,7 +16,7 @@ Accepted values:
 | `~` or `~/x`  | under your home directory                                         |
 | absolute path | that path                                                         |
 
-Relative paths are rejected (lanes run in other working directories, so they would resolve differently). `auto` fails if `origin` does not parse to `owner/name`. The CLI exits 2 on an invalid value.
+Relative paths are rejected (runs work in their own worktrees, so they would resolve differently). `auto` fails if `origin` does not parse to `owner/name`. The CLI exits 2 on an invalid value.
 
 ## Precedence
 

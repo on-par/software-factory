@@ -1,4 +1,4 @@
-// src/bus/index.ts — In-process lane lifecycle bus (#591).
+// src/bus/index.ts — In-process run lifecycle bus (#591).
 // Additive fan-out only: `.factory/events.ndjson` stays the canonical sink (ADR-0002),
 // and nothing emitted here may change pipeline behavior.
 import { EventEmitter } from 'node:events';

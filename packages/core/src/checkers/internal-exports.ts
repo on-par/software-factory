@@ -1,5 +1,6 @@
 export { listBuiltInCheckers } from './index.js';
 export { describeChecksProbe, resolveCompileCommand, resolveLintCommands, resolveTestsCommand } from './index.js';
+export { CUSTOM_CHECKER_KIND } from './gate-kinds.js';
 export { holdRunConfigSnapshot, lastRunConfigLadder } from '../config/run-config-source.js';
 export { PRODUCT_NAME_PATTERN, readProductInput, writeProductInput } from '../config/project-inputs.js';
 export { excludeProjectRunState } from '../utils/project-run-state.js';

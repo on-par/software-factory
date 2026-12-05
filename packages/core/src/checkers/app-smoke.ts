@@ -142,7 +142,7 @@ async function runAppSmoke(
 
   const port = Number(ctx.env?.PORT);
   if (!Number.isInteger(port) || port <= 0) {
-    return skip('unavailable — no leased lane port (enable environment.ports)');
+    return skip('unavailable — no leased run port (enable environment.ports)');
   }
 
   const startArgv = qa.start;

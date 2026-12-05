@@ -17,7 +17,9 @@ Software Factory is a TypeScript monorepo (npm workspaces under `packages/`) tha
 - Record significant design decisions as ADRs in `docs/adr/` (see its README).
 - A user- or ops-visible change adds a `## Unreleased` entry to `CHANGELOG.md` and updates the docs users read (README, `docs/status.md`, `docs/agents.md`, `docs/models.md`, `docs/ops/`) in the same PR. Never hand-edit `package.json` versions. See [docs/ops/docs-and-changelog.md](docs/ops/docs-and-changelog.md).
 - Do not write comments. `anti-slop/no-comments` allows only justified lint overrides (`-- <reason>`), rule notes in `oxlint.config.ts` and toolchain directives, and `comments-baseline.json` may only shrink (ADR-0177).
-- Use domain terms (lane, park, claim, trust tier, ...) as defined in [CONTEXT.md](./CONTEXT.md).
+- Use domain terms (lane, slot, run, park, claim, trust tier, ...) as defined in [CONTEXT.md](./CONTEXT.md).
+- Core terms: lane is only the `factory:lane:<name>` queue label, slot is the numbered factoryd queue, run is one attempt on one issue.
+  The map is in [ADR-0180](docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md).
 
 ## Known agent traps
 
