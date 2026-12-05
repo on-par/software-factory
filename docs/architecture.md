@@ -46,3 +46,5 @@ One line per internal `@on-par/*` dependency in a package.json (dependencies, de
 - **@on-par/factory-tui** — A read-only Ink TUI for a live view of the current Software Factory run. Imports `@on-par/factory-core`.
 
 For contributor rules see [AGENTS.md](../AGENTS.md); for what works today see [status.md](status.md); for terminology see [CONTEXT.md](../CONTEXT.md).
+
+Gas City's three-question primitive test, recorded in [ADR-0180](adr/0180-the-primitives-audit-uses-gas-city-s-three-question-primitive-test.md), decides which CONTEXT.md terms are primitives.
