@@ -39,7 +39,7 @@ requireTests: true # FAIL (instead of SKIP) the tests checker when the repo has 
 
 ### End-to-end (e2e) environment contract
 
-The factory leases each lane a dedicated port and injects `PORT`,
+The factory leases each run a dedicated port and injects `PORT`,
 `FACTORY_APP_PORT`, and `FACTORY_BASE_URL` into every build and check
 command run in the worktree. E2e suites MUST boot the app on the leased
 port and test the URL it actually runs on:

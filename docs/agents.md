@@ -198,7 +198,7 @@ experimental, so set `FACTORY_EXPERIMENTAL=1` in the factory's environment.
 The factory passes exactly one GitHub credential to the Copilot child process:
 `COPILOT_GITHUB_TOKEN`, read from the factory's own environment. It removes `GITHUB_TOKEN`,
 `GH_TOKEN` and every other GitHub credential from that child, and it ignores a
-`COPILOT_GITHUB_TOKEN` set in a lane's environment. Claude Code, Codex, OpenCode and Pi never receive
+`COPILOT_GITHUB_TOKEN` set in a run's environment. Claude Code, Codex, OpenCode and Pi never receive
 `COPILOT_GITHUB_TOKEN`. The factory also passes `--secret-env-vars=COPILOT_GITHUB_TOKEN`, so Copilot
 removes the value from its shell and MCP environments and masks it in some of its output.
 

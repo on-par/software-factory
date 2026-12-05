@@ -1,6 +1,6 @@
 # Architecture
 
-Software Factory is a TypeScript, ESM-only npm-workspaces monorepo that ships GitHub issues through a boss-worker-checker pipeline: PLAN → BUILD → CHECK → SHIP. The dependency direction is `config ← core ← cli`. `core`'s root export is the narrow public API; implementation details live behind `@on-par/factory-core/internal` and test helpers behind `@on-par/factory-core/testing` (ADR-0004).
+Software Factory is a TypeScript, ESM-only npm-workspaces monorepo that ships GitHub issues through a boss-worker-checker pipeline: PLAN → BUILD → CHECK → SHIP. [ADR-0180](adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md) maps the nouns it is built from: issue, lane, slot, run, worktree, gate, park, and claim and lease. The dependency direction is `config ← core ← cli`. `core`'s root export is the narrow public API; implementation details live behind `@on-par/factory-core/internal` and test helpers behind `@on-par/factory-core/testing` (ADR-0004).
 
 ## Packages
 
