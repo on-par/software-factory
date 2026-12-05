@@ -44,6 +44,8 @@ A missing token for a phase fails that phase. Fine-grained tokens cannot be revo
 
 `factory doctor` shows a `GitHub credential source` row. It is ok for an App or fine-grained setup and an optional warning for the ambient token. The row never fails doctor's exit code.
 
+A `branch protection` row reads the default branch's protection, rulesets and required checks. It is ok and lists the required checks when the branch is protected. It is an optional warning when GitHub reports the branch unprotected, and when the token cannot read protection or rulesets (for example HTTP 403 on some plans). In that case it says protection could not be read and never claims the branch is protected. This row also never fails doctor's exit code.
+
 ## Limits
 
 `git push` still uses your git credentials, `gh pr merge --admin` is unchanged, and `contents: write` relies on branch protection to protect unprotected branches.
