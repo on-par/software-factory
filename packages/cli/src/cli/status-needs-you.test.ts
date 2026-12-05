@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+
 import { getFactoryPaths, workKeyFromIssue } from '@on-par/factory-core';
 import {
   landDeferredFile,
@@ -161,6 +163,77 @@ describe('factory status Needs you (#4389)', () => {
       ],
       '#10 parked: ci-failed\n  #11 parked: reason unavailable\n  #12 awaiting-review: PR #120 is waiting for review\n  #14 awaiting-review: reason unavailable',
     );
+  });
+
+  it('logs one line per failed read to the events file with the number and status or code, and nothing secret', async () => {
+    const secret = 'ghp_FAKEsecret0123456789abcdef';
+    const failure = (fields: { status?: number; code?: string }) =>
+      Object.assign(new Error(`Bad credentials ${secret}`), fields, {
+        response: {
+          url: `https://x-access-token:${secret}@api.github.com/repos/o/r`,
+          headers: { authorization: `token ${secret}` },
+          data: { message: `server body ${secret}` },
+        },
+        request: { headers: { authorization: `token ${secret}` } },
+      });
+    const failures = () => {
+      const file = getFactoryPaths(h.repoRoot).events;
+      if (!existsSync(file)) return [];
+      return readFileSync(file, 'utf-8')
+        .trim()
+        .split('\n')
+        .map((line) => ({ line, event: JSON.parse(line) }))
+        .filter(({ event }) => event.type === 'needs_you_read_failed');
+    };
+    stubGitHub(PARKED_10_AND_HELD_11, [{ number: 140, head: { ref: 'factory/14-unreadable' } }], {
+      10: [await parkBody(10, 'ci-failed')],
+      11: failure({ status: 502 }),
+      140: failure({ code: 'ECONNRESET' }),
+    });
+
+    await runMain('status');
+    expect(logged()).not.toContain('read failed');
+    vi.mocked(console.log).mockClear();
+    await runMain('status', '--json');
+    expect(logged()).not.toContain('read failed');
+    expect(JSON.parse(logged().trim()).needsYou).toHaveLength(3);
+
+    h.octokit.rest.users.getAuthenticated = vi.fn(async () => {
+      throw failure({ status: 401 });
+    }) as never;
+    vi.mocked(console.log).mockClear();
+    await runMain('status', '--json');
+    expect(JSON.parse(logged().trim()).needsYou).toBeNull();
+
+    const logs = failures();
+    expect(logs.map(({ event }) => [event.level, event.msg])).toEqual([
+      ['debug', 'park comment read failed for #11 (status 502)'],
+      ['debug', 'PR #140 run-state read failed for #14 (code ECONNRESET)'],
+      ['debug', 'park comment read failed for #11 (status 502)'],
+      ['debug', 'PR #140 run-state read failed for #14 (code ECONNRESET)'],
+      ['warn', 'Needs you read unavailable (status 401)'],
+    ]);
+    for (const { line } of logs) {
+      expect(line).not.toContain(secret);
+      expect(line).not.toContain('server body');
+      expect(line).not.toContain('Bad credentials');
+      expect(line).not.toMatch(/token|authorization|https?:/i);
+    }
+  });
+
+  it('does not create .factory to log a failed read in an uninitialized repo', async () => {
+    const root = getFactoryPaths(h.repoRoot).root;
+    rmSync(root, { recursive: true, force: true });
+    stubGitHub(PARKED_10_AND_HELD_11, [], { 10: [], 11: Object.assign(new Error('boom'), { status: 502 }) });
+
+    await runMain('status');
+    h.octokit.rest.users.getAuthenticated = vi.fn(async () => {
+      throw Object.assign(new Error('boom'), { status: 401 });
+    }) as never;
+    await runMain('status');
+
+    expect(logged()).toContain('reason unavailable');
+    expect(existsSync(root)).toBe(false);
   });
 
   it('marks held only for a needs-design hold, matching the label case-insensitively', async () => {
