@@ -173,6 +173,7 @@ async function readNeedsYouRows(
   busy: { active: ReadonlyArray<{ issue: number }>; landDeferred: ReadonlyArray<{ issue: number }> },
 ): Promise<NeedsYouRow[] | null> {
   if (!rt.hasGitHubToken()) return null;
+  const eventsFile = existsSync(paths.root) ? paths.events : undefined;
   try {
     const config = rt.configLoaders.loadFactoryConfigForRepo(paths.config);
     if (resolveTrackerConfig(config).kind === 'linear') return null;
@@ -182,10 +183,10 @@ async function readNeedsYouRows(
       repo: ghRepo,
       prefix: resolveBranchPrefix(config),
       factoryBusy,
-      eventsFile: paths.events,
+      eventsFile,
     });
   } catch (err) {
-    logNeedsYouUnavailable(paths.events, ghRepo, err);
+    if (eventsFile !== undefined) logNeedsYouUnavailable(eventsFile, ghRepo, err);
     return null;
   }
 }

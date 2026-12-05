@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 
 import { getFactoryPaths, workKeyFromIssue } from '@on-par/factory-core';
 import {
@@ -219,6 +219,21 @@ describe('factory status Needs you (#4389)', () => {
       expect(line).not.toContain('Bad credentials');
       expect(line).not.toMatch(/token|authorization|https?:/i);
     }
+  });
+
+  it('does not create .factory to log a failed read in an uninitialized repo', async () => {
+    const root = getFactoryPaths(h.repoRoot).root;
+    rmSync(root, { recursive: true, force: true });
+    stubGitHub(PARKED_10_AND_HELD_11, [], { 10: [], 11: Object.assign(new Error('boom'), { status: 502 }) });
+
+    await runMain('status');
+    h.octokit.rest.users.getAuthenticated = vi.fn(async () => {
+      throw Object.assign(new Error('boom'), { status: 401 });
+    }) as never;
+    await runMain('status');
+
+    expect(logged()).toContain('reason unavailable');
+    expect(existsSync(root)).toBe(false);
   });
 
   it('marks held only for a needs-design hold, matching the label case-insensitively', async () => {
