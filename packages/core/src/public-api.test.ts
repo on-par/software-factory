@@ -340,6 +340,7 @@ const INTERNAL_API_KEYS = [
   'resolveLinearProjectForRepo', // #3918
   'probeLinearSetup',
   'resolveTrackerConfig',
+  'resolveSandboxNetworkMode',
   ...'allowScopedMerge installGitHubScopeGuard phaseHolderOf PhaseCredentialHolder'.split(' '),
   ...'createGitHubCredentialBroker resolveGitHubCredentialSource resolveGitHubCredentialsConfig'.split(' '),
   'listBlockedBy',
@@ -580,6 +581,8 @@ const INTERNAL_API_KEYS = [
   'startEgressProxy',
   'egressSummaryMessage',
   'egressHostMessage',
+  'buildEgressAllowlist',
+  'isAllowedHost',
   'shouldProxyEgress',
   'claimReviewRework',
   'watchChecks',

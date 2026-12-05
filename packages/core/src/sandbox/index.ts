@@ -6,8 +6,8 @@
 // network filtering is not expressible in either runtime without a proxy —
 // see resolveSandboxPolicy's caller for the 'sandbox-degraded' warning this
 // implies when the allowlist is non-empty. On sandbox-exec, egress goes through a per-lane proxy
-// (egress-proxy.ts, #2214): report-only by default, enforced with sandbox.network.mode = enforce (#2215),
-// where the profile denies direct outbound except loopback and the proxy 403s unlisted hosts. `docker-sandbox` is a selectable
+// (egress-proxy.ts, #2214): enforced by default (sandbox.network.mode, #2215, #4387), where the profile denies
+// direct outbound except loopback and the proxy 403s unlisted hosts; mode = report forwards everything. `docker-sandbox` is a selectable
 // runtime backed by a microVM lifecycle (create/mount/teardown, #653) owned by
 // utils/microvm.ts and driven from setupWorktree/cleanupWorktree; the VM itself is
 // the containment boundary, so it is not a command prefix and wraps nothing here.
@@ -102,7 +102,7 @@ export function resolveSandboxNetworkMode(
   configured: SandboxNetworkMode | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): SandboxNetworkMode {
-  return SANDBOX_NETWORK_MODES.find((m) => m === env.FACTORY_SANDBOX_NETWORK) ?? configured ?? 'report';
+  return SANDBOX_NETWORK_MODES.find((m) => m === env.FACTORY_SANDBOX_NETWORK) ?? configured ?? 'enforce';
 }
 
 /** Resolves the concrete runtime for one run. FACTORY_SANDBOX_RUNTIME wins over the
@@ -184,6 +184,7 @@ export function resolveSandboxPolicy(
     homedir?: string;
     tmpdir?: string;
     laneId?: string;
+    harnessHosts?: readonly string[];
   },
 ): SandboxPolicy | undefined {
   const env = opts.env ?? process.env;
@@ -250,7 +251,7 @@ export function resolveSandboxPolicy(
     configuredWritablePaths: configured,
     writableFilePrefixes,
     deniedReadPaths,
-    allowHosts: buildEgressAllowlist(cfg.network.allow, opts.repoRoot),
+    allowHosts: buildEgressAllowlist(cfg.network.allow, opts.repoRoot, opts.harnessHosts),
     blockTelemetry: cfg.network.blockTelemetry === true,
     networkMode: resolveSandboxNetworkMode(cfg.network.mode, env),
     cpuMs: cfg.resources.cpuMs,

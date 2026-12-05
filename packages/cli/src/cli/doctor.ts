@@ -39,6 +39,7 @@ import { githubCredentialSourceCheck } from './doctor-github-credentials.js';
 import { failoverProviderChecks } from './doctor-failover-providers.js';
 import { holdDoctorConfigSources } from './doctor-config-sources.js';
 import { codexSandboxNote } from './doctor-codex-sandbox.js';
+import { insertSandboxNetworkCheck, sandboxNetworkProbes } from './doctor-sandbox-network.js';
 import { agentMemoryChecks } from './doctor-agent-memory.js';
 import { factoryIgnoredChecks } from './doctor-factory-ignored.js';
 import {
@@ -962,6 +963,7 @@ export async function cmdDoctor(
     codexFullAccessTasks: () => repoSandbox()?.codexFullAccessTasks ?? [],
     codexSandbox: () => repoSandbox()?.codexSandbox,
   });
+  insertSandboxNetworkCheck(checks, sandboxNetworkProbes(rt, repoRoot, repoSandbox));
   checks.push(...failoverProviderChecks(rt, repoRoot));
   if (held) checks.push(held.check);
 

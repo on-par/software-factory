@@ -1,6 +1,7 @@
 // src/router/index.ts — Model router with cost-tier routing and same-provider failover
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import type { EffectiveModelPins } from '../config/repo-pins.js';
 import type { CodexSandboxMode } from '../config/sandbox-schema.js';
 import { isOpenCodeZenModel } from '../config/provider-order.js';
 import { harnessCliCommand, retiredHarnessNotice } from '../harness/catalog.js';
@@ -21,6 +22,7 @@ import { OpenCodeHarness } from '../harness/opencode.js';
 import { PiHarness } from '../harness/pi.js';
 import { isHarnessCliPresent, ModelRegistry } from '../models/index.js';
 import type { SandboxEventType, SandboxPolicy } from '../sandbox/index.js';
+import { harnessAllowHosts } from '../sandbox/egress-proxy.js';
 import { sandboxEventFromError } from '../sandbox/index.js';
 import type { CostEntry, RetryCause, TaskType } from '../types/index.js';
 import type { ExecFn } from '../utils/exec.js';
@@ -479,6 +481,23 @@ export class ModelRouter {
       models = models.filter((model) => this.registry.isAgenticHarnessId(this.registry.getHarnessId(model) ?? ''));
     }
     return models;
+  }
+
+  configuredModels(
+    pins: Partial<Pick<EffectiveModelPins, 'plan' | 'planFallback' | 'build' | 'buildFallback'>>,
+  ): string[] {
+    const routed = Object.keys(this.routesConfig.routes).flatMap((task) => this.resolveAll(task as TaskType));
+    const pinned = [pins.plan, pins.planFallback, pins.build, pins.buildFallback].filter((m) => m !== undefined);
+    return [...new Set([...routed, ...pinned])];
+  }
+
+  configuredHarnessHosts(pins: Parameters<ModelRouter['configuredModels']>[0]): string[] {
+    return harnessAllowHosts(
+      this.configuredModels(pins).map((m) => ({
+        harness: this.registry.getHarnessId(m),
+        providerModel: this.registry.getProviderModel(m),
+      })),
+    );
   }
 
   /** Classify a failure from stderr/exit code */

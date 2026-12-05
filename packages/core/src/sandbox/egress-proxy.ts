@@ -53,6 +53,9 @@ export const TELEMETRY_HOST_PATTERNS: readonly string[] = [
   '*.datadoghq.com',
   'datadoghq.eu',
   '*.datadoghq.eu',
+  'telemetry.individual.githubcopilot.com',
+  'copilot-telemetry.githubusercontent.com',
+  'default.exp-tas.com',
 ];
 
 export function isTelemetryHost(host: string): boolean {
@@ -98,15 +101,37 @@ export function detectEcosystems(repoDir: string): Ecosystem[] {
   return found;
 }
 
-/** The configured allowlist plus the hosts of every detected ecosystem, deduped case-insensitively.
- *  An empty configured list means deny-all and is returned unchanged. */
-export function buildEgressAllowlist(configured: readonly string[], repoDir: string): string[] {
+const HARNESS_ALLOW_HOSTS: Readonly<Record<string, readonly string[]>> = {
+  'claude-cli': ['api.anthropic.com', 'platform.claude.com'],
+  'codex-cli': ['chatgpt.com', 'auth.openai.com', 'api.openai.com'],
+  'copilot-cli': [
+    'api.githubcopilot.com',
+    'api.individual.githubcopilot.com',
+    '*.business.githubcopilot.com',
+    '*.enterprise.githubcopilot.com',
+    'api.github.com',
+  ],
+  opencode: ['opencode.ai', 'models.opencode.ai'],
+  pi: ['openrouter.ai'],
+};
+
+export function harnessAllowHosts(models: readonly { harness?: string; providerModel: string }[]): string[] {
+  const hosts = models.flatMap(({ harness, providerModel }) => [
+    ...((harness && Object.hasOwn(HARNESS_ALLOW_HOSTS, harness) ? HARNESS_ALLOW_HOSTS[harness] : undefined) ?? []),
+    ...(harness === 'opencode' && providerModel.startsWith('openrouter/') ? ['openrouter.ai'] : []),
+  ]);
+  return [...new Set(hosts)];
+}
+
+export function buildEgressAllowlist(
+  configured: readonly string[],
+  repoDir: string,
+  harnessHosts: readonly string[] = [],
+): string[] {
   const out = [...configured];
   if (out.length === 0) return out;
-  for (const eco of detectEcosystems(repoDir)) {
-    for (const host of ECOSYSTEM_ALLOW_HOSTS[eco]) {
-      if (!isAllowedHost(host, out)) out.push(host);
-    }
+  for (const host of [...harnessHosts, ...detectEcosystems(repoDir).flatMap((eco) => ECOSYSTEM_ALLOW_HOSTS[eco])]) {
+    if (!isAllowedHost(host, out)) out.push(host);
   }
   return out;
 }

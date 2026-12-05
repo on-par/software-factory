@@ -16,8 +16,8 @@ const defaultSandboxCfg: FactoryConfig['sandbox'] = {
 };
 
 describe('resolveSandboxNetworkMode (#2215)', () => {
-  it('defaults to report', () => {
-    expect(resolveSandboxNetworkMode(undefined, {})).toBe('report');
+  it('defaults to enforce (#4387)', () => {
+    expect(resolveSandboxNetworkMode(undefined, {})).toBe('enforce');
   });
   it('uses the configured mode', () => {
     expect(resolveSandboxNetworkMode('enforce', {})).toBe('enforce');
@@ -28,7 +28,8 @@ describe('resolveSandboxNetworkMode (#2215)', () => {
   });
   it.each(['ENFORCE', 'block', ''])('ignores env value %j', (value) => {
     expect(resolveSandboxNetworkMode('enforce', { FACTORY_SANDBOX_NETWORK: value })).toBe('enforce');
-    expect(resolveSandboxNetworkMode(undefined, { FACTORY_SANDBOX_NETWORK: value })).toBe('report');
+    expect(resolveSandboxNetworkMode('report', { FACTORY_SANDBOX_NETWORK: value })).toBe('report');
+    expect(resolveSandboxNetworkMode(undefined, { FACTORY_SANDBOX_NETWORK: value })).toBe('enforce');
   });
 
   it('resolveSandboxPolicy returns networkMode from config and env', () => {
@@ -40,12 +41,12 @@ describe('resolveSandboxNetworkMode (#2215)', () => {
       homedir: '/home/factory',
       tmpdir: '/tmp',
     };
-    expect(resolveSandboxPolicy(defaultSandboxCfg, { ...opts, env: {} })?.networkMode).toBe('report');
-    const enforce = { ...defaultSandboxCfg, network: { ...defaultSandboxCfg.network, mode: 'enforce' as const } };
-    expect(resolveSandboxPolicy(enforce, { ...opts, env: {} })?.networkMode).toBe('enforce');
+    expect(resolveSandboxPolicy(defaultSandboxCfg, { ...opts, env: {} })?.networkMode).toBe('enforce');
+    const report = { ...defaultSandboxCfg, network: { ...defaultSandboxCfg.network, mode: 'report' as const } };
+    expect(resolveSandboxPolicy(report, { ...opts, env: {} })?.networkMode).toBe('report');
     expect(
-      resolveSandboxPolicy(defaultSandboxCfg, { ...opts, env: { FACTORY_SANDBOX_NETWORK: 'enforce' } })?.networkMode,
-    ).toBe('enforce');
+      resolveSandboxPolicy(defaultSandboxCfg, { ...opts, env: { FACTORY_SANDBOX_NETWORK: 'report' } })?.networkMode,
+    ).toBe('report');
   });
 });
 

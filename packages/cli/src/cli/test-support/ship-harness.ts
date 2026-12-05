@@ -85,7 +85,6 @@ export class ExitError extends Error {
 let exitSpy: any;
 let logLines: string[] = [];
 let errLines: string[] = [];
-
 let logSpy: any;
 let errSpy: any;
 
@@ -248,6 +247,7 @@ function makeCoreFakes() {
         setCodexFullAccessTasks: vi.fn(),
         setCodexSandbox: vi.fn(),
         skipMissingHarnessClis: vi.fn(),
+        configuredHarnessHosts: vi.fn(() => []),
         run: vi.fn(async (task: string, prompt: string, opts: any) => h.routerRun(task, prompt, opts)),
       };
     }) as any,

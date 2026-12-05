@@ -35,6 +35,42 @@ describe('sandbox.writablePaths config (#3454)', () => {
   });
 });
 
+describe('sandbox.network.mode default (#4387)', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await tempDirs.make('factory-sandbox-network-');
+  });
+
+  afterEach(async () => {
+    await tempDirs.cleanup();
+  });
+
+  it('defaults to enforce in the schema and the packaged defaults', () => {
+    expect(SandboxConfigSchema.parse(undefined).network.mode).toBe('enforce');
+    expect(SandboxConfigSchema.parse({}).network.mode).toBe('enforce');
+    expect(loadFactoryConfig().sandbox.network.mode).toBe('enforce');
+  });
+
+  it('resolves enforce for a repo config that does not set the mode', async () => {
+    const path = join(dir, 'config.json');
+    await writeFile(path, JSON.stringify({ sandbox: { network: { allow: ['api.anthropic.com', 'example.com'] } } }));
+    expect(loadFactoryConfigForRepo(path).sandbox.network).toMatchObject({
+      allow: ['api.anthropic.com', 'example.com'],
+      mode: 'enforce',
+    });
+    expect(loadFactoryConfigForRepo(join(dir, 'missing.json')).sandbox.network.mode).toBe('enforce');
+  });
+
+  it('keeps an explicit mode: report or enforce', async () => {
+    for (const mode of ['report', 'enforce'] as const) {
+      const path = join(dir, `config-${mode}.json`);
+      await writeFile(path, JSON.stringify({ sandbox: { network: { mode } } }));
+      expect(loadFactoryConfigForRepo(path).sandbox.network.mode).toBe(mode);
+    }
+  });
+});
+
 describe('sandbox.codexSandbox config (#3829)', () => {
   let dir: string;
 

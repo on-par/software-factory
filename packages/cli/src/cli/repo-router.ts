@@ -37,6 +37,18 @@ export function newRepoRouter(repoRoot: string, loaders: RepoRouterLoaders, Rout
   return router;
 }
 
+export function newRunRouter(
+  Router: typeof ModelRouter,
+  models: ReturnType<typeof loadModelsConfig>,
+  routes: ReturnType<typeof loadRoutesConfig>,
+  effective: Pick<ReturnType<typeof resolveEffectiveConfig>, 'allowExperimental' | 'localOnly'>,
+  commandAvailable: (cmd: string) => boolean,
+): ModelRouter {
+  const router = new Router(models, routes, false, undefined, effective.allowExperimental, effective.localOnly);
+  router.skipMissingHarnessClis(commandAvailable);
+  return router;
+}
+
 export type RouterSandboxConfig = Pick<
   ReturnType<typeof loadFactoryConfigForRepo>['sandbox'],
   'codexFullAccessTasks' | 'codexSandbox' | 'copilotAllowAll'
@@ -48,7 +60,6 @@ export function applyRouterSandbox(router: ModelRouter, sandbox: RouterSandboxCo
   router.setCopilotAllowAll?.(sandbox.copilotAllowAll);
 }
 
-/** The router wiring every CLI model router shares: the local-auth sink and the metered failover guard (#3234). */
 export function applyRouterGuards(router: ModelRouter): void {
   router.setLocalAuthSink?.(recordLocalAuthFailure);
   router.setProviderPlanDeps?.({});

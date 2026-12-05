@@ -40,7 +40,7 @@ import { shipHostBuildSlot } from './host-slot.js';
 import { claimReworkRequests } from './ship-review-rework.js';
 import { excludeProjectRunState, holdRunInputs, reportConfigSource } from './config-override-option.js';
 import { shipRunStateRecorder } from './ship-pr-state.js';
-import type { CheckResumeRecord, SlicePlanStore, WorktreeSandbox } from '@on-par/factory-core/internal';
+import type { CheckResumeRecord, SlicePlanStore } from '@on-par/factory-core/internal';
 import {
   createCheckResumeStore,
   createGithubLaneClaimStalenessProbe,
@@ -65,7 +65,7 @@ import { shipGitHubScope } from './ship-github-scope.js';
 import { restoredLoggingBreaker } from './provider-restored-log.js';
 import type { CliDeps, ConfigLoaderKey, CoreOpKey, GitOpKey, ShellOpKey } from './index.js';
 import { resolveRunBranch } from './run-branch.js';
-import { applyRouterSandbox } from './repo-router.js';
+import { applyRouterSandbox, newRunRouter } from './repo-router.js';
 import { shipRuntime } from './ship-runtime.js';
 import { phaseRecorder } from './ship-run-state.js';
 import { maybeWriteBenchmarkArtifacts, maybeWriteLocalRunReport } from './ship-reports.js';
@@ -203,19 +203,17 @@ async function shipIssueFrom(
         ? resolveEffectiveConfig(repoConfig, process.env, factoryConfig)
         : { ...resolveEffectiveConfig(repoConfig, process.env, factoryConfig), branchPrefix: opts.branchPrefix },
   };
-  const router = new core.ModelRouter(
+  const router = newRunRouter(
+    core.ModelRouter,
     policy.models,
     policy.routes,
-    false,
-    undefined,
-    policy.effective.allowExperimental,
-    policy.effective.localOnly,
+    policy.effective,
+    core.isCommandAvailable,
   );
   applyRouterSandbox(router, policy.sandbox);
   router.setContextCeilings?.(factoryConfig.build.contextCeiling);
   router.setLocalAuthSink?.(recordLocalAuthFailure);
   router.setProviderHold?.((p) => breaker.isHeldUntilCredentialsChange(p));
-  router.skipMissingHarnessClis(core.isCommandAvailable);
   let issueSpend = 0;
   let laneSandboxRuntime = 'none';
   const laneWorkspaceBackend =
@@ -304,11 +302,10 @@ async function shipIssueFrom(
     cliDisabled: opts.sandbox === false,
     laneId: lane,
     isAvailable: (cmd) => isCommandAvailableViaShell(shell, cmd),
+    harnessHosts: router.configuredHarnessHosts(modelPins),
   });
   laneSandboxRuntime = sandboxPolicy?.runtime ?? 'none';
-  const worktreeSandbox: WorktreeSandbox | undefined = worktreeSandboxFor(sandboxPolicy?.runtime, {
-    allowHosts: sandboxPolicy?.allowHosts ?? [],
-  });
+  const worktreeSandbox = worktreeSandboxFor(sandboxPolicy?.runtime, { allowHosts: sandboxPolicy?.allowHosts ?? [] });
   const activeSandboxPolicy = logSandboxPolicy(opts, sandboxPolicy, log);
 
   const workspace = await setupRunWorkspace({
@@ -469,7 +466,6 @@ async function shipIssueFrom(
       }),
   };
 
-  // #2214: per-lane egress proxy for sandbox-exec (report-only; enforce refuses unlisted hosts, #2215), started after worktree setup; the finally below stops it.
   const proxied = shouldProxyEgress(request.sandboxPolicy) ? request.sandboxPolicy : undefined;
   const egressProxy = proxied
     ? await startEgressProxy({

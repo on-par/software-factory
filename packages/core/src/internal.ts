@@ -261,9 +261,20 @@ export type { UnmergedGreenPr } from './utils/green-prs.js';
 export { createOctokitGreenPrClient, findUnmergedGreenPrs } from './utils/green-prs.js';
 
 // Sandbox command wrapping — used by the CLI's doctor probe (#1008)
-export { wrapCommandInSandbox, shouldProxyEgress, isEgressEnforced } from './sandbox/index.js';
+export {
+  wrapCommandInSandbox,
+  shouldProxyEgress,
+  isEgressEnforced,
+  resolveSandboxNetworkMode,
+} from './sandbox/index.js';
 export { resolveConfiguredWritablePaths } from './sandbox/writable-paths.js';
-export { startEgressProxy, egressSummaryMessage, egressHostMessage } from './sandbox/egress-proxy.js';
+export {
+  startEgressProxy,
+  egressSummaryMessage,
+  egressHostMessage,
+  buildEgressAllowlist,
+  isAllowedHost,
+} from './sandbox/egress-proxy.js';
 export { createRunRuntime, type RunRuntime } from './daemon/run-runtime.js';
 export { findOpenPR } from './phases/ship.js';
 export { settleParkedPullRequest } from './run/park-pr.js';
