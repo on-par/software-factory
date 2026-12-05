@@ -33,6 +33,8 @@ export interface ConfiguredHarnesses {
   hosts: readonly string[];
 }
 
+const NO_HARNESSES: ConfiguredHarnesses = { codex: false, hosts: [] };
+
 export interface SandboxNetworkProbes {
   readSandbox: () => FactoryConfig['sandbox'] | undefined;
   repoRoot?: string;
@@ -41,7 +43,7 @@ export interface SandboxNetworkProbes {
   env?: NodeJS.ProcessEnv;
 }
 
-type ResolvedMode = { mode: 'report' | 'enforce'; source: string; allow: readonly string[] };
+type ResolvedMode = { mode: ReturnType<typeof resolveSandboxNetworkMode>; source: string; allow: readonly string[] };
 
 function resolvedMode(probes: SandboxNetworkProbes): ResolvedMode {
   const env = probes.env ?? process.env;
@@ -60,13 +62,13 @@ function resolvedMode(probes: SandboxNetworkProbes): ResolvedMode {
 }
 
 function enforceDetail(probes: SandboxNetworkProbes, resolved: ResolvedMode): string {
-  const harnesses = probes.harnesses?.() ?? { codex: false, hosts: [] };
+  const harnesses = probes.harnesses?.() ?? NO_HARNESSES;
   const allow = buildEgressAllowlist(resolved.allow, probes.repoRoot ?? '', harnesses.hosts);
   const blocked = NOTABLE_HOSTS.map(([use, hosts]) => [use, hosts.filter((h) => !isAllowedHost(h, allow))] as const)
     .filter(([, hosts]) => hosts.length > 0)
     .map(([use, hosts]) => `${use} (${hosts.join(', ')})`);
   const blockedText = blocked.length > 0 ? ` Blocked here: ${blocked.join(', ')}.` : '';
-  return `only allowlisted hosts are reachable.${blockedText} ${ENFORCE_TAIL}${harnesses.codex ? CODEX_MCP_DETAIL : ''}`;
+  return `on sandbox-exec only allowlisted hosts are reachable.${blockedText} ${ENFORCE_TAIL}${harnesses.codex ? CODEX_MCP_DETAIL : ''}`;
 }
 
 export function sandboxNetworkCheck(probes: SandboxNetworkProbes, resolved = resolvedMode(probes)): DoctorCheck {
@@ -134,7 +136,7 @@ export function configuredHarnesses(
     };
   } catch (err) {
     console.warn(`doctor: sandbox network: model config unreadable (${err instanceof Error ? err.name : 'error'})`);
-    return { codex: false, hosts: [] };
+    return NO_HARNESSES;
   }
 }
 
@@ -149,9 +151,7 @@ export function sandboxNetworkProbes(
     readSandbox,
     repoRoot: repoRoot ?? undefined,
     harnesses: () =>
-      repoRoot === null
-        ? { codex: false, hosts: [] }
-        : configuredHarnesses(rt.configLoaders, repoRoot, rt.coreOps.isCommandAvailable),
+      repoRoot === null ? NO_HARNESSES : configuredHarnesses(rt.configLoaders, repoRoot, rt.coreOps.isCommandAvailable),
     gitUrlRewrites: () => rt.shellOps.execSync("git config --global --get-regexp '^url\\.'", { stdio: 'pipe' }),
   };
 }

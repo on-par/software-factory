@@ -37,7 +37,6 @@ export function newRepoRouter(repoRoot: string, loaders: RepoRouterLoaders, Rout
   return router;
 }
 
-/** The run's model router as ship builds it: repo routing flags applied and harnesses whose CLI is not on PATH skipped. */
 export function newRunRouter(
   Router: typeof ModelRouter,
   models: ReturnType<typeof loadModelsConfig>,

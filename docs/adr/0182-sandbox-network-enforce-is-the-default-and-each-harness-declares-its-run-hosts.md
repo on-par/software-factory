@@ -6,7 +6,7 @@
 
 ## Context
 
-On `sandbox-exec`, every run goes through a per-run egress proxy. Until now `sandbox.network.mode` defaulted to `report`, so the proxy forwarded every host and only logged the ones missing from `sandbox.network.allow`. The allowlist was a report, not a control. An agent could reach any host, and nobody had to decide which hosts a run needs.
+On `sandbox-exec` with a non-empty `sandbox.network.allow`, every run goes through a per-run egress proxy. Until now `sandbox.network.mode` defaulted to `report`, so the proxy forwarded every host and only logged the ones missing from `sandbox.network.allow`. The allowlist was a report, not a control. An agent could reach any host, and nobody had to decide which hosts a run needs.
 
 To enforce by default, the allowlist must already hold the hosts that each harness's model calls need. Otherwise every default run would fail.
 

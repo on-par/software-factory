@@ -188,7 +188,7 @@
   "packages/cli/src/cli/ready-check.ts": 23,
   "packages/cli/src/cli/repo-live-run-lock.test.ts": 1,
   "packages/cli/src/cli/repo-live-run-lock.ts": 2,
-  "packages/cli/src/cli/repo-router.ts": 5,
+  "packages/cli/src/cli/repo-router.ts": 4,
   "packages/cli/src/cli/repo-run-lock.ts": 2,
   "packages/cli/src/cli/reset.test.ts": 4,
   "packages/cli/src/cli/reset.ts": 19,
