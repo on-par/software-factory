@@ -13,13 +13,7 @@ afterEach(async () => {
 });
 
 describe('GATE_KINDS', () => {
-  const isGateKind = (v: unknown): boolean => (GATE_KINDS as readonly unknown[]).includes(v);
-
-  it.each(['llm', 'human', 'agent', 'checks', 'ship', 'Command', '', ' ci'])('rejects %j', (id) => {
-    expect(isGateKind(id)).toBe(false);
-  });
-
-  it("is exactly agent-factory's five gate type ids", () => {
+  it("is agent-factory's five gate type ids, so a new gate type gets a deliberate kind here", () => {
     expect([...GATE_KINDS].sort()).toEqual(['ci', 'command', 'diff', 'file', 'review']);
   });
 });

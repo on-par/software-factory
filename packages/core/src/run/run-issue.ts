@@ -26,6 +26,7 @@ import {
 import { planPhase as planPhaseDefault, type PlanResult } from '../phases/plan.js';
 import { planConfigParkMessage } from '../phases/plan-spec-guards.js';
 import { shipPhase as shipPhaseDefault } from '../phases/ship.js';
+import { applyShipWorkflow, describeShipWorkflow, loadShipWorkflow, type ShipWorkflowSource } from './ship-workflow.js';
 import { codexUnavailable } from '../phases/route-capabilities.js';
 import { beginBuildRoute, compatibleBuildModel, laneRouteCapabilities } from './route-sync.js';
 import { classifyCheckFailure } from './check-verdict.js';
@@ -170,6 +171,7 @@ export interface RunRequest extends ReworkRequestFields {
   skipCI: boolean;
   shipWatchCi?: boolean;
   ciDeadlineMs?: number;
+  maxCiReworkRounds?: number;
   failover: AutoFailoverSettings;
   efficiency: { maxReworkRounds: number; fastPath: boolean };
   sandboxPolicy?: SandboxPolicy;
@@ -228,6 +230,7 @@ export interface RunPorts extends CiReworkPorts, LinearRunPorts {
   shipPhase?: typeof shipPhaseDefault;
   requiredChecksVerdict?: (sha: string) => Promise<RequiredChecksVerdict>;
   planReuse?: PlanReuseStore;
+  workflowSource?: ShipWorkflowSource;
   now?: () => number;
   checkResume?: CheckResumeStore;
   readReviewFloorChanges?: (
@@ -237,10 +240,13 @@ export interface RunPorts extends CiReworkPorts, LinearRunPorts {
   ) => Promise<ReviewFloorPathChange[]>;
 }
 
-export async function runIssue(request: RunRequest, policy: RunPolicy, rawPorts: RunPorts): Promise<RunOutcome> {
+export async function runIssue(declared: RunRequest, policy: RunPolicy, rawPorts: RunPorts): Promise<RunOutcome> {
+  const workflow = await loadShipWorkflow(rawPorts.workflowSource);
+  const request = applyShipWorkflow(declared, workflow);
   const { ports: attributed, stamp } = withRunAttribution(rawPorts);
   const ports = withSingleTerminalEvent(attributed);
   const log = ports.events();
+  log('workflow', describeShipWorkflow(workflow, request));
   const observed: { checkSummary?: CheckSummary } = {};
   let outcome: RunOutcome;
   try {

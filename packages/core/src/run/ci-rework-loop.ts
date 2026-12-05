@@ -268,7 +268,7 @@ export async function shipWithCiRework(
   });
   ports.claimSignal?.throwIfAborted();
 
-  const maxRounds = resolveMaxCiReworkRounds();
+  const maxRounds = request.maxCiReworkRounds ?? resolveMaxCiReworkRounds();
   const roundLimit = ciReworkRoundLimit(inputs.resume, maxRounds);
   let rounds = inputs.resume?.used ?? 0;
   let lastCiFailure = ship.ciFailure;
