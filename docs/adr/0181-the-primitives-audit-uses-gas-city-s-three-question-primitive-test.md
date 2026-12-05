@@ -1,7 +1,8 @@
-# ADR-0180: The primitives audit uses Gas City's three-question primitive test
+# ADR-0181: The primitives audit uses Gas City's three-question primitive test
 
 - Status: Accepted
 - Date: 2026-12-05
+- See also: [ADR-0180](0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md)
 
 ## Context
 
