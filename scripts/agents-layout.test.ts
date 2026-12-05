@@ -104,7 +104,7 @@ describe('agents-layout', () => {
 
   it('CONTEXT.md and ADR-0180 give "lane" one meaning: the queue label', () => {
     const headings = contextSections().map((section) => section.split('\n')[0]?.trim() ?? '');
-    expect(headings.filter((heading) => /^lanes?\b/i.test(heading))).toEqual(['Lane']);
+    expect(headings.filter((heading) => /\blanes?\b/i.test(heading))).toEqual(['Lane']);
     const laneBody = (sectionFor('Lane') ?? '').split('\n').slice(1).join(' ').trim();
     expect(laneBody.split('. ')[0]).toContain('`factory:lane:<name>`');
     const slot = sectionFor('Slot') ?? '';

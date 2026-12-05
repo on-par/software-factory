@@ -5,7 +5,7 @@ By default factory state and the repo config live in `<checkout>/.factory/`. Set
 ## Setting it
 
 - `FACTORY_STATE_ROOT=<value>` in the environment, or
-- `factory --state-root <value> <command>` (the flag wins over the env var and is exported, as an absolute path, to child processes such as factoryd runs and CHECK).
+- `factory --state-root <value> <command>` (the flag wins over the env var and is exported, as an absolute path, to child processes such as factoryd runs).
 
 Accepted values:
 
