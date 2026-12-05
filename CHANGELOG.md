@@ -22,6 +22,10 @@ section to `## X.Y.Z - date`. See
 - `factory constitution --checkers` describes the `links` checker as failing on placeholder `href="#"` links in generated HTML files. It used to say it checks that links resolve, which it does not do.
 - docs: "lane" now means only the `factory:lane:<name>` queue label. The numbered factoryd queue is a "slot", and one issue's attempt is a "run". [ADR-0180](docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md) maps issue, lane, slot, run, worktree, gate, park, and claim and lease. factoryd's `POST /runs` now answers `Invalid slot` and `Isolated slot execution unavailable`; the `laneId` field and `run.isolated-lanes.v1` capability keep their names. The missing-port diagnostic in visual proof and `app_smoke` now says `no leased run port` (#4385)
 
+### Fixed
+
+- The previous-attempt note in a re-run's PLAN and BUILD prompts shows the CI rework cap the run applies, the default workflow's ship `onFail.maxRounds` bounded by `FACTORY_MAX_CI_REWORK_ROUNDS`, instead of the env cap alone (#4390 follow-up)
+
 ## 0.9.50 - 2026-11-25
 
 A run can now take its whole project config from a directory outside the checkout with `--project-config <dir>` or `FACTORY_PROJECT_CONFIG_DIR`, so a repo with no `.factory/` folder can run, and container jobs can mount that directory (#4338, #4339, #4340, #4341). CI rework no longer wastes a round on a no-op, reruns a check with no base result once before rework, and gets log excerpts anchored on the failure (#4337).
