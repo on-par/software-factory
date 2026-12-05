@@ -160,7 +160,7 @@ describe('shipIssue (direct)', () => {
         .split('\n')
         .filter((l) => l.includes('egress_denied'));
       expect(denied).toHaveLength(1);
-      expect(denied[0]).toContain('api.nuget.org');
+      expect(JSON.parse(denied[0]).msg).toBe('api.nuget.org refused: not on sandbox.network.allow');
       expect(readFileSync(paths().events, 'utf-8')).not.toContain('sandbox-degraded');
     });
 

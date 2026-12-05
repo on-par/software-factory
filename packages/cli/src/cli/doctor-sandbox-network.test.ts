@@ -159,7 +159,8 @@ describe('doctor sees the harnesses and allowlist a run uses (#4387)', () => {
       ),
       env: {},
     }).detail;
-  const blocked = (detail: string) => (/Blocked here: (.*?)\. npm/.exec(detail)?.[1] ?? '').includes('api.github.com');
+  const blocked = (detail: string) =>
+    (/Blocked here: (.*?)\. npm/.exec(detail)?.[1] ?? '').split(', ').includes('gh (api.github.com)');
 
   it('names api.github.com as blocked unless Copilot or the user allowlist allows it', () => {
     expect(blocked(row(only('claude-sonnet-5'), installed('claude')))).toBe(true);
