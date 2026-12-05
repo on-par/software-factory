@@ -16,6 +16,7 @@ section to `## X.Y.Z - date`. See
 ### Changed
 
 - agents: the experimental `copilot-cli` harness's JSON parser, activity events and error map now follow Copilot CLI 1.0.114's documented session events. They are tested against synthetic fixtures but not yet checked against a live run. A tool call denied without containment now goes back to the agent: a run that still ends with a non-empty final message and exit 0 keeps its result and logs the denial, and only an empty final message fails as `permission_denied`. The harness never passes `--trust-folder` (#4330)
+- docs: "lane" now means only the `factory:lane:<name>` queue label. The numbered factoryd queue is a "slot", and one issue's attempt is a "run". [ADR-0180](docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md) maps issue, lane, slot, run, worktree, gate, park, and claim and lease. factoryd's `POST /runs` now answers `Invalid slot` and `Isolated slot execution unavailable`; the `laneId` field and `run.isolated-lanes.v1` capability keep their names. The missing-port diagnostic in visual proof and `app_smoke` now says `no leased run port` (#4385)
 
 ## 0.9.50 - 2026-11-25
 

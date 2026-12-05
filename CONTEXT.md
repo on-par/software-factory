@@ -1,20 +1,20 @@
 # Context
 
-Domain terms as the code uses them. Each entry links the module or ADR that owns it. When the code and this file disagree, the code wins; fix this file.
+Domain terms as the code uses them. Each entry links the module or ADR that owns it. When the code and this file disagree, the code wins; fix this file. [ADR-0180](docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md) is the one-page map of the core primitives.
 
 ## Terms
 
 ### Lane
 
-"Lane" has two live meanings. On the lifecycle bus a lane is one issue's run: `emitLifecycle` in [packages/core/src/bus/index.ts](packages/core/src/bus/index.ts) sets `laneId ?? issue-<n>` ([ADR-0029](docs/adr/0029-lane-lifecycle-events-are-an-in-process-fan-out-never-a-second-source-of-truth.md)). In the daemon a lane is a numeric slot: [packages/core/src/daemon/run-runtime.ts](packages/core/src/daemon/run-runtime.ts) runs queued runs per `run.laneId ?? 1` ([ADR-0103](docs/adr/0103-durable-isolated-daemon-delivery-lanes.md)), and the TUI groups many issues per lane ([packages/tui/src/lane-queue.ts](packages/tui/src/lane-queue.ts)). The GitHub queue's `factory:lane:<name>` label (`LANE_LABEL_PREFIX` in [packages/core/src/queue/github-queue.ts](packages/core/src/queue/github-queue.ts), [ADR-0045](docs/adr/0045-github-queue-order-is-explicit-per-lane-label-metadata.md)) names a queue lane. Unifying these meanings is a separate decision.
+A named queue of issues: the GitHub `factory:lane:<name>` label (`LANE_LABEL_PREFIX` in [packages/core/src/queue/github-queue.ts](packages/core/src/queue/github-queue.ts), [ADR-0045](docs/adr/0045-github-queue-order-is-explicit-per-lane-label-metadata.md)), or on Linear a label in the group named by `laneLabelGroup` ([packages/core/src/queue/linear-queue.ts](packages/core/src/queue/linear-queue.ts)). `factory run` works one issue at a time per lane and runs lanes in parallel, up to `run.maxLanes` ([packages/cli/src/cli/run-lane.ts](packages/cli/src/cli/run-lane.ts), [packages/cli/src/cli/run.ts](packages/cli/src/cli/run.ts)). The TUI lane view lists one lane's issues ([packages/tui/src/lane-queue.ts](packages/tui/src/lane-queue.ts)). Lifecycle bus events carry the lane in `laneId`, or `issue-<n>` when a run has no lane ([packages/core/src/bus/index.ts](packages/core/src/bus/index.ts)). Older ADRs also say "lane" for a run ([ADR-0029](docs/adr/0029-lane-lifecycle-events-are-an-in-process-fan-out-never-a-second-source-of-truth.md)) and for a slot ([ADR-0103](docs/adr/0103-durable-isolated-daemon-delivery-lanes.md)); read those as Run and Slot. A few exported helpers keep older names that say "lane" for a run: `laneEnv` builds a run's port environment ([packages/core/src/environment/index.ts](packages/core/src/environment/index.ts)) and `laneWorktreePath` names a run's worktree ([packages/core/src/utils/worktree-location.ts](packages/core/src/utils/worktree-location.ts)).
 
-### Lane slot
+### Slot
 
-The numeric daemon lane (`run.laneId`, default 1) that serialises runs in [packages/core/src/daemon/run-runtime.ts](packages/core/src/daemon/run-runtime.ts); see [ADR-0103](docs/adr/0103-durable-isolated-daemon-delivery-lanes.md).
+A numbered queue inside factoryd: explicit runs submitted with the same slot number run one at a time, in order, and different slots run in parallel. The number is stored as `laneId` (1 to 8, default 1) on daemon run records and on `POST /runs`, so existing clients and stored runs keep working. See [packages/core/src/daemon/run-runtime.ts](packages/core/src/daemon/run-runtime.ts) and [ADR-0103](docs/adr/0103-durable-isolated-daemon-delivery-lanes.md), which calls slots "delivery lanes". Two other counters also say "slot" and are different things: host build slots (`host.maxBuilds`, see Lease), and the `run.maxLanes` cap that `factory status` reports as lanes "waiting for a slot" ([packages/cli/src/cli/lane-slots.ts](packages/cli/src/cli/lane-slots.ts)).
 
 ### Run
 
-One attempt to take one issue through PLAN → BUILD → CHECK → SHIP, ending in a `RunOutcome` (shipped, parked, ...). See [packages/core/src/run/run-issue.ts](packages/core/src/run/run-issue.ts), [packages/core/src/run/outcome.ts](packages/core/src/run/outcome.ts) ([ADR-0054](docs/adr/0054-runoutcome-is-a-core-owned-value-type-park-classification-is-structural-not-instanceof.md)); daemon run records live in [packages/core/src/daemon/run-store.ts](packages/core/src/daemon/run-store.ts).
+One attempt to take one issue through PLAN → BUILD → CHECK → SHIP, ending in a `RunOutcome` (shipped, parked, ...). See [packages/core/src/run/run-issue.ts](packages/core/src/run/run-issue.ts), [packages/core/src/run/outcome.ts](packages/core/src/run/outcome.ts) ([ADR-0054](docs/adr/0054-runoutcome-is-a-core-owned-value-type-park-classification-is-structural-not-instanceof.md)); daemon run records live in [packages/core/src/daemon/run-store.ts](packages/core/src/daemon/run-store.ts). A run's phase progress goes out on the lifecycle bus (`emitLifecycle` in [packages/core/src/bus/index.ts](packages/core/src/bus/index.ts)).
 
 ### Run lock
 
@@ -26,7 +26,7 @@ Taking a queued issue for one claimant via a label CAS (`factory:in-progress` pl
 
 ### Lease
 
-A time-bounded hold. The claim lease is the `factory:claim-expires:<epoch>` label with `DEFAULT_CLAIM_LEASE_MS` (15 min) in [packages/core/src/queue/github-queue.ts](packages/core/src/queue/github-queue.ts) ([ADR-0104](docs/adr/0104-claim-staleness-is-a-ttl-lease-with-heartbeat-not-host-pid-liveness.md)). Also the per-lane port lease ([packages/core/src/run/ports.ts](packages/core/src/run/ports.ts), which injects `PORT` and `FACTORY_BASE_URL`) and host build-slot leases ([packages/core/src/environment/host-slots.ts](packages/core/src/environment/host-slots.ts)).
+A time-bounded hold. The claim lease is the `factory:claim-expires:<epoch>` label with `DEFAULT_CLAIM_LEASE_MS` (15 min) in [packages/core/src/queue/github-queue.ts](packages/core/src/queue/github-queue.ts) ([ADR-0104](docs/adr/0104-claim-staleness-is-a-ttl-lease-with-heartbeat-not-host-pid-liveness.md)). Also the per-run port lease, keyed by the run's worktree ([packages/core/src/run/ports.ts](packages/core/src/run/ports.ts), which injects `PORT` and `FACTORY_BASE_URL`) and host build-slot leases ([packages/core/src/environment/host-slots.ts](packages/core/src/environment/host-slots.ts)).
 
 ### Heartbeat
 
@@ -79,7 +79,7 @@ The target repo's standards (its agent instruction files plus `.factory/constitu
 
 ### Worktree GC
 
-The sweep that removes, quarantines or keeps lane worktrees from a per-worktree evidence record: [packages/core/src/worktree/worktree-gc.ts](packages/core/src/worktree/worktree-gc.ts), with the decision in [packages/core/src/worktree/worktree-gc-decide.ts](packages/core/src/worktree/worktree-gc-decide.ts); see [ADR-0027](docs/adr/0027-worktree-gc-sources-merge-close-evidence-from-the-github-api-local-git-state-is-only-a-fallback.md) and [ADR-0149](docs/adr/0149-worktree-gc-reaps-a-factory-decomposed-parent-s-worktree-only-when-it-is-clean-has-no-open-pr-and-nothing-unpushed.md).
+The sweep that removes, quarantines or keeps run worktrees from a per-worktree evidence record: [packages/core/src/worktree/worktree-gc.ts](packages/core/src/worktree/worktree-gc.ts), with the decision in [packages/core/src/worktree/worktree-gc-decide.ts](packages/core/src/worktree/worktree-gc-decide.ts); see [ADR-0027](docs/adr/0027-worktree-gc-sources-merge-close-evidence-from-the-github-api-local-git-state-is-only-a-fallback.md) and [ADR-0149](docs/adr/0149-worktree-gc-reaps-a-factory-decomposed-parent-s-worktree-only-when-it-is-clean-has-no-open-pr-and-nothing-unpushed.md).
 
 ### Quarantine
 
@@ -87,7 +87,7 @@ Worktree GC moving a heuristically-stale worktree aside (`quarantineRoot`, `quar
 
 ### factoryd
 
-The long-running local daemon that holds the repo registry and runs lanes, with a loopback-only HTTP API: [packages/core/src/daemon/factoryd-http.ts](packages/core/src/daemon/factoryd-http.ts), [packages/cli/src/cli/daemon.ts](packages/cli/src/cli/daemon.ts); see [ADR-0034](docs/adr/0034-factoryd-s-http-api-is-authorized-by-its-loopback-binding-alone.md) and [ADR-0076](docs/adr/0076-the-factoryd-single-instance-guard-is-a-fail-fast-pid-file-not-the-fenced-file-lock.md).
+The long-running local daemon that holds the repo registry and runs explicit `POST /runs` runs in slots, with a loopback-only HTTP API: [packages/core/src/daemon/factoryd-http.ts](packages/core/src/daemon/factoryd-http.ts), [packages/cli/src/cli/daemon.ts](packages/cli/src/cli/daemon.ts); see [ADR-0034](docs/adr/0034-factoryd-s-http-api-is-authorized-by-its-loopback-binding-alone.md) and [ADR-0076](docs/adr/0076-the-factoryd-single-instance-guard-is-a-fail-fast-pid-file-not-the-fenced-file-lock.md).
 
 ### Base hold
 
