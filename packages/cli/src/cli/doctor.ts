@@ -47,14 +47,13 @@ import {
   formatContainerReconcileReport,
   formatMicroVmReconcileReport,
   formatReconcileReport,
+  githubRemoteChecks,
   type GreenPrScanResult,
   leaseChecks,
   type LeaseHealthRow,
   type StatelessLaneScanResult,
-  statelessLaneIssueChecks,
   orphanContainerChecks,
   orphanMicroVmChecks,
-  unmergedGreenPrChecks,
 } from './doctor-health.js';
 import { OPENCODE_LIVE_AUTH_CHECK, opencodeLiveAuthCheck, runOpencodeAuthProbe } from './doctor-opencode-probe.js';
 import { resolveDoctorHarnesses } from './doctor-harness-view.js';
@@ -1113,10 +1112,7 @@ export async function cmdDoctor(
     // a merged or closed PR is what makes a worktree reapable.
     const ghRepo = await rt.getGitHubRepo().catch(() => undefined);
     const octokit = ghRepo && rt.hasGitHubToken() ? rt.getOctokit() : undefined;
-
-    // Green-and-ready PRs with no merge (#1000). Report only — doctor never lands a PR.
-    checks.push(...unmergedGreenPrChecks(await rt.scanGreenPrs(ghRepo, octokit)));
-    checks.push(...statelessLaneIssueChecks(await rt.scanStatelessLaneIssues(ghRepo, octokit)));
+    checks.push(...(await githubRemoteChecks(rt, ghRepo, octokit)));
 
     if (opts.reconcile) {
       if (orphanContainers.length > 0) {
