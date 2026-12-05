@@ -430,6 +430,7 @@ const INTERNAL_API_KEYS = [
   // Default code constitution + checker list (#2387)
   'describeConstitutionSource',
   'listBuiltInCheckers',
+  'CUSTOM_CHECKER_KIND',
   'findUnknownConstitutionCheckers',
   'isTemplateToken',
   'harnessCliCommand',

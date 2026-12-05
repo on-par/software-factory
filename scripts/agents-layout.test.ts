@@ -39,7 +39,7 @@ describe('agents-layout', () => {
 
   const TERMS = [
     'Lane',
-    'Lane slot',
+    'Slot',
     'Run',
     'Claim',
     'Lease',
@@ -81,10 +81,44 @@ describe('agents-layout', () => {
     expect(missing).toEqual([]);
   });
 
-  it('CONTEXT.md lane entry names both meanings and where each is used', () => {
-    const lane = sectionFor('Lane') ?? '';
-    expect(lane).toContain('bus/index.ts');
-    expect(lane).toContain('run-runtime.ts');
+  const PRIMITIVES = ['Issue', 'Lane', 'Slot', 'Run', 'Worktree', 'Gate', 'Park', 'Claim'];
+  const PRIMITIVES_ADR = 'docs/adr/0180-lane-means-the-queue-label-slot-and-run-name-the-other-two-things.md';
+  const primitiveRows = (): Map<string, string> => {
+    const rows = new Map<string, string>();
+    for (const line of read(PRIMITIVES_ADR).split('\n')) {
+      const name = /^\|\s*\*\*([^*]+)\*\*\s*\|/.exec(line)?.[1];
+      if (name) for (const part of name.split('/')) rows.set(part.trim(), line);
+    }
+    return rows;
+  };
+
+  it('ADR-0180 maps every core primitive and is linked from architecture.md, CONTEXT.md and AGENTS.md', () => {
+    const rows = primitiveRows();
+    expect(PRIMITIVES.filter((name) => !rows.has(name))).toEqual([]);
+    expect(rows.get('Lane')).toContain('`factory:lane:<name>`');
+    expect(rows.get('Slot')).toContain('`laneId`');
+    expect(read('docs/architecture.md')).toContain(`](${PRIMITIVES_ADR.replace('docs/', '')})`);
+    expect(read('CONTEXT.md')).toContain(`](${PRIMITIVES_ADR})`);
+    expect(read('AGENTS.md')).toContain(`](${PRIMITIVES_ADR})`);
+  });
+
+  it('CONTEXT.md and ADR-0180 give "lane" one meaning: the queue label', () => {
+    const headings = contextSections().map((section) => section.split('\n')[0]?.trim() ?? '');
+    expect(headings.filter((heading) => /\blanes?\b/i.test(heading))).toEqual(['Lane']);
+    const laneBody = (sectionFor('Lane') ?? '').split('\n').slice(1).join(' ').trim();
+    expect(laneBody.split('. ')[0]).toContain('`factory:lane:<name>`');
+    const slot = sectionFor('Slot') ?? '';
+    expect(slot).toContain('`laneId`');
+    expect(slot).toContain('run-runtime.ts');
+    const text = `${read('CONTEXT.md')}\n${read(PRIMITIVES_ADR)}`;
+    for (const pattern of [
+      /\b(two|three|several|multiple|both) (live )?meanings\b/i,
+      /\blane slot\b/i,
+      /\bnumeric (daemon )?lane\b/i,
+      /\b(a|the|each) lane is (one|a|the) (issue|run|numeric|slot)/i,
+    ]) {
+      expect(text, String(pattern)).not.toMatch(pattern);
+    }
   });
 
   it('docs/architecture.md lists every package and every internal dependency edge', () => {
@@ -97,7 +131,7 @@ describe('agents-layout', () => {
       dir,
       pkg: JSON.parse(read(`packages/${dir}/package.json`)) as Record<string, unknown>,
     }));
-    const nameToDir = new Map(manifests.map(({ dir, pkg }) => [String(pkg['name']), dir]));
+    const nameToDir = new Map<string, string>(manifests.map(({ dir, pkg }) => [String(pkg['name']), dir]));
     const edges: string[] = [];
     for (const { dir, pkg } of manifests) {
       for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {

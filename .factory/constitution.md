@@ -87,7 +87,7 @@ The factory builds itself, so a change here must keep the factory able to ship t
 
 ### End-to-end (e2e) environment contract
 
-The factory leases each lane a dedicated port and injects `PORT`, `FACTORY_APP_PORT` and
+The factory leases each run a dedicated port and injects `PORT`, `FACTORY_APP_PORT` and
 `FACTORY_BASE_URL` into every build and check command run in the worktree. Any e2e or smoke
 suite added to this repo (for example for the dashboard or server) boots the app on the leased
 port and tests the URL it actually runs on:

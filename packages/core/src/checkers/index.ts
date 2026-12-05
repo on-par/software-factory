@@ -47,6 +47,7 @@ import {
   uncoveredChangedLines,
 } from './deterministic-gate.js';
 import { type AffectedTestsResolution, describeAffectedResolution } from './affected-tests.js';
+import { FILE_KIND_NOTE, type GateKind } from './gate-kinds.js';
 
 export { writeCommandLog };
 import {
@@ -586,44 +587,52 @@ Steps:
   }
 }
 
-const BUILT_IN_CHECKERS: readonly (Checker & { description: string; optIn?: boolean })[] = [
+const BUILT_IN_CHECKERS: readonly (Checker & { kind: GateKind; description: string; optIn?: boolean })[] = [
   {
     name: WORKER_OUTPUT_CHECKER,
+    kind: 'diff',
     run: (ctx) => workerOutputChecker(ctx),
     description: 'FAILs when the worker produced no diff against the base',
   },
   {
     name: 'compile',
+    kind: 'command',
     run: (ctx) => compileChecker(ctx),
     description: "runs the repo's build/typecheck script",
   },
   {
     name: 'tests',
+    kind: 'command',
     run: (ctx) => testsChecker(ctx),
     description: "runs the repo's verify or test command (FAILs instead of SKIPs with requireTests)",
   },
   {
     name: 'lint',
+    kind: 'command',
     run: (ctx) => lintChecker(ctx),
     description: "runs the repo's lint and format commands on the change; fails only on new findings",
   },
   {
     name: 'links',
+    kind: 'file',
     run: (ctx) => linksChecker(ctx),
-    description: 'checks href/src links in generated HTML files resolve',
+    description: `checks href/src links in generated HTML files resolve${FILE_KIND_NOTE}`,
   },
   {
     name: 'accessibility',
+    kind: 'file',
     run: (ctx) => accessibilityChecker(ctx),
-    description: 'runs accessibility checks on generated HTML',
+    description: `runs accessibility checks on generated HTML${FILE_KIND_NOTE}`,
   },
   {
     name: DESIGN_SMELLS_CHECKER,
+    kind: 'review',
     run: (ctx) => designSmellsChecker(ctx, ctx.router, ctx.timeoutSeconds),
     description: 'model-judged review of the diff for design smells',
   },
   {
     name: APP_SMOKE_CHECKER,
+    kind: 'command',
     run: (ctx) => appSmokeChecker(ctx),
     description: 'opt-in: starts the app on the lane port (qa.start) and runs qa.smoke',
     optIn: true,
@@ -632,11 +641,12 @@ const BUILT_IN_CHECKERS: readonly (Checker & { description: string; optIn?: bool
 
 export interface BuiltInCheckerInfo {
   name: string;
+  kind: GateKind;
   description: string;
 }
 
 export function listBuiltInCheckers(): BuiltInCheckerInfo[] {
-  return BUILT_IN_CHECKERS.map(({ name, description }) => ({ name, description }));
+  return BUILT_IN_CHECKERS.map(({ name, kind, description }) => ({ name, kind, description }));
 }
 
 export const STANDARD_CHECKER_NAMES = BUILT_IN_CHECKERS.map((c) => c.name);

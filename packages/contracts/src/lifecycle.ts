@@ -1,4 +1,4 @@
-// src/lifecycle.ts — Lane lifecycle event: the engine's in-process progress seam (#591).
+// src/lifecycle.ts — Run lifecycle event: the engine's in-process progress seam (#591).
 import { z } from 'zod';
 
 /** The four boss-worker-checker phases, lower-cased to match FactoryEvent.phase. */
