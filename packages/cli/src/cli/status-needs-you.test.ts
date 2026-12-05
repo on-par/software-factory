@@ -59,24 +59,40 @@ const reviewBody = async (issue: number, prNumber: number): Promise<string> => {
   return writtenBody((octokit) => savePrRunState({ octokit, repo: 'o/r', prNumber, state }));
 };
 
-function stubGitHub(issues: unknown[], pulls: unknown[], comments: Record<number, string[]>): void {
+function stubGitHub(issues: unknown[], pulls: unknown[], comments: Record<number, string[] | Error>): void {
   h.octokit.rest.users.getAuthenticated = vi.fn(async () => ({ data: SELF })) as never;
   h.octokit.rest.issues.listForRepo = vi.fn(async ({ labels }: any) => ({
     data: labels === 'factory:parked' ? issues : [],
   })) as never;
   h.octokit.rest.pulls.list = vi.fn(async ({ state }: any) => ({ data: state === 'open' ? pulls : [] })) as never;
-  h.octokit.rest.issues.listComments = vi.fn(async ({ issue_number }: any) => ({
-    data: (comments[issue_number] ?? []).map((body, i) => ({ id: issue_number * 10 + i, user: SELF, body })),
-  })) as never;
+  h.octokit.rest.issues.listComments = vi.fn(async ({ issue_number }: any) => {
+    const found = comments[issue_number] ?? [];
+    if (found instanceof Error) throw found;
+    return { data: found.map((body, i) => ({ id: issue_number * 10 + i, user: SELF, body })) };
+  }) as never;
+}
+
+const PARKED_10_AND_HELD_11 = [
+  { number: 10, labels: [{ name: 'factory:parked' }] },
+  { number: 11, labels: [{ name: 'factory:parked' }, { name: 'factory:needs-design' }] },
+];
+
+async function expectNeedsYou(rows: unknown[], section: string): Promise<void> {
+  await runMain('status', '--json');
+  const json = JSON.parse(logged().trim());
+  expect(json.needsYou).toEqual(rows);
+  expect(statusJsonSchema.parse(json)).toEqual(json);
+
+  vi.mocked(console.log).mockClear();
+  await runMain('status');
+  const out = logged();
+  expect(out.slice(out.indexOf('== Needs you =='), out.indexOf('== Queue =='))).toContain(section);
 }
 
 describe('factory status Needs you (#4389)', () => {
   it('lists one parked, one held and one awaiting-review issue with state and reason', async () => {
     stubGitHub(
-      [
-        { number: 10, labels: [{ name: 'factory:parked' }] },
-        { number: 11, labels: [{ name: 'factory:parked' }, { name: 'factory:needs-design' }] },
-      ],
+      PARKED_10_AND_HELD_11,
       [
         { number: 120, head: { ref: 'factory/12-review-me' } },
         { number: 121, head: { ref: 'feature/13-not-factory' } },
@@ -88,19 +104,12 @@ describe('factory status Needs you (#4389)', () => {
       },
     );
 
-    await runMain('status', '--json');
-    const json = JSON.parse(logged().trim());
-    expect(json.needsYou).toEqual([
-      { issue: 10, state: 'parked', reason: 'ci-failed', prNumber: null },
-      { issue: 11, state: 'held', reason: 'held', prNumber: null },
-      { issue: 12, state: 'awaiting-review', reason: 'PR #120 is waiting for review', prNumber: 120 },
-    ]);
-    expect(statusJsonSchema.parse(json)).toEqual(json);
-
-    vi.mocked(console.log).mockClear();
-    await runMain('status');
-    const out = logged();
-    expect(out.slice(out.indexOf('== Needs you =='), out.indexOf('== Queue =='))).toContain(
+    await expectNeedsYou(
+      [
+        { issue: 10, state: 'parked', reason: 'ci-failed', prNumber: null },
+        { issue: 11, state: 'held', reason: 'held', prNumber: null },
+        { issue: 12, state: 'awaiting-review', reason: 'PR #120 is waiting for review', prNumber: 120 },
+      ],
       '#10 parked: ci-failed\n  #11 held: held\n  #12 awaiting-review: PR #120 is waiting for review',
     );
   });
@@ -126,6 +135,32 @@ describe('factory status Needs you (#4389)', () => {
     expect(formatNeedsYouSection([{ issue: 5, state: 'parked', reason: null, prNumber: null }])).toEqual([
       '  #5 parked: (no park comment)',
     ]);
+  });
+
+  it('keeps a row with reason unavailable when one comment or run-state read fails, and keeps the other rows', async () => {
+    stubGitHub(
+      PARKED_10_AND_HELD_11,
+      [
+        { number: 120, head: { ref: 'factory/12-review-me' } },
+        { number: 140, head: { ref: 'factory/14-unreadable' } },
+      ],
+      {
+        10: [await parkBody(10, 'ci-failed')],
+        11: new Error('comments 502'),
+        120: [await reviewBody(12, 120)],
+        140: new Error('comments 502'),
+      },
+    );
+
+    await expectNeedsYou(
+      [
+        { issue: 10, state: 'parked', reason: 'ci-failed', prNumber: null },
+        { issue: 11, state: 'parked', reason: 'reason unavailable', prNumber: null },
+        { issue: 12, state: 'awaiting-review', reason: 'PR #120 is waiting for review', prNumber: 120 },
+        { issue: 14, state: 'awaiting-review', reason: 'reason unavailable', prNumber: 140 },
+      ],
+      '#10 parked: ci-failed\n  #11 parked: reason unavailable\n  #12 awaiting-review: PR #120 is waiting for review\n  #14 awaiting-review: reason unavailable',
+    );
   });
 
   it('marks held only for a needs-design hold, matching the label case-insensitively', async () => {
