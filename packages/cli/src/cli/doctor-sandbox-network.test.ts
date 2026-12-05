@@ -101,6 +101,13 @@ describe('git ssh rewrite doctor row (#4387)', () => {
     }
   });
 
+  it('masks credentials embedded in a rewrite rule', () => {
+    const rule = () => 'url.ssh://git:pw1@github.com/.insteadof https://x-access-token:pw2@github.com/';
+    const detail = gitSshRewriteCheck(probes({ gitUrlRewrites: rule }))?.detail ?? '';
+    expect(detail).toContain('ssh://***@github.com/ instead of https://***@github.com/');
+    expect(detail).not.toMatch(/pw1|pw2/);
+  });
+
   it('stays quiet for https rewrites, no url entries, report mode, or no probe', () => {
     const httpsOnly = () => 'url.https://mirror.example.com/.insteadof https://github.com/';
     expect(gitSshRewriteCheck(probes({ gitUrlRewrites: httpsOnly }))).toBeUndefined();

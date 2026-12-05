@@ -21,7 +21,9 @@ export interface SandboxNetworkProbes {
   env?: NodeJS.ProcessEnv;
 }
 
-function resolvedMode(probes: SandboxNetworkProbes): { mode: 'report' | 'enforce'; source: string } {
+type ResolvedMode = { mode: 'report' | 'enforce'; source: string };
+
+function resolvedMode(probes: SandboxNetworkProbes): ResolvedMode {
   const env = probes.env ?? process.env;
   let configured: FactoryConfig['sandbox']['network']['mode'];
   try {
@@ -37,8 +39,8 @@ function resolvedMode(probes: SandboxNetworkProbes): { mode: 'report' | 'enforce
   return { mode, source };
 }
 
-export function sandboxNetworkCheck(probes: SandboxNetworkProbes): DoctorCheck {
-  const { mode, source } = resolvedMode(probes);
+export function sandboxNetworkCheck(probes: SandboxNetworkProbes, resolved = resolvedMode(probes)): DoctorCheck {
+  const { mode, source } = resolved;
   const effect =
     mode === 'enforce'
       ? `${ENFORCE_DETAIL}${probes.codexConfigured?.() ? CODEX_MCP_DETAIL : ''}`
@@ -46,8 +48,11 @@ export function sandboxNetworkCheck(probes: SandboxNetworkProbes): DoctorCheck {
   return { name: 'sandbox network', ok: true, optional: true, detail: `${mode}${source}: ${effect}` };
 }
 
-export function gitSshRewriteCheck(probes: SandboxNetworkProbes): DoctorCheck | undefined {
-  if (resolvedMode(probes).mode !== 'enforce' || !probes.gitUrlRewrites) return undefined;
+export function gitSshRewriteCheck(
+  probes: SandboxNetworkProbes,
+  resolved = resolvedMode(probes),
+): DoctorCheck | undefined {
+  if (resolved.mode !== 'enforce' || !probes.gitUrlRewrites) return undefined;
   let output: string;
   try {
     output = probes.gitUrlRewrites();
@@ -62,13 +67,19 @@ export function gitSshRewriteCheck(probes: SandboxNetworkProbes): DoctorCheck | 
     .map((line) => /^url\.(.+)\.insteadof\s+(.+)$/i.exec(line.trim()))
     .filter((m) => m !== null && (m[1].startsWith('ssh://') || /^[^/:]+@[^/:]+:/.test(m[1])));
   if (ssh.length === 0) return undefined;
-  const rules = ssh.map((m) => `${m?.[1]} instead of ${m?.[2]}`).join(', ');
+  const rules = ssh.map((m) => `${withoutUserinfo(m?.[1])} instead of ${withoutUserinfo(m?.[2])}`).join(', ');
   return {
     name: 'git ssh rewrite',
     ok: false,
     optional: true,
     detail: `global git config rewrites to ssh (${rules}); git over ssh loses network under sandbox enforce. Remove the url.*.insteadOf rule, or set sandbox.network.mode: report`,
   };
+}
+
+function withoutUserinfo(url: string | undefined): string {
+  return (url ?? '').replace(/^([a-z][a-z0-9+.-]*):\/\/([^/@]*)@/i, (whole, scheme: string, userinfo: string) =>
+    scheme.toLowerCase() === 'ssh' && !userinfo.includes(':') ? whole : `${scheme}://***@`,
+  );
 }
 
 export function routesUseCodex(
@@ -108,6 +119,9 @@ export function sandboxNetworkProbes(
 
 export function insertSandboxNetworkCheck(checks: DoctorCheck[], probes: SandboxNetworkProbes): void {
   const at = checks.findIndex((c) => c.name === 'sandbox runtime');
-  const rows = [sandboxNetworkCheck(probes), gitSshRewriteCheck(probes)].filter((c) => c !== undefined);
+  const resolved = resolvedMode(probes);
+  const rows = [sandboxNetworkCheck(probes, resolved), gitSshRewriteCheck(probes, resolved)].filter(
+    (c) => c !== undefined,
+  );
   checks.splice(at === -1 ? checks.length : at + 1, 0, ...rows);
 }

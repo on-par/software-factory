@@ -1,6 +1,7 @@
 // src/router/index.ts — Model router with cost-tier routing and same-provider failover
 
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
+import type { EffectiveModelPins } from '../config/repo-pins.js';
 import type { CodexSandboxMode } from '../config/sandbox-schema.js';
 import { isOpenCodeZenModel } from '../config/provider-order.js';
 import { harnessCliCommand, retiredHarnessNotice } from '../harness/catalog.js';
@@ -482,7 +483,9 @@ export class ModelRouter {
     return models;
   }
 
-  configuredModels(pins: { plan?: string; planFallback?: string; build?: string; buildFallback?: string }): string[] {
+  configuredModels(
+    pins: Partial<Pick<EffectiveModelPins, 'plan' | 'planFallback' | 'build' | 'buildFallback'>>,
+  ): string[] {
     const routed = Object.keys(this.routesConfig.routes).flatMap((task) => this.resolveAll(task as TaskType));
     const pinned = [pins.plan, pins.planFallback, pins.build, pins.buildFallback].filter((m) => m !== undefined);
     return [...new Set([...routed, ...pinned])];

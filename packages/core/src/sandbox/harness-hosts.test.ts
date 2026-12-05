@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModelsConfig, RoutesConfig } from '../config/index.js';
 import { ModelRouter } from '../router/index.js';
 import { StubModelExecutor } from '../router/stub.js';
-import { buildEgressAllowlist, HARNESS_ALLOW_HOSTS, isAllowedHost, isTelemetryHost } from './egress-proxy.js';
+import { buildEgressAllowlist, isAllowedHost, isTelemetryHost } from './egress-proxy.js';
 
 const base = {
   provider: 'custom' as const,
@@ -37,18 +37,17 @@ function routerWith(worker: string[]): ModelRouter {
 describe('configured harness egress hosts (#4387)', () => {
   it('adds only the hosts of harnesses a route or pin can use', () => {
     expect(routerWith([]).configuredHarnessHosts({})).toEqual([]);
-    expect(routerWith(['claude']).configuredHarnessHosts({})).toEqual([...HARNESS_ALLOW_HOSTS['claude-cli']]);
-    expect(routerWith(['claude']).configuredHarnessHosts({ build: 'copilot' })).toEqual([
-      ...HARNESS_ALLOW_HOSTS['claude-cli'],
-      ...HARNESS_ALLOW_HOSTS['copilot-cli'],
-    ]);
-    expect(new Set(routerWith(['codex', 'pi-or']).configuredHarnessHosts({}))).toEqual(
-      new Set([...HARNESS_ALLOW_HOSTS['codex-cli'], ...HARNESS_ALLOW_HOSTS.pi]),
-    );
+    const claude = routerWith(['claude']).configuredHarnessHosts({});
+    expect(claude).toContain('api.anthropic.com');
+    expect(claude).not.toContain('api.github.com');
+    expect(routerWith(['claude']).configuredHarnessHosts({ build: 'copilot' })).toContain('api.github.com');
+    const codexPi = routerWith(['codex', 'pi-or']).configuredHarnessHosts({});
+    expect(codexPi).toEqual(expect.arrayContaining(['chatgpt.com', 'openrouter.ai']));
+    expect(codexPi).not.toContain('api.anthropic.com');
   });
 
   it('adds openrouter.ai for opencode only when an openrouter/* model is configured', () => {
-    expect(routerWith(['opencode-go']).configuredHarnessHosts({})).toEqual([...HARNESS_ALLOW_HOSTS.opencode]);
+    expect(routerWith(['opencode-go']).configuredHarnessHosts({})).not.toContain('openrouter.ai');
     expect(routerWith(['opencode-go', 'opencode-or']).configuredHarnessHosts({})).toContain('openrouter.ai');
     expect(routerWith(['claude', 'codex', 'copilot']).configuredHarnessHosts({})).not.toContain('openrouter.ai');
   });

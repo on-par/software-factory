@@ -101,7 +101,7 @@ export function detectEcosystems(repoDir: string): Ecosystem[] {
   return found;
 }
 
-export const HARNESS_ALLOW_HOSTS: Readonly<Record<string, readonly string[]>> = {
+const HARNESS_ALLOW_HOSTS: Readonly<Record<string, readonly string[]>> = {
   'claude-cli': ['api.anthropic.com', 'platform.claude.com'],
   'codex-cli': ['chatgpt.com', 'auth.openai.com', 'api.openai.com'],
   'copilot-cli': [
@@ -123,8 +123,6 @@ export function harnessAllowHosts(models: readonly { harness?: string; providerM
   return [...new Set(hosts)];
 }
 
-/** The configured allowlist plus the configured harnesses' hosts and the hosts of every detected ecosystem,
- *  deduped case-insensitively. An empty configured list means deny-all and is returned unchanged. */
 export function buildEgressAllowlist(
   configured: readonly string[],
   repoDir: string,

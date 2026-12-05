@@ -468,7 +468,6 @@ async function shipIssueFrom(
       }),
   };
 
-  // #2214: per-lane egress proxy for sandbox-exec (enforce refuses unlisted hosts by default, #2215, #4387), started after worktree setup; the finally below stops it.
   const proxied = shouldProxyEgress(request.sandboxPolicy) ? request.sandboxPolicy : undefined;
   const egressProxy = proxied
     ? await startEgressProxy({
