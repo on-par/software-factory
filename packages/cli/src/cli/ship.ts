@@ -40,7 +40,7 @@ import { shipHostBuildSlot } from './host-slot.js';
 import { claimReworkRequests } from './ship-review-rework.js';
 import { excludeProjectRunState, holdRunInputs, reportConfigSource } from './config-override-option.js';
 import { shipRunStateRecorder } from './ship-pr-state.js';
-import type { CheckResumeRecord, SlicePlanStore, WorktreeSandbox } from '@on-par/factory-core/internal';
+import type { CheckResumeRecord, SlicePlanStore } from '@on-par/factory-core/internal';
 import {
   createCheckResumeStore,
   createGithubLaneClaimStalenessProbe,
@@ -304,11 +304,10 @@ async function shipIssueFrom(
     cliDisabled: opts.sandbox === false,
     laneId: lane,
     isAvailable: (cmd) => isCommandAvailableViaShell(shell, cmd),
+    harnessHosts: router.configuredHarnessHosts(modelPins),
   });
   laneSandboxRuntime = sandboxPolicy?.runtime ?? 'none';
-  const worktreeSandbox: WorktreeSandbox | undefined = worktreeSandboxFor(sandboxPolicy?.runtime, {
-    allowHosts: sandboxPolicy?.allowHosts ?? [],
-  });
+  const worktreeSandbox = worktreeSandboxFor(sandboxPolicy?.runtime, { allowHosts: sandboxPolicy?.allowHosts ?? [] });
   const activeSandboxPolicy = logSandboxPolicy(opts, sandboxPolicy, log);
 
   const workspace = await setupRunWorkspace({
@@ -469,7 +468,7 @@ async function shipIssueFrom(
       }),
   };
 
-  // #2214: per-lane egress proxy for sandbox-exec (report-only; enforce refuses unlisted hosts, #2215), started after worktree setup; the finally below stops it.
+  // #2214: per-lane egress proxy for sandbox-exec (enforce refuses unlisted hosts by default, #2215, #4387), started after worktree setup; the finally below stops it.
   const proxied = shouldProxyEgress(request.sandboxPolicy) ? request.sandboxPolicy : undefined;
   const egressProxy = proxied
     ? await startEgressProxy({

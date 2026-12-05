@@ -184,6 +184,7 @@ export function resolveSandboxPolicy(
     homedir?: string;
     tmpdir?: string;
     laneId?: string;
+    harnessHosts?: readonly string[];
   },
 ): SandboxPolicy | undefined {
   const env = opts.env ?? process.env;
@@ -250,7 +251,7 @@ export function resolveSandboxPolicy(
     configuredWritablePaths: configured,
     writableFilePrefixes,
     deniedReadPaths,
-    allowHosts: buildEgressAllowlist(cfg.network.allow, opts.repoRoot),
+    allowHosts: buildEgressAllowlist(cfg.network.allow, opts.repoRoot, opts.harnessHosts),
     blockTelemetry: cfg.network.blockTelemetry === true,
     networkMode: resolveSandboxNetworkMode(cfg.network.mode, env),
     cpuMs: cfg.resources.cpuMs,
