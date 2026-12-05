@@ -251,8 +251,8 @@ line such as `copilot: 1 tool call was denied without containment for task build
 If the final message is empty, the failure is `permission_denied` and its message names the
 containment that was missing.
 
-Under the OS sandbox, `~/.copilot` is writable. Under the default `sandbox.network.mode: enforce`, add the Copilot
-API hosts your plan uses to `sandbox.network.allow`.
+Under the OS sandbox, `~/.copilot` is writable. Under the default `sandbox.network.mode: enforce`, a configured Copilot
+harness adds its API hosts and `api.github.com` (its entitlement check) to the allowlist; see [egress](egress.md).
 
 ### Verify with `factory doctor`
 

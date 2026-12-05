@@ -14,7 +14,7 @@ Enforce mode is the default. It makes the allowlist a real control on `sandbox-e
 - The proxy answers `403` to any host not on `sandbox.network.allow` and never connects upstream. It reports each refused host once per run as an `egress_denied` warn event.
 - No `sandbox-degraded` warning is logged, and BUILD reports `net allowlist enforced`.
 
-Agents and tools that need a host outside the allowlist (for example a Codex or Copilot API host, or a registry that is not detected below) are refused until you add the host to `sandbox.network.allow`.
+The hosts of each configured harness (below) and of each detected package ecosystem are added for you. Anything else, such as `gh`, git archive downloads from `codeload.github.com`, or pip, Go and cargo installs, is refused until you add its host to `sandbox.network.allow`. `factory doctor` lists them on its `sandbox network` line.
 
 Known limits: git over ssh, other unix sockets (ssh-agent, docker.sock, gpg-agent), and tools that ignore `HTTPS_PROXY` lose network access. Loopback stays open. `firejail` and `docker-sandbox` are unchanged and `firejail` still logs `sandbox-degraded`.
 
@@ -28,6 +28,20 @@ sandbox:
   network:
     mode: report
 ```
+
+## Per-harness hosts
+
+A harness is configured when a route or a `models.pins` entry can run on it. Each configured harness adds the hosts a normal run needs, only when `sandbox.network.allow` is non-empty. A harness that is not configured adds nothing.
+
+| Harness       | Hosts added                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-cli`  | `api.anthropic.com`, `platform.claude.com`                                                                                                      |
+| `codex-cli`   | `chatgpt.com`, `auth.openai.com`, `api.openai.com`                                                                                              |
+| `copilot-cli` | `api.githubcopilot.com`, `api.individual.githubcopilot.com`, `*.business.githubcopilot.com`, `*.enterprise.githubcopilot.com`, `api.github.com` |
+| `opencode`    | `opencode.ai`, `models.opencode.ai`, plus `openrouter.ai` when an `openrouter/*` model is configured                                            |
+| `pi`          | `openrouter.ai`                                                                                                                                 |
+
+Sign-in, updates, plugins and telemetry are not on these lists. Sign-in happens outside the sandbox. Copilot needs `api.github.com` for its entitlement check, so that host is open only when Copilot is configured. Codex MCP servers from `~/.codex/config.toml` are refused.
 
 ## Per-ecosystem registry defaults
 
@@ -68,6 +82,9 @@ Known vendor telemetry hosts are classified separately from other unlisted hosts
 - `*.datadoghq.com`
 - `datadoghq.eu`
 - `*.datadoghq.eu`
+- `telemetry.individual.githubcopilot.com`
+- `copilot-telemetry.githubusercontent.com`
+- `default.exp-tas.com`
 
 The `egress_host` log line marks them, for example `app.datadoghq.com (telemetry, not on allowlist)`. The `egress_summary` line counts them in their own group, for example `3 host(s) used, 1 not on allowlist: example.org; 1 telemetry not on allowlist: app.datadoghq.com`.
 
