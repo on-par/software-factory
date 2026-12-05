@@ -47,7 +47,7 @@ import {
   uncoveredChangedLines,
 } from './deterministic-gate.js';
 import { type AffectedTestsResolution, describeAffectedResolution } from './affected-tests.js';
-import type { GateKind } from './gate-kinds.js';
+import { FILE_KIND_NOTE, type GateKind } from './gate-kinds.js';
 
 export { writeCommandLog };
 import {
@@ -616,14 +616,13 @@ const BUILT_IN_CHECKERS: readonly (Checker & { kind: GateKind; description: stri
     name: 'links',
     kind: 'file',
     run: (ctx) => linksChecker(ctx),
-    description:
-      'checks href/src links in generated HTML files resolve (closest kind: it reads the files, runs no command)',
+    description: `checks href/src links in generated HTML files resolve${FILE_KIND_NOTE}`,
   },
   {
     name: 'accessibility',
     kind: 'file',
     run: (ctx) => accessibilityChecker(ctx),
-    description: 'runs accessibility checks on generated HTML (closest kind: it reads the files, runs no command)',
+    description: `runs accessibility checks on generated HTML${FILE_KIND_NOTE}`,
   },
   {
     name: DESIGN_SMELLS_CHECKER,

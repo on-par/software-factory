@@ -6,17 +6,12 @@ import { listBuiltInCheckers } from './index.js';
 describe('GATE_KINDS', () => {
   const isGateKind = (v: unknown): boolean => (GATE_KINDS as readonly unknown[]).includes(v);
 
-  it.each(['command', 'review', 'file', 'diff', 'ci'])("accepts agent-factory's gate type id %s", (id) => {
-    expect(isGateKind(id)).toBe(true);
-  });
-
   it.each(['llm', 'human', 'agent', 'checks', 'ship', 'Command', '', ' ci'])('rejects %j', (id) => {
     expect(isGateKind(id)).toBe(false);
   });
 
-  it('holds exactly five distinct kinds', () => {
-    expect(new Set(GATE_KINDS).size).toBe(5);
-    expect(GATE_KINDS).toHaveLength(5);
+  it("is exactly agent-factory's five gate type ids", () => {
+    expect([...GATE_KINDS].sort()).toEqual(['ci', 'command', 'diff', 'file', 'review']);
   });
 });
 
