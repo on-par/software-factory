@@ -616,7 +616,7 @@ const BUILT_IN_CHECKERS: readonly (Checker & { kind: GateKind; description: stri
     name: 'links',
     kind: 'file',
     run: (ctx) => linksChecker(ctx),
-    description: `checks href/src links in generated HTML files resolve${FILE_KIND_NOTE}`,
+    description: `fails on placeholder href="#" links in generated HTML files${FILE_KIND_NOTE}`,
   },
   {
     name: 'accessibility',
