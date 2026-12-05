@@ -57,7 +57,7 @@ import { formatHostSlotsSection } from './status-host-slots.js';
 import { buildStatusJson, statusProviderInputs } from './status-json.js';
 import { formatLandDeferredSection, readLandDeferredStatus } from './status-land-deferred.js';
 import type { NeedsYouRow } from './status-needs-you-contract.js';
-import { formatNeedsYouSection, readNeedsYou } from './status-needs-you.js';
+import { formatNeedsYouSection, logNeedsYouUnavailable, readNeedsYou } from './status-needs-you.js';
 import { checkSweepHeartbeat, defaultSweepHeartbeatDeps, formatSweepHeartbeatStatusLine } from './sweep-heartbeat.js';
 import { buildStatusUpdateJson, formatUpdateStatusLine, readUpdateState, updateStatePath } from './update-state.js';
 
@@ -168,13 +168,13 @@ async function readDrafts(ghRepo: string, configPath: string, rt: StatusRuntime)
 
 async function readNeedsYouRows(
   ghRepo: string,
-  configPath: string,
+  paths: ReturnType<typeof getFactoryPaths>,
   rt: StatusRuntime,
   busy: { active: ReadonlyArray<{ issue: number }>; landDeferred: ReadonlyArray<{ issue: number }> },
 ): Promise<NeedsYouRow[] | null> {
   if (!rt.hasGitHubToken()) return null;
   try {
-    const config = rt.configLoaders.loadFactoryConfigForRepo(configPath);
+    const config = rt.configLoaders.loadFactoryConfigForRepo(paths.config);
     if (resolveTrackerConfig(config).kind === 'linear') return null;
     const factoryBusy = new Set([...busy.active, ...busy.landDeferred].map((entry) => entry.issue));
     return await readNeedsYou({
@@ -182,8 +182,10 @@ async function readNeedsYouRows(
       repo: ghRepo,
       prefix: resolveBranchPrefix(config),
       factoryBusy,
+      eventsFile: paths.events,
     });
-  } catch {
+  } catch (err) {
+    logNeedsYouUnavailable(paths.events, ghRepo, err);
     return null;
   }
 }
@@ -249,7 +251,7 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
           disk: readStatusDisk(repoRoot, ghRepo, paths, rt),
           landDeferred: landDeferred.records,
           maxLandDeferrals: landDeferred.maxDeferrals,
-          needsYou: await readNeedsYouRows(ghRepo, paths.config, rt, {
+          needsYou: await readNeedsYouRows(ghRepo, paths, rt, {
             active: view.active,
             landDeferred: landDeferred.records,
           }),
@@ -331,8 +333,11 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
   const landDeferredStatus = await readLandDeferredStatus(paths, () => factoryConfig);
   for (const line of formatLandDeferredSection(landDeferredStatus)) console.log(line);
 
+  const lastEvents = existsSync(paths.events)
+    ? readFileSync(paths.events, 'utf-8').trim().split('\n').slice(-12)
+    : null;
   console.log(styleText('bold', '\n== Needs you =='));
-  const needsYou = await readNeedsYouRows(ghRepo, paths.config, rt, {
+  const needsYou = await readNeedsYouRows(ghRepo, paths, rt, {
     active: view.active,
     landDeferred: landDeferredStatus.records,
   });
@@ -456,9 +461,8 @@ export async function cmdStatus(opts: StatusOptions, rt: StatusRuntime): Promise
   console.log(`    ${formatSweepHeartbeatStatusLine(sweepStatus)}`);
 
   console.log(styleText('bold', '\n  Last Events:'));
-  if (existsSync(paths.events)) {
-    const events = readFileSync(paths.events, 'utf-8').trim().split('\n').slice(-12);
-    for (const e of events) {
+  if (lastEvents !== null) {
+    for (const e of lastEvents) {
       try {
         const ev = JSON.parse(e);
         console.log(`    ${ev.type} #${ev.issue}: ${ev.msg}`);
