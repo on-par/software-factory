@@ -285,7 +285,7 @@ async function runIssueOnce(
   const log = ports.events();
   const linear = linearRunWriteback(request.work, ports, log);
   const runId = randomUUID().replace(/-/g, '').slice(0, SOCKET_PATH_SAFE_RUN_ID_LENGTH);
-  let previousAttemptNote = renderPreviousAttempt(request.previousAttempt);
+  let previousAttemptNote = renderPreviousAttempt(request.previousAttempt, request.maxCiReworkRounds);
   const phaseLogger = createRunPhaseLogger({
     logsDir: request.logsDir,
     issue: workKey,

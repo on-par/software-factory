@@ -16,15 +16,15 @@ const MID_PHASE: Readonly<Record<string, string>> = {
   shipping: 'SHIP',
 };
 
-function ciReworkText(prior: IssueRunState): string {
+function ciReworkText(prior: IssueRunState, appliedCiCap: number): string {
   if (prior.prNumber === undefined) return '';
-  const { used, cap } = ciReworkRoundsFor(prior, prior.prNumber);
+  const { used, cap } = ciReworkRoundsFor(prior, prior.prNumber, process.env, appliedCiCap);
   return used > 0 ? `, CI rework rounds on PR #${prior.prNumber}: ${used}/${cap}` : '';
 }
 
-function runLine(prior: IssueRunState): string {
+function runLine(prior: IssueRunState, appliedCiCap: number): string {
   const model = prior.model || 'unknown';
-  return `(attempts: ${prior.attempts}, route: ${prior.route}, model: ${model}${ciReworkText(prior)})`;
+  return `(attempts: ${prior.attempts}, route: ${prior.route}, model: ${model}${ciReworkText(prior, appliedCiCap)})`;
 }
 
 function failureBlock(checker: string, result: string, details: string): string {
@@ -39,18 +39,21 @@ function capNote(body: string): string {
     : body.slice(0, PREVIOUS_ATTEMPT_MAX_CHARS - tail.length) + tail;
 }
 
-export function renderPreviousAttempt(prior: IssueRunState | null | undefined): string {
+export function renderPreviousAttempt(
+  prior: IssueRunState | null | undefined,
+  appliedCiCap = Number.POSITIVE_INFINITY,
+): string {
   if (!prior) return '';
   const phase = MID_PHASE[prior.status];
   if (phase) {
     return capNote(
-      `## Previous attempt\nThe last run of this issue stopped during ${phase} without an outcome ${runLine(prior)}.`,
+      `## Previous attempt\nThe last run of this issue stopped during ${phase} without an outcome ${runLine(prior, appliedCiCap)}.`,
     );
   }
   if (prior.status !== 'parked' && prior.status !== 'escalated' && prior.status !== 'failed') return '';
 
   const header = '## Previous attempt\n';
-  const runText = `The last run of this issue ended ${prior.status} ${runLine(prior)}.`;
+  const runText = `The last run of this issue ended ${prior.status} ${runLine(prior, appliedCiCap)}.`;
   const failures = prior.failures ?? [];
   const tail = `\n\n${CLOSING_LINE}`;
   if (failures.length === 0) return capNote(header + runText);

@@ -21,6 +21,7 @@ import {
 } from './ci-rework-test-helpers.js';
 import { ciReworkRoundsFor, recordCiReworkRound, type CiReworkRoundsUsage } from './ci-rework-rounds.js';
 import { renderPreviousAttempt } from './previous-attempt.js';
+import { workflowCiReworkCap } from './ship-workflow.js';
 import {
   nextIssueRunState,
   readIssueRunState,
@@ -111,9 +112,12 @@ describe('CI rework rounds in run state', () => {
     await record({ status: 'shipping', prNumber: 9 });
     await recordCiReworkRound(roundPorts(record), { round: 2, reentry: { prNumber: 9 } });
     await record({ status: 'parked' });
-    expect(renderPreviousAttempt(await readIssueRunState(file))).toContain('CI rework rounds on PR #9: 2/2)');
+    const appliedCap = await workflowCiReworkCap();
+    expect(renderPreviousAttempt(await readIssueRunState(file), appliedCap)).toContain(
+      'CI rework rounds on PR #9: 2/2)',
+    );
     await record({ status: 'parked', prNumber: 10 });
-    expect(renderPreviousAttempt(await readIssueRunState(file))).not.toContain('CI rework rounds');
+    expect(renderPreviousAttempt(await readIssueRunState(file), appliedCap)).not.toContain('CI rework rounds');
     vi.unstubAllEnvs();
   });
 

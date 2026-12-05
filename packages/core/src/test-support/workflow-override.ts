@@ -16,6 +16,13 @@ export function editedDefaultWorkflow(edit: (workflow: Workflow) => Workflow): s
   return stringify(edit(bundledDefaultWorkflow()));
 }
 
+export function shipCiCapWorkflow(maxRounds: number): string {
+  return editedDefaultWorkflow((w) => ({
+    ...w,
+    steps: w.steps.map((s) => (s.id === 'ship' ? { ...s, onFail: { rework: 'build', maxRounds } } : s)),
+  }));
+}
+
 export function workflowOverride(configHome: string, text: string): ShipWorkflowSource {
   const dir = join(configHome, 'factory', 'workflows');
   mkdirSync(dir, { recursive: true });
