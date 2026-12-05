@@ -23,6 +23,7 @@ const factoryRunSchema = z.object({
   executionConfig: ExecutionConfigSchema.optional(),
 });
 export type FactoryRun = z.infer<typeof factoryRunSchema>;
+const slotOf = (run: FactoryRun): number => run.laneId ?? 1;
 export interface RunSubmission {
   laneId?: number;
   executionConfig?: ExecutionConfig;
@@ -71,7 +72,7 @@ const isActive = (run: FactoryRun) => run.status === 'queued' || run.status === 
 const sanitize = (text: string) => redactSecrets(stripVTControlCharacters(text));
 const clone = (run: FactoryRun): FactoryRun => ({ ...structuredClone(run), summary: sanitize(run.summary) });
 
-/** Durable FIFO queues with one execution slot per lane. All mutations serialize before dispatch, and
+/** Durable FIFO queues, one per numeric slot (stored as `laneId`). All mutations serialize before dispatch, and
  * recovery fails closed: interrupted work requires an explicit new run identifier. */
 export async function createRunRuntime(options: {
   registryFile: string;
@@ -124,8 +125,8 @@ export async function createRunRuntime(options: {
   };
   let logTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
-  type Lane = { controller?: AbortController; executing?: Promise<void>; repo?: string; settled?: Promise<void> };
-  const lanes = new Map<number, Lane>();
+  type Slot = { controller?: AbortController; executing?: Promise<void>; repo?: string; settled?: Promise<void> };
+  const slots = new Map<number, Slot>();
   const cancellations = new Set<string>();
   const now = () => new Date().toISOString();
   const finish = (record: StoredRun, status: FactoryRun['status'], summary: string) => {
@@ -143,13 +144,13 @@ export async function createRunRuntime(options: {
     if (!record) throw new RunRequestError(404, 'Run not found');
     return record;
   };
-  const pumpLane = (laneId: number) => {
-    const lane = lanes.get(laneId) ?? {};
-    lanes.set(laneId, lane);
-    if (stopped || lane.executing) return;
-    lane.executing = (async () => {
+  const pumpSlot = (slotId: number) => {
+    const slot = slots.get(slotId) ?? {};
+    slots.set(slotId, slot);
+    if (stopped || slot.executing) return;
+    slot.executing = (async () => {
       while (!stopped) {
-        const record = records.find((record) => record.run.status === 'queued' && (record.run.laneId ?? 1) === laneId);
+        const record = records.find((record) => record.run.status === 'queued' && slotOf(record.run) === slotId);
         if (!record) return;
         const entry = (await loadRegistry(options.registryFile)).repos[record.run.repo];
         await mutate(async () => {
@@ -174,11 +175,11 @@ export async function createRunRuntime(options: {
           await persist();
         });
         if (record.run.status !== 'running') continue;
-        lane.controller = new AbortController();
-        if (cancellations.has(record.run.runId)) lane.controller.abort();
-        lane.repo = record.run.repo;
+        slot.controller = new AbortController();
+        if (cancellations.has(record.run.runId)) slot.controller.abort();
+        slot.repo = record.run.repo;
         let settle!: () => void;
-        lane.settled = new Promise<void>((resolve) => {
+        slot.settled = new Promise<void>((resolve) => {
           settle = resolve;
         });
         try {
@@ -186,7 +187,7 @@ export async function createRunRuntime(options: {
             run: clone(record.run),
             cwd: entry.path,
             ownershipFile: ownershipFile(record.run.runId),
-            signal: lane.controller.signal,
+            signal: slot.controller.signal,
             started: (pid) =>
               mutate(async () => {
                 record.executionPid = pid;
@@ -199,7 +200,7 @@ export async function createRunRuntime(options: {
                   logTimer = undefined;
                   void mutate(persist).catch(() => {
                     stopped = true;
-                    for (const slot of lanes.values()) slot.controller?.abort();
+                    for (const active of slots.values()) active.controller?.abort();
                   });
                 }, 1000);
               if (record.log.length > MAX_LOG_CHARS) {
@@ -244,20 +245,20 @@ export async function createRunRuntime(options: {
             await persist();
           });
         } finally {
-          lane.controller = undefined;
-          lane.repo = undefined;
+          slot.controller = undefined;
+          slot.repo = undefined;
           settle();
-          lane.settled = undefined;
+          slot.settled = undefined;
         }
       }
     })().finally(() => {
-      lane.executing = undefined;
-      if (!stopped && records.some((record) => record.run.status === 'queued' && (record.run.laneId ?? 1) === laneId))
-        setImmediate(() => pumpLane(laneId));
+      slot.executing = undefined;
+      if (!stopped && records.some((record) => record.run.status === 'queued' && slotOf(record.run) === slotId))
+        setImmediate(() => pumpSlot(slotId));
     });
-    void lane.executing.catch(() => {
+    void slot.executing.catch(() => {
       stopped = true;
-      for (const slot of lanes.values()) slot.controller?.abort();
+      for (const active of slots.values()) active.controller?.abort();
       for (const record of records)
         if (isActive(record.run))
           finish(
@@ -268,15 +269,15 @@ export async function createRunRuntime(options: {
     });
   };
   const pump = () => {
-    for (const laneId of new Set(
-      records.filter((record) => record.run.status === 'queued').map((record) => record.run.laneId ?? 1),
+    for (const slotId of new Set(
+      records.filter((record) => record.run.status === 'queued').map((record) => slotOf(record.run)),
     ))
-      pumpLane(laneId);
+      pumpSlot(slotId);
   };
   return {
     supportsParallel: options.allowParallel === true,
     isExecuting: (repo) =>
-      [...lanes.values()].some((lane) => lane.repo === repo) ||
+      [...slots.values()].some((slot) => slot.repo === repo) ||
       records.some((record) => record.run.repo === repo && ownsLiveProcess(record)),
     list: () => records.map((record) => clone(record.run)),
     get: (runId) => {
@@ -289,9 +290,9 @@ export async function createRunRuntime(options: {
         if (!input || typeof input !== 'object') throw new RunRequestError(400, 'Invalid run submission');
         const { runId, repo, issue, laneId, expiresAt, executionConfig: requestedConfig } = input as RunSubmission;
         if (laneId !== undefined && (!Number.isSafeInteger(laneId) || laneId < 1 || laneId > 8))
-          throw new RunRequestError(400, 'Invalid lane');
+          throw new RunRequestError(400, 'Invalid slot');
         if (laneId !== undefined && !options.allowParallel)
-          throw new RunRequestError(503, 'Isolated lane execution unavailable');
+          throw new RunRequestError(503, 'Isolated slot execution unavailable');
         let executionConfig: ExecutionConfig | undefined;
         if (requestedConfig !== undefined) {
           try {
@@ -388,12 +389,12 @@ export async function createRunRuntime(options: {
           if (running) {
             cancellations.add(runId);
             record.run.summary = 'Cancellation requested; waiting for the process to stop.';
-            pending = lanes.get(record.run.laneId ?? 1)?.settled;
+            pending = slots.get(slotOf(record.run))?.settled;
           } else finish(record, 'canceled', 'Canceled before execution.');
           try {
             await persist();
           } finally {
-            if (running) lanes.get(record.run.laneId ?? 1)?.controller?.abort();
+            if (running) slots.get(slotOf(record.run))?.controller?.abort();
           }
         }
       });
@@ -415,8 +416,8 @@ export async function createRunRuntime(options: {
           await persist();
         });
       } finally {
-        for (const lane of lanes.values()) lane.controller?.abort();
-        await Promise.all([...lanes.values()].map((lane) => lane.executing ?? Promise.resolve()));
+        for (const slot of slots.values()) slot.controller?.abort();
+        await Promise.all([...slots.values()].map((slot) => slot.executing ?? Promise.resolve()));
       }
     },
   };

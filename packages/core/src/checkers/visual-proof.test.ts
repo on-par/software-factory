@@ -357,7 +357,7 @@ describe('runVisualProofCapture', () => {
   it('fails with a remedy when no lane port is leased', async () => {
     const { full, starts } = deps();
     const r = await runVisualProofCapture(input({ port: undefined }), full);
-    expect(r).toMatchObject({ status: 'unavailable', diagnostic: 'no leased lane port — enable environment.ports' });
+    expect(r).toMatchObject({ status: 'unavailable', diagnostic: 'no leased run port — enable environment.ports' });
     expect(starts).toEqual([]);
   });
 

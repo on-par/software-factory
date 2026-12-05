@@ -56,9 +56,9 @@ describe('renderVisualProofBlock and publishVisualProof', () => {
   });
 
   it('renders the diagnostic and remedy on failure', () => {
-    const block = renderVisualProofBlock({ ...failed, status: 'unavailable', diagnostic: 'no leased lane port' });
+    const block = renderVisualProofBlock({ ...failed, status: 'unavailable', diagnostic: 'no leased run port' });
     expect(block).toContain('**Result: unavailable**');
-    expect(block).toContain('- Diagnostic: no leased lane port');
+    expect(block).toContain('- Diagnostic: no leased run port');
     expect(block).toContain('- Remedy: ');
     expect(block).not.toContain('![');
   });

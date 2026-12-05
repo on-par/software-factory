@@ -48,7 +48,7 @@ function result(over: Partial<CommandResult>): CommandResult {
 }
 
 describe('appSmokeChecker', () => {
-  it('app_smoke fails when the built app never becomes ready on the lane port', async () => {
+  it('app_smoke fails when the built app never becomes ready on the run port', async () => {
     const killed: number[] = [];
     const killGroup = async (pgid: number) => {
       killed.push(pgid);
@@ -69,7 +69,7 @@ describe('appSmokeChecker', () => {
     expect(pgids).toEqual([4242]);
   });
 
-  it('starts the app from the env allow-list: no host secret, lane PORT and HOST kept (#1590)', async () => {
+  it('starts the app from the env allow-list: no host secret, run PORT and HOST kept (#1590)', async () => {
     vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-secret-value');
     let seen: Record<string, string | undefined> = {};
     const app = fakeApp(1);
@@ -150,7 +150,7 @@ describe('appSmokeChecker', () => {
     expect(killed).toEqual([4242]);
   });
 
-  it('skips without starting the app when qa or the lane port is missing', async () => {
+  it('skips without starting the app when qa or the run port is missing', async () => {
     const started: (readonly string[])[] = [];
     const app = fakeApp(null);
     const startApp: AppSmokeDeps['startApp'] = (argv, o) => {
@@ -168,7 +168,7 @@ describe('appSmokeChecker', () => {
     ]);
     for (const o of [noPort, badPort]) {
       expect(o.result).toBe('SKIP');
-      expect(o.details.startsWith('unavailable')).toBe(true);
+      expect(o.details).toBe('unavailable — no leased run port (enable environment.ports)');
     }
     expect(started).toEqual([]);
   });

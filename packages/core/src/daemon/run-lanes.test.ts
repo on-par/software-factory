@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { createRunRuntime } from './run-runtime.js';
 import { writeRegistry } from './registry.js';
 
-it('executes different lanes concurrently, serializes each lane and cancels only the selected delivery', async () => {
+it('executes different slots concurrently, serializes each slot and cancels only the selected delivery', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'daemon-lanes-'));
   const registryFile = join(dir, 'registry.json');
   await writeRegistry(registryFile, {
@@ -28,6 +28,12 @@ it('executes different lanes concurrently, serializes each lane and cancels only
     },
   });
   try {
+    await expect(
+      runtime.submit({ runId: randomUUID(), repo: 'owner/repo', issue: 9, laneId: 9 }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Invalid slot',
+    });
     const a = await runtime.submit({ runId: randomUUID(), repo: 'owner/repo', issue: 1, laneId: 1 });
     await runtime.submit({ runId: randomUUID(), repo: 'owner/repo', issue: 2, laneId: 1 });
     const b = await runtime.submit({ runId: randomUUID(), repo: 'owner/repo', issue: 3, laneId: 2 });

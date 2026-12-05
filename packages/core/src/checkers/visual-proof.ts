@@ -186,7 +186,7 @@ export async function runVisualProofCapture(
   if (requirement.diagnostic) return done('fail', requirement.diagnostic);
   if (!qa?.start?.length) return done('unavailable', "qa.start missing — visual proof needs the repo's start command");
   if (port === undefined || !Number.isInteger(port) || port <= 0) {
-    return done('unavailable', 'no leased lane port — enable environment.ports');
+    return done('unavailable', 'no leased run port — enable environment.ports');
   }
   const uncovered = requirement.uncovered?.length ? requirement.uncovered : undefined;
   if (uncovered && (input.mode !== 'advisory' || requirement.routes.length === 0)) {

@@ -32,7 +32,7 @@ jobs:
 The called job's `permissions:` cannot exceed the caller's, so keep the `permissions:` line when the
 repo default is read-only. The workflow checks out its own scripts into `.factory-action/`, an
 untracked directory in the caller checkout; add `.factory-action/` to the caller's `.gitignore`.
-The factory only commits in lane worktrees, so it is never committed.
+The factory only commits in run worktrees, so it is never committed.
 
 A fresh runner checkout has no git identity, and `factory doctor` fails without one.
 `factory-run.yml` sets the checkout's local git identity to `Software Factory Actions` /

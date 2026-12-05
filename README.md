@@ -220,9 +220,9 @@ The bundled files below are only templates and worked examples used to seed a ne
 - `packages/config/src/constitutions/example-client-delivery.md`: Client delivery (client brand adherence, tech spec)
 - `packages/config/src/constitutions/_template.md`: Template for new products
 
-## Lane environment (parallel e2e)
+## Run environment (parallel e2e)
 
-Each lane leases a port from `.factory/state/ports.json` and every build/check command it runs (workers, `npm test`, lint, custom checkers) inherits:
+Each run leases a port for its worktree from `.factory/state/ports.json`, and every build/check command it runs (workers, `npm test`, lint, custom checkers) inherits:
 
 | Variable              | Example                 |
 | --------------------- | ----------------------- |
@@ -234,7 +234,7 @@ Each lane leases a port from `.factory/state/ports.json` and every build/check c
 
 Product e2e suites should boot their app on `PORT` (strict-port) and point their test runner's base URL at `FACTORY_BASE_URL`. The constitution template scaffolds the full Playwright reference contract. When port leasing is disabled, checks still run but an `environment_warning` event flags the collision risk for app-testing worktrees. Factory-managed runs are headless by default, so e2e configs must honor `FACTORY_HEADLESS`. To run headed, set `FACTORY_HEADLESS=0` or run outside the factory. Unlike the port variables, `FACTORY_HEADLESS` and `PLAYWRIGHT_HEADLESS` are set even when no port lease is configured.
 
-Checker commands (compile, tests, lint, evidence, `app_smoke`) inherit only an allow-list of host variables: `PATH`, `HOME`, locale, `TERM`, `CI`, `NODE_OPTIONS`, `npm_config_*`, proxies, common toolchain roots and the lane contract above. Other host variables, such as `ANTHROPIC_API_KEY`, are not passed. The list lives in `packages/core/src/environment/checker-env.ts`; set `FACTORY_CHECKER_ENV_ALLOW=NAME,...` on the factory process to add names.
+Checker commands (compile, tests, lint, evidence, `app_smoke`) inherit only an allow-list of host variables: `PATH`, `HOME`, locale, `TERM`, `CI`, `NODE_OPTIONS`, `npm_config_*`, proxies, common toolchain roots and the run environment above. Other host variables, such as `ANTHROPIC_API_KEY`, are not passed. The list lives in `packages/core/src/environment/checker-env.ts`; set `FACTORY_CHECKER_ENV_ALLOW=NAME,...` on the factory process to add names.
 
 ### Preview environment gate
 
@@ -277,7 +277,7 @@ Evidence is written to `preview-check.json` in the run's logs directory, also wh
 
 ### UI visual proof gate
 
-A repo whose PRs change user-visible UI can opt in to a SHIP gate that proves the change visually. When the changed files match `visualProof.uiPaths`, or the frozen plan's evidence plan names a screenshot, SHIP boots the app from `qa.start` on the lane's leased port (`127.0.0.1` only), runs your capture command against the exact pushed head, validates the PNGs it wrote, uploads them as PR attachments with `gh pr edit --attach`, embeds them in the PR body and stamps a `factory/visual-proof` commit status on that head. The trusted config decides whether proof is required: leaving the screenshot entry out of a plan cannot skip it. The gate adds no browser, deployment or storage service of its own. The capture command is yours (for example a Playwright script).
+A repo whose PRs change user-visible UI can opt in to a SHIP gate that proves the change visually. When the changed files match `visualProof.uiPaths`, or the frozen plan's evidence plan names a screenshot, SHIP boots the app from `qa.start` on the run's leased port (`127.0.0.1` only), runs your capture command against the exact pushed head, validates the PNGs it wrote, uploads them as PR attachments with `gh pr edit --attach`, embeds them in the PR body and stamps a `factory/visual-proof` commit status on that head. The trusted config decides whether proof is required: leaving the screenshot entry out of a plan cannot skip it. The gate adds no browser, deployment or storage service of its own. The capture command is yours (for example a Playwright script).
 
 ```yaml
 qa:
@@ -388,7 +388,7 @@ A route with `steps` is stateful. The capture command loads the route and captur
 
 A capture failure is retried up to `visualProof.captureAttempts` times (default 3) with a fresh app start and output directory each time. Every failed attempt is logged with its reason (`visual proof capture attempt 1/3 failed: ...`), and a final failure reads `after 3 attempts: <last reason>`. Blank or default-looking images are never accepted as proof.
 
-Other diagnostics: `visual proof required by the plan's screenshot entries (...) but .factory config has no visualProof section`, `plan screenshot route <r> is not in visualProof.routes`, `UI files not covered by any visualProof route: <files>`, `qa.start missing`, `no leased lane port — enable environment.ports`, start exited or never ready, `capture command timed out after Ns`, a non-zero capture exit (a 200 from the app does not make it pass), `gh was not found on PATH; gh 2.103.0 or newer is required for gh pr edit --attach` (or `gh --version failed (exit N); ...` or `gh <version> found, but ...`), `attach failed: could not write the PR body: <error>`, `gh pr edit --attach failed (exit N): <gh error>` and `partial attach: ...: <gh error>`.
+Other diagnostics: `visual proof required by the plan's screenshot entries (...) but .factory config has no visualProof section`, `plan screenshot route <r> is not in visualProof.routes`, `UI files not covered by any visualProof route: <files>`, `qa.start missing`, `no leased run port — enable environment.ports`, start exited or never ready, `capture command timed out after Ns`, a non-zero capture exit (a 200 from the app does not make it pass), `gh was not found on PATH; gh 2.103.0 or newer is required for gh pr edit --attach` (or `gh --version failed (exit N); ...` or `gh <version> found, but ...`), `attach failed: could not write the PR body: <error>`, `gh pr edit --attach failed (exit N): <gh error>` and `partial attach: ...: <gh error>`.
 
 `visualProof.mode` sets how much a result counts. `required` (the default) is the blocking gate described below. `advisory` still classifies, captures, uploads and embeds proof, but a `fail` or `unavailable` result is only logged as a warning and noted as advisory in the PR body's block: SHIP does not fail, the run does not park, and land does not block. The `factory/visual-proof` status is then `success` with an `advisory:` description, so it never reads as red CI. `off` skips the gate, even when the plan names screenshots. A repo with no `visualProof` section whose plan names screenshots still fails with the "no visualProof section" diagnostic.
 
