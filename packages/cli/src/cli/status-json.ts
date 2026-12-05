@@ -89,6 +89,7 @@ export function buildStatusJson(input: {
   /** #3957: PRs queued for a land-only retry, and the deferral cap they park at. */
   landDeferred?: ReadonlyArray<LandDeferredRecord>;
   maxLandDeferrals?: number;
+  needsYou?: StatusJson['needsYou'];
   now: number;
 }): StatusJson {
   const breakerProviders: StatusBreakerProviderJson[] = input.breakers.map((b) => ({
@@ -164,5 +165,6 @@ export function buildStatusJson(input: {
       firstDeferredAt: new Date(r.firstDeferredAt).toISOString(),
       nextRetryAt: new Date(r.nextRetryAt).toISOString(),
     })),
+    needsYou: input.needsYou ?? null,
   };
 }

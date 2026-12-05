@@ -57,7 +57,7 @@ const errorMessage = (err: unknown): string => (err instanceof Error ? err.messa
 
 type OpenPull = Awaited<ReturnType<Octokit['rest']['pulls']['list']>>['data'][number];
 
-async function listOpenPulls(octokit: Octokit, ghRepo: string): Promise<OpenPull[]> {
+export async function listOpenPulls(octokit: Octokit, ghRepo: string): Promise<OpenPull[]> {
   const [owner = '', repo = ''] = ghRepo.split('/');
   const pulls: OpenPull[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
