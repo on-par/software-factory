@@ -47,4 +47,4 @@ One line per internal `@on-par/*` dependency in a package.json (dependencies, de
 
 For contributor rules see [AGENTS.md](../AGENTS.md); for what works today see [status.md](status.md); for terminology see [CONTEXT.md](../CONTEXT.md).
 
-Gas City's three-question primitive test, recorded in [ADR-0181](adr/0181-the-primitives-audit-uses-gas-city-s-three-question-primitive-test.md), decides which CONTEXT.md terms are primitives.
+[ADR-0181](adr/0181-the-primitives-audit-uses-gas-city-s-three-question-primitive-test.md), still Proposed, applies Gas City's three-question primitive test to the CONTEXT.md terms.

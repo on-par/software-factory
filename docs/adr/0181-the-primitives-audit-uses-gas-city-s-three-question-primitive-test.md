@@ -6,7 +6,7 @@
 
 ## Context
 
-The 11 cut verdicts in this audit are the audit's opinion. Each actual cut needs its own decision and PR. Patrick reviews the verdict list first.
+The cut verdicts in this audit are the audit's opinion. Each actual cut needs its own decision and PR. Patrick reviews the verdict list first.
 
 [CONTEXT.md](../../CONTEXT.md) lists the factory's domain terms. Some are mechanisms that stop runs from racing each other. Others are policy, model judgment or content that sits on top of those mechanisms. We had no rule for telling them apart, so we could not say which terms are primitives, which are only documentation, and which should be a check.
 
@@ -53,7 +53,7 @@ This ADR renames and deletes no terms. `scripts/primitive-verdicts.test.ts` fail
 | Constitution   | no     | yes         | yes       | cut     | The engine carries the target repo's standards to the models; that is content, and no race depends on it.                                                                |
 | Worktree GC    | no     | yes         | no        | cut     | Removing or keeping a worktree is decided from evidence and staleness heuristics, so it is judgment.                                                                     |
 | Quarantine     | no     | yes         | no        | cut     | Moving a heuristically-stale worktree aside is one Worktree GC outcome, so it is judgment like Worktree GC.                                                              |
-| factoryd       | yes    | yes         | yes       | keep    | The single-instance daemon holds the repo registry and the lane slots, and its loopback HTTP API only moves requests.                                                    |
+| factoryd       | yes    | yes         | yes       | keep    | The single-instance daemon holds the repo registry and the slots, and its loopback HTTP API hands each request to a registry or run operation.                           |
 | Base hold      | no     | yes         | no        | cut     | Pausing claims while `main` is red, and deciding when to clear the hold (strict CI re-check, `confirmedLocally`), is policy on CI evidence and guards no race.           |
 | Worktree       | yes    | yes         | yes       | add     | `setupWorktree` in `packages/core/src/utils/index.ts` gives a run its own checkout and branch so parallel runs cannot overwrite each other.                              |
 
