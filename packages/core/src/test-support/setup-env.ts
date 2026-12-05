@@ -31,6 +31,9 @@ process.env.FACTORY_HOST_SLOTS_DIR = join(tmpdir(), `factory-test-host-slots-${p
 // waits on `disk_low` until the 30s test timeout. Turn it off; suites that exercise the guard pass their own env.
 process.env.FACTORY_MIN_FREE_GB = '0';
 
+delete process.env.FACTORY_WORKFLOW_JSON;
+delete process.env.FACTORY_WORKFLOW_URL;
+delete process.env.FACTORY_WORKFLOW_TOKEN;
 const realXdgConfigHome = process.env.XDG_CONFIG_HOME;
 process.env.XDG_CONFIG_HOME = mkdtempSync(join(sandbox || tmpdir(), 'factory-test-xdg-config-'));
 afterAll(() => {

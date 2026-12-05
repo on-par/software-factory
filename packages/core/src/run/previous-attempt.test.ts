@@ -109,4 +109,9 @@ describe('renderPreviousAttempt', () => {
     expect(prompt.indexOf('## Spec')).toBeLessThan(prompt.indexOf('## Previous attempt'));
     expect(prompt.indexOf('## Previous attempt')).toBeLessThan(prompt.indexOf('## Rules'));
   });
+
+  it('shows the CI rework cap the run applies when it is below the env cap (#4402)', () => {
+    const parked = state('parked', { prNumber: 9, ciReworkRounds: { '9': 1 } });
+    expect(renderPreviousAttempt(parked, 1)).toContain('CI rework rounds on PR #9: 1/1)');
+  });
 });

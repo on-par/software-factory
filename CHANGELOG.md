@@ -24,7 +24,7 @@ section to `## X.Y.Z - date`. See
 
 ### Fixed
 
-- The previous-attempt note in a re-run's PLAN and BUILD prompts shows the CI rework cap the run applies, the default workflow's ship `onFail.maxRounds` bounded by `FACTORY_MAX_CI_REWORK_ROUNDS`, instead of the env cap alone (#4390 follow-up)
+- The previous-attempt note in a re-run's PLAN and BUILD prompts shows the CI rework cap the run applies, the default workflow's ship `onFail.maxRounds` bounded by `FACTORY_MAX_CI_REWORK_ROUNDS`, instead of the env cap alone (#4402)
 
 ## 0.9.50 - 2026-11-25
 

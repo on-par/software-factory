@@ -26,7 +26,10 @@ const events: string[] = [];
 function recordingPorts(): RunPorts {
   return {
     ...ports((type, message) => events.push(`${type}: ${message}`)),
-    planPhase: async (opts) => (plans.push(opts), PLAN_OK),
+    planPhase: async (opts) => {
+      plans.push(opts);
+      return PLAN_OK;
+    },
   };
 }
 
