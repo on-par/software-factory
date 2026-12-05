@@ -1,8 +1,10 @@
 // packages/cli/src/cli/doctor-health.ts — runtime-health rows and reconcile reports, moved out of doctor.ts (#2799)
 
+import type { Octokit } from '@octokit/rest';
 import type { StatelessLaneIssue } from '@on-par/factory-core/internal';
 
-import type { DoctorCheck } from './doctor.js';
+import { branchProtectionCheck } from './doctor-branch-protection.js';
+import type { DoctorCheck, DoctorRuntime } from './doctor.js';
 
 export interface LeaseHealthRow {
   worktreeId: string;
@@ -277,4 +279,16 @@ export function statelessLaneIssueChecks(result: StatelessLaneScanResult): Docto
     detail: `${issue.lanes.map((lane) => `factory:lane:${lane}`).join(', ')} but no state label (factory:queued, factory:parked or factory:in-progress)`,
     fix: `re-queue it (\`factory queue add ${issue.lanes[0]} ${issue.issue}\`), park it (add factory:parked), or remove the lane label`,
   }));
+}
+
+export async function githubRemoteChecks(
+  scans: Pick<DoctorRuntime, 'scanGreenPrs' | 'scanStatelessLaneIssues'>,
+  ghRepo: string | undefined,
+  octokit: Octokit | undefined,
+): Promise<DoctorCheck[]> {
+  return [
+    ...unmergedGreenPrChecks(await scans.scanGreenPrs(ghRepo, octokit)),
+    ...statelessLaneIssueChecks(await scans.scanStatelessLaneIssues(ghRepo, octokit)),
+    await branchProtectionCheck(ghRepo, octokit),
+  ];
 }

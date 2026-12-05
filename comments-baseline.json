@@ -71,7 +71,7 @@
   "packages/cli/src/cli/doctor-verify.ts": 12,
   "packages/cli/src/cli/doctor-worktree-reconcile.ts": 2,
   "packages/cli/src/cli/doctor.test.ts": 1,
-  "packages/cli/src/cli/doctor.ts": 62,
+  "packages/cli/src/cli/doctor.ts": 61,
   "packages/cli/src/cli/draft-command.test.ts": 1,
   "packages/cli/src/cli/draft-command.ts": 2,
   "packages/cli/src/cli/draft.test.ts": 1,
