@@ -1,7 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { join } from 'node:path';
 
-import { CUSTOM_CHECKER_KIND, GATE_KINDS } from './gate-kinds.js';
-import { listBuiltInCheckers } from './index.js';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { createTempWorktrees } from '../test-support/temp-worktree.js';
+import { CUSTOM_CHECKER_KIND, FILE_KIND_NOTE, GATE_KINDS } from './gate-kinds.js';
+import { linksChecker, listBuiltInCheckers } from './index.js';
+
+const { makeWorktree, cleanup } = createTempWorktrees('checker-gate-kinds-test-');
+
+afterEach(async () => {
+  await cleanup();
+});
 
 describe('GATE_KINDS', () => {
   const isGateKind = (v: unknown): boolean => (GATE_KINDS as readonly unknown[]).includes(v);
@@ -34,5 +43,22 @@ describe('built-in checker kinds (#4388)', () => {
       app_smoke: 'command',
     });
     expect(CUSTOM_CHECKER_KIND).toBe('review');
+  });
+});
+
+describe('links checker description', () => {
+  const linksResult = async (html: string) => {
+    const worktree = await makeWorktree({ 'index.html': html });
+    return (await linksChecker({ worktree, specPath: join(worktree, 'spec.md'), constitutionBody: '' })).result;
+  };
+
+  it('names the placeholder link it fails on, not links that do not resolve', async () => {
+    const description = listBuiltInCheckers().find((c) => c.name === 'links')?.description ?? '';
+
+    expect(await linksResult('<a href="missing.html">gone</a><img src="nope.png">')).toBe('PASS');
+    expect(description).not.toContain('resolve');
+    expect(await linksResult('<a href="#">click</a>')).toBe('FAIL');
+    expect(description).toContain('href="#"');
+    expect(description.endsWith(FILE_KIND_NOTE)).toBe(true);
   });
 });

@@ -11,7 +11,8 @@ export type QueueEventKind =
   | 'pr_state_ignored'
   | 'pr_state_failed'
   | 'feedback_round_triaged'
-  | 'feedback_round_replied';
+  | 'feedback_round_replied'
+  | 'needs_you_read_failed';
 
 export const QUEUE_EVENT_TRAITS: Record<QueueEventKind, EventTraits> = {
   issue_deferred: { severity: 'info', isPark: false, isTerminal: false },
@@ -25,4 +26,5 @@ export const QUEUE_EVENT_TRAITS: Record<QueueEventKind, EventTraits> = {
   // #3910: a feedback round on a factory PR triaged its feedback, then answered it.
   feedback_round_triaged: { severity: 'info', isPark: false, isTerminal: false },
   feedback_round_replied: { severity: 'info', isPark: false, isTerminal: false },
+  needs_you_read_failed: { severity: 'warn', isPark: false, isTerminal: false },
 };
