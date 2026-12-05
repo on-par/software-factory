@@ -14,6 +14,7 @@ section to `## X.Y.Z - date`. See
 
 ### Changed
 
+- sandbox: `sandbox.network.mode` now defaults to `enforce` (#4387). On `sandbox-exec` with a non-empty `sandbox.network.allow`, the egress proxy refuses hosts not on the allowlist and direct outbound connections are denied. Agents or tools that need other hosts (for example a Codex or Copilot API host, or an undetected registry) fail until those hosts are added to `sandbox.network.allow`. Set `sandbox.network.mode: report` or `FACTORY_SANDBOX_NETWORK=report` to keep the old forward-and-log behavior; configs that set the mode keep it. `factory doctor` shows the mode in effect on a new `sandbox network` row. The default allowlist and `workspace.container.network` are unchanged.
 - agents: the experimental `copilot-cli` harness's JSON parser, activity events and error map now follow Copilot CLI 1.0.114's documented session events. They are tested against synthetic fixtures but not yet checked against a live run. A tool call denied without containment now goes back to the agent: a run that still ends with a non-empty final message and exit 0 keeps its result and logs the denial, and only an empty final message fails as `permission_denied`. The harness never passes `--trust-folder` (#4330)
 
 ## 0.9.50 - 2026-11-25

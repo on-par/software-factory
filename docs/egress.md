@@ -1,6 +1,6 @@
 # Sandbox egress
 
-Under `sandbox-exec` (macOS) with a non-empty `sandbox.network.allow`, each lane's agent traffic goes through a local report-only proxy. The proxy logs every host it sees (`egress_host`) and a per-run summary (`egress_summary`). By default (`report` mode) the allowlist is not enforced: hosts that are not on it are still forwarded and reported. Set `sandbox.network.mode: enforce` to enforce it (see below).
+Under `sandbox-exec` (macOS) with a non-empty `sandbox.network.allow`, each lane's agent traffic goes through a local proxy. The proxy logs every host it sees (`egress_host`) and a per-run summary (`egress_summary`). By default (`enforce` mode) the proxy refuses hosts that are not on the allowlist (see below). Set `sandbox.network.mode: report` to forward and report them instead.
 
 An empty `sandbox.network.allow` denies all egress, and the proxy does not run.
 
@@ -8,13 +8,26 @@ Allowlist entries are an exact host, `*.suffix` (subdomains only, never `suffix`
 
 ## Enforce mode
 
-Set `sandbox.network.mode: enforce` (or `FACTORY_SANDBOX_NETWORK=enforce`, which overrides the config; only the exact values `report` and `enforce` are honored) to make the allowlist a real control on `sandbox-exec`. The default is `report`.
+Enforce mode is the default. It makes the allowlist a real control on `sandbox-exec`. `FACTORY_SANDBOX_NETWORK` overrides `sandbox.network.mode`; only the exact values `report` and `enforce` are honored. `factory doctor` shows the mode in effect on its `sandbox network` line.
 
 - The Seatbelt profile denies all outbound network except loopback (where the lane proxy and leased dev servers listen) and the mDNSResponder socket (DNS).
 - The proxy answers `403` to any host not on `sandbox.network.allow` and never connects upstream. It reports each refused host once per run as an `egress_denied` warn event.
 - No `sandbox-degraded` warning is logged, and BUILD reports `net allowlist enforced`.
 
+Agents and tools that need a host outside the allowlist (for example a Codex or Copilot API host, or a registry that is not detected below) are refused until you add the host to `sandbox.network.allow`.
+
 Known limits: git over ssh, other unix sockets (ssh-agent, docker.sock, gpg-agent), and tools that ignore `HTTPS_PROXY` lose network access. Loopback stays open. `firejail` and `docker-sandbox` are unchanged and `firejail` still logs `sandbox-degraded`.
+
+## Report mode
+
+Set `sandbox.network.mode: report` (or `FACTORY_SANDBOX_NETWORK=report`) to turn enforcement off. The proxy then forwards hosts that are not on the allowlist and reports them, and BUILD reports the network as `open (report-only)`. A config that sets the mode keeps that mode.
+
+```yaml
+# .factory/config.yaml
+sandbox:
+  network:
+    mode: report
+```
 
 ## Per-ecosystem registry defaults
 

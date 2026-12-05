@@ -75,6 +75,10 @@ describe('shipIssue (direct)', () => {
   });
 
   it('activates the sandbox policy and logs the degraded-egress warning when a sandbox runtime is available', async () => {
+    h.factoryConfig = {
+      ...h.factoryConfig,
+      sandbox: { ...h.factoryConfig.sandbox, network: { ...h.factoryConfig.sandbox.network, mode: 'report' } },
+    };
     h.execSyncImpl = (cmd: string) => {
       if (cmd.includes('command -v sandbox-exec') || cmd.includes('command -v firejail')) return '/usr/bin/tool';
       throw new Error('not stubbed');
@@ -125,10 +129,13 @@ describe('shipIssue (direct)', () => {
       expect(await refused(port)).toBe('ECONNREFUSED');
     });
 
-    it('logs one egress_denied warn event naming the denied host in enforce mode', async () => {
+    it.each([
+      ['set explicitly', { mode: 'enforce' as const }],
+      ['by default (#4387)', {}],
+    ])('logs one egress_denied warn event naming the denied host in enforce mode %s', async (_label, mode) => {
       h.factoryConfig = {
         ...h.factoryConfig,
-        sandbox: { ...h.factoryConfig.sandbox, network: { allow: ['api.anthropic.com'], mode: 'enforce' } },
+        sandbox: { ...h.factoryConfig.sandbox, network: { allow: ['api.anthropic.com'], ...mode } },
       };
       const replies: string[] = [];
       phases.buildPhase.mockImplementationOnce(async (opts) => {

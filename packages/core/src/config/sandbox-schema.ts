@@ -30,7 +30,7 @@ export const SandboxConfigSchema = z
         blockTelemetry: z.boolean().optional(),
         mode: z.enum(['report', 'enforce']).optional(),
       })
-      .default({ allow: ['api.anthropic.com', 'github.com'], blockTelemetry: false, mode: 'report' }),
+      .default({ allow: ['api.anthropic.com', 'github.com'], blockTelemetry: false, mode: 'enforce' }),
     resources: z
       .object({ cpuMs: z.number().positive().default(300_000), memMb: z.number().positive().default(4096) })
       .default({ cpuMs: 300_000, memMb: 4096 }),
@@ -42,7 +42,7 @@ export const SandboxConfigSchema = z
     runtime: 'auto',
     codexFullAccessTasks: [],
     writablePaths: [],
-    network: { allow: ['api.anthropic.com', 'github.com'], blockTelemetry: false, mode: 'report' },
+    network: { allow: ['api.anthropic.com', 'github.com'], blockTelemetry: false, mode: 'enforce' },
     resources: { cpuMs: 300_000, memMb: 4096 },
     docker: { rolloutPercent: 0 },
   });

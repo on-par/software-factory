@@ -251,7 +251,7 @@ line such as `copilot: 1 tool call was denied without containment for task build
 If the final message is empty, the failure is `permission_denied` and its message names the
 containment that was missing.
 
-Under the OS sandbox, `~/.copilot` is writable. With `sandbox.network.mode: enforce`, add the Copilot
+Under the OS sandbox, `~/.copilot` is writable. Under the default `sandbox.network.mode: enforce`, add the Copilot
 API hosts your plan uses to `sandbox.network.allow`.
 
 ### Verify with `factory doctor`
