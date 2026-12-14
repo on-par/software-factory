@@ -105,4 +105,15 @@ describe('local model provider probing is opt-in', () => {
     expect(urls[0]).toBe('http://127.0.0.1:11434/api/version');
     expect(judgeModel(gate)).toBe('qwen2.5-coder:14b');
   });
+
+  it('sends chat requests to the same endpoint the probe uses', async () => {
+    const repo: RepoFactoryConfig = { version: 2, models: { pins: { triage: 'qwen2.5-coder:14b' } } };
+    const { urls, router } = setup(applyRepoConfig(loadModelsConfig(), repo));
+
+    const gate = await judge(router);
+
+    expect(judgeModel(gate)).toBe('qwen2.5-coder:14b');
+    expect(urls).toContain('http://127.0.0.1:11434/api/version');
+    expect(urls).toContain('http://127.0.0.1:11434/api/chat');
+  });
 });
