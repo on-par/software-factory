@@ -91,7 +91,7 @@ the rerun starts over.
 docker build --build-arg FACTORY_VERSION=<released version> -t factory-job docker/factory-job
 docker run --rm factory-job sh -c 'id -u && factory --version && git --version && gh --version && claude --version'
 docker run --rm -e GH_TOKEN -e CLAUDE_CODE_OAUTH_TOKEN -e FACTORY_CONFIG_YAML \
-  ghcr.io/on-par/factory-job:<version> factory job --repo on-par/foreman --issue <n> --merge
+  ghcr.io/on-par/factory-job:<version> factory job --repo <owner>/<repo> --issue <n> --merge
 ```
 
 The first prints a non-zero uid and the tag's version. The second should exit 0 with `"merged": true` in the

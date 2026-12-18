@@ -1,6 +1,6 @@
 # CLI queue compatibility with Factory App admission state
 
-Reference: #1497 (Factory App epic on-par/factory-app#518). Documents the compatibility
+Reference: #1497 (Factory App epic). Documents the compatibility
 contract between the CLI's GitHub-label work queue and Factory App's Work Source +
 admission model, and the `factory queue reconcile` diagnostic that surfaces conflicts
 between the two.
@@ -51,8 +51,8 @@ Factory App writes `<repoRoot>/.factory/state/admission.json`:
 The CLI only reads this file, through the `AdmissionStateReader` port
 (`packages/core/src/admission/index.ts`); it never writes it. The file is re-read on
 every lookup — claims are minutes apart and Factory App may write in between. This
-transport is a proposal from the CLI side and is pending confirmation against
-on-par/factory-app#518; because it sits behind the `AdmissionStateReader` port,
+transport is a proposal from the CLI side and is pending confirmation by
+Factory App; because it sits behind the `AdmissionStateReader` port,
 swapping it for an HTTP or Turso-backed reader replaces one factory function and
 touches no classifier, guard, or CLI logic.
 
