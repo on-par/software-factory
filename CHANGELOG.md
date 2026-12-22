@@ -26,6 +26,10 @@ section to `## X.Y.Z - date`. See
 
 - The previous-attempt note in a re-run's PLAN and BUILD prompts shows the CI rework cap the run applies, the default workflow's ship `onFail.maxRounds` bounded by `FACTORY_MAX_CI_REWORK_ROUNDS`, instead of the env cap alone (#4402)
 
+### Fixed
+
+- router: an empty `OLLAMA_BASE_URL` now falls back to the default Ollama endpoint for chat requests too, matching the readiness probe, instead of sending requests to a hostless `/api/chat` (#4346)
+
 ## 0.9.50 - 2026-11-25
 
 A run can now take its whole project config from a directory outside the checkout with `--project-config <dir>` or `FACTORY_PROJECT_CONFIG_DIR`, so a repo with no `.factory/` folder can run, and container jobs can mount that directory (#4338, #4339, #4340, #4341). CI rework no longer wastes a round on a no-op, reruns a check with no base result once before rework, and gets log excerpts anchored on the failure (#4337).

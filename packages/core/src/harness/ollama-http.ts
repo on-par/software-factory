@@ -1,3 +1,4 @@
+import { ollamaEndpoint } from '../router/ollama-probe.js';
 import { classifyFailure } from './classify.js';
 import type { CodingHarness, HarnessRequest, HarnessResult } from './index.js';
 import { HarnessError } from './index.js';
@@ -26,7 +27,7 @@ export class OllamaHttpHarness implements CodingHarness {
 
   async run(request: HarnessRequest): Promise<HarnessResult> {
     const { model, prompt, timeoutSeconds, registry } = request;
-    const baseUrl = (process.env.OLLAMA_BASE_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const baseUrl = ollamaEndpoint();
     const nativeModel = registry.getProviderModel(model);
     const options = registry.getProviderOptions(model);
     const effort = registry.getEffort(model, request.task);
